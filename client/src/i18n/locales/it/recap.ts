@@ -1,1 +1,17 @@
-export default {} as const;
+export default {
+  previouslyOn: 'Nelle puntate precedenti…',
+  closeSessionTitle: 'Chiusura Sessione {n} & Cronache',
+  cinemaSubtitle: 'Riassunto narrativo della campagna',
+  studioSubtitle: 'Genera il recap con Qwen 27B, proiettalo o leggilo ad alta voce al tavolo.',
+  generate: 'Genera Recap Sessione {n}',
+  advance: 'Passa a Sessione {n} →',
+  session: 'Sessione {n}',
+  chronicler: 'Cronista',
+  readAloud: 'Leggi (TTS)',
+  present: 'Proietta al Tavolo',
+  keyDecisions: 'Eventi & Decisioni Chiave',
+  threadUpdates: 'Aggiornamenti Fili Proposti',
+  saveThread: 'Salva Filo',
+  emptyDm: 'Nessun recap ancora generato. Premi "Genera Recap" per riassumere la sessione corrente.',
+  emptyPlayer: 'Nessun recap disponibile per questa sessione. Il Dungeon Master potrà generarlo e proiettarlo qui.',
+} as const;

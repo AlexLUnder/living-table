@@ -1,8 +1,11 @@
 import React from 'react';
 import { BookMarked, Check, Loader2, Play, Sparkles, Volume2, X } from 'lucide-react';
 import type { Role, SessionRecap } from '../types';
+import { translate, useI18n, type Lang } from '../i18n';
 
 interface SessionRecapModalProps {
+  /** Campaign language for text sent as game content (TTS speaker name). */
+  campaignLang?: Lang;
   mode: 'studio' | 'cinema';
   role: Role;
   currentSessionNumber: number;
@@ -30,7 +33,9 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
   onSpeakText,
   onAdvanceSession,
   onApplyThreadUpdate,
+  campaignLang = 'it',
 }) => {
+  const { t } = useI18n();
   const displayRecap = activeRecap ?? recaps[0] ?? null;
 
   return (
@@ -42,13 +47,13 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
             <div>
               <h2 className="font-display text-base font-bold text-amber-200">
                 {mode === 'cinema'
-                  ? 'Nelle puntate precedenti…'
-                  : `Chiusura Sessione ${currentSessionNumber} & Cronache`}
+                  ? t('recap.previouslyOn')
+                  : t('recap.closeSessionTitle', { n: currentSessionNumber })}
               </h2>
               <p className="text-[11px] text-slate-400">
                 {mode === 'cinema'
-                  ? 'Riassunto narrativo della campagna'
-                  : 'Genera il recap con Qwen 27B, proiettalo o leggilo ad alta voce al tavolo.'}
+                  ? t('recap.cinemaSubtitle')
+                  : t('recap.studioSubtitle')}
               </p>
             </div>
           </div>
@@ -69,13 +74,13 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer disabled:opacity-50"
               >
                 {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                Genera Recap Sessione {currentSessionNumber}
+                {t('recap.generate', { n: currentSessionNumber })}
               </button>
               <button
                 onClick={onAdvanceSession}
                 className="rounded-xl border border-slate-700 bg-slate-950 hover:border-sky-500/50 px-3.5 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
               >
-                Passa a Sessione {currentSessionNumber + 1} →
+                {t('recap.advance', { n: currentSessionNumber + 1 })}
               </button>
             </div>
           )}
@@ -85,7 +90,7 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-[10px] uppercase tracking-widest text-amber-400 font-semibold">
-                    Sessione {displayRecap.sessionNumber}
+                    {t('recap.session', { n: displayRecap.sessionNumber })}
                   </span>
                   <h3 className="font-display text-xl font-bold text-slate-50 mt-0.5">
                     {displayRecap.title}
@@ -93,17 +98,17 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => onSpeakText(displayRecap.narrativeRecap, 'Cronista')}
+                    onClick={() => onSpeakText(displayRecap.narrativeRecap, translate(campaignLang, 'recap.chronicler'))}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
                   >
-                    <Volume2 className="h-3.5 w-3.5" /> Leggi (TTS)
+                    <Volume2 className="h-3.5 w-3.5" /> {t('recap.readAloud')}
                   </button>
                   {role === 'dm' && mode === 'studio' && (
                     <button
                       onClick={() => onPresentRecap(displayRecap)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
-                      <Play className="h-3.5 w-3.5" /> Proietta al Tavolo
+                      <Play className="h-3.5 w-3.5" /> {t('recap.present')}
                     </button>
                   )}
                 </div>
@@ -116,7 +121,7 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
               {displayRecap.keyDecisions.length > 0 && (
                 <div className="pt-3 border-t border-slate-800/80 space-y-1.5">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Eventi &amp; Decisioni Chiave
+                    {t('recap.keyDecisions')}
                   </h4>
                   <ul className="space-y-1 text-xs text-slate-300">
                     {displayRecap.keyDecisions.map((k, i) => (
@@ -132,7 +137,7 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
               {role === 'dm' && displayRecap.threadUpdates.length > 0 && (
                 <div className="pt-3 border-t border-slate-800/80 space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Aggiornamenti Fili Proposti
+                    {t('recap.threadUpdates')}
                   </h4>
                   {displayRecap.threadUpdates.map((tu, i) => (
                     <div
@@ -147,7 +152,7 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
                         onClick={() => onApplyThreadUpdate(tu.title, tu.detail)}
                         className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
                       >
-                        <Check className="h-3 w-3" /> Salva Filo
+                        <Check className="h-3 w-3" /> {t('recap.saveThread')}
                       </button>
                     </div>
                   ))}
@@ -157,8 +162,8 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
           ) : (
             <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
               {role === 'dm'
-                ? 'Nessun recap ancora generato. Premi "Genera Recap" per riassumere la sessione corrente.'
-                : 'Nessun recap disponibile per questa sessione. Il Dungeon Master potrà generarlo e proiettarlo qui.'}
+                ? t('recap.emptyDm')
+                : t('recap.emptyPlayer')}
             </div>
           )}
         </div>

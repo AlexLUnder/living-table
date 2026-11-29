@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Save, Shield, Sparkles, Volume2, X } from 'lucide-react';
 import type { Character, Npc, Role } from '../types';
+import { useI18n } from '../i18n';
 
 type EditorTarget = { kind: 'pc'; data: Character } | { kind: 'npc'; data: Npc };
 
@@ -12,13 +13,11 @@ interface EntityEditorModalProps {
   onSaveNpc: (id: number, patch: Partial<Npc>) => Promise<void>;
 }
 
-const VOICE_PRESETS = [
-  { id: 'narrator', label: 'Narratore Solenne' },
-  { id: 'npc_male_deep', label: 'Maschile Profonda' },
-  { id: 'npc_female', label: 'Femminile Chiara' },
-  { id: 'npc_raspy', label: 'Rauca / Ombra' },
-  { id: 'npc_neutral', label: 'Neutrale' },
-];
+// Voice ids are stored values; labels come from `entityEditor.voice.<id>`.
+const VOICE_PRESETS = ['narrator', 'npc_male_deep', 'npc_female', 'npc_raspy', 'npc_neutral'] as const;
+
+// NPC status values are stored as-is; labels come from `entityEditor.status.<value>`.
+const NPC_STATUSES = ['vivo', 'ferito', 'ostile', 'morto', 'disperso'] as const;
 
 function modString(score: number): string {
   const m = Math.floor((score - 10) / 2);
@@ -32,6 +31,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
   onSaveCharacter,
   onSaveNpc,
 }) => {
+  const { t, tOr } = useI18n();
   const [saving, setSaving] = useState(false);
 
   // PC state
@@ -118,7 +118,9 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-amber-400" />
             <h2 className="font-display text-base font-bold text-slate-100">
-              {target.kind === 'pc' ? `Editor Scheda PG — ${pcName}` : `Editor NPC — ${npcName}`}
+              {target.kind === 'pc'
+                ? t('entityEditor.titlePc', { name: pcName })
+                : t('entityEditor.titleNpc', { name: npcName })}
             </h2>
           </div>
           <button
@@ -134,7 +136,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <label className="col-span-2 space-y-1">
-                  <span className="text-slate-400">Nome</span>
+                  <span className="text-slate-400">{t('entityEditor.name')}</span>
                   <input
                     value={pcName}
                     onChange={(e) => setPcName(e.target.value)}
@@ -142,7 +144,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Razza</span>
+                  <span className="text-slate-400">{t('entityEditor.race')}</span>
                   <input
                     value={pcRace}
                     onChange={(e) => setPcRace(e.target.value)}
@@ -150,7 +152,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Livello</span>
+                  <span className="text-slate-400">{t('entityEditor.level')}</span>
                   <input
                     type="number"
                     min={1}
@@ -161,7 +163,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                   />
                 </label>
                 <label className="col-span-2 space-y-1">
-                  <span className="text-slate-400">Classe</span>
+                  <span className="text-slate-400">{t('entityEditor.charClass')}</span>
                   <input
                     value={pcClass}
                     onChange={(e) => setPcClass(e.target.value)}
@@ -169,7 +171,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">HP / Max</span>
+                  <span className="text-slate-400">{t('entityEditor.hpMax')}</span>
                   <div className="flex gap-1">
                     <input
                       type="number"
@@ -186,7 +188,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                   </div>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400 flex items-center gap-1"><Shield className="h-3 w-3" /> CA</span>
+                  <span className="text-slate-400 flex items-center gap-1"><Shield className="h-3 w-3" /> {t('entityEditor.ac')}</span>
                   <input
                     type="number"
                     value={pcAc}
@@ -219,7 +221,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
               {/* Inventario & Incantesimi */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="grimoire-card rounded-xl p-3 space-y-2">
-                  <div className="font-semibold text-slate-200">Inventario</div>
+                  <div className="font-semibold text-slate-200">{t('entityEditor.inventory')}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {pcInventory.map((it, i) => (
                       <span
@@ -241,7 +243,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                     <input
                       value={newItem}
                       onChange={(e) => setNewItem(e.target.value)}
-                      placeholder="Aggiungi oggetto..."
+                      placeholder={t('entityEditor.addItemPlaceholder')}
                       className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-100"
                     />
                     <button
@@ -259,7 +261,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                 </div>
 
                 <div className="grimoire-card rounded-xl p-3 space-y-2">
-                  <div className="font-semibold text-slate-200">Incantesimi & Capacità</div>
+                  <div className="font-semibold text-slate-200">{t('entityEditor.spells')}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {pcSpells.map((sp, i) => (
                       <span
@@ -281,7 +283,7 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                     <input
                       value={newSpell}
                       onChange={(e) => setNewSpell(e.target.value)}
-                      placeholder="Aggiungi incantesimo..."
+                      placeholder={t('entityEditor.addSpellPlaceholder')}
                       className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-100"
                     />
                     <button
@@ -297,10 +299,10 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
                     </button>
                   </div>
                   <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2 text-[11px]">
-                    <span className="text-slate-400">Slot Max:</span>
+                    <span className="text-slate-400">{t('entityEditor.slotsMax')}</span>
                     {(['1', '2', '3'] as const).map((lvl) => (
                       <label key={lvl} className="flex items-center gap-1 text-slate-300">
-                        Lv.{lvl}
+                        {t('entityEditor.slotLevel', { level: lvl })}
                         <input
                           type="number"
                           min={0}
@@ -324,28 +326,28 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
               {/* Profilo di Coerenza */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <label className="space-y-1">
-                  <span className="text-slate-400">Tratti caratteriali</span>
+                  <span className="text-slate-400">{t('entityEditor.traits')}</span>
                   <textarea rows={2} value={pcTraits} onChange={(e) => setPcTraits(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Ideali</span>
+                  <span className="text-slate-400">{t('entityEditor.ideals')}</span>
                   <textarea rows={2} value={pcIdeals} onChange={(e) => setPcIdeals(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Legami</span>
+                  <span className="text-slate-400">{t('entityEditor.bonds')}</span>
                   <textarea rows={2} value={pcBonds} onChange={(e) => setPcBonds(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Difetti</span>
+                  <span className="text-slate-400">{t('entityEditor.flaws')}</span>
                   <textarea rows={2} value={pcFlaws} onChange={(e) => setPcFlaws(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
                 </label>
                 <label className="sm:col-span-2 space-y-1">
-                  <span className="text-amber-300">Giuramenti / Regole personali</span>
+                  <span className="text-amber-300">{t('entityEditor.oaths')}</span>
                   <input value={pcOaths} onChange={(e) => setPcOaths(e.target.value)} className="w-full rounded-lg border border-amber-500/30 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 </label>
                 {role === 'dm' && (
                   <label className="sm:col-span-2 space-y-1">
-                    <span className="text-rose-300">Segreto PG (Solo DM)</span>
+                    <span className="text-rose-300">{t('entityEditor.pcSecret')}</span>
                     <input value={pcSecrets} onChange={(e) => setPcSecrets(e.target.value)} className="w-full rounded-lg border border-rose-500/30 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                   </label>
                 )}
@@ -355,42 +357,40 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-slate-400">Nome NPC</span>
+                  <span className="text-slate-400">{t('entityEditor.npcName')}</span>
                   <input value={npcName} onChange={(e) => setNpcName(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Ruolo</span>
+                  <span className="text-slate-400">{t('entityEditor.role')}</span>
                   <input value={npcRole} onChange={(e) => setNpcRole(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400">Stato</span>
+                  <span className="text-slate-400">{t('entityEditor.status')}</span>
                   <select value={npcStatus} onChange={(e) => setNpcStatus(e.target.value as Npc['status'])} className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100">
-                    <option value="vivo">Vivo</option>
-                    <option value="ferito">Ferito</option>
-                    <option value="ostile">Ostile</option>
-                    <option value="morto">Morto</option>
-                    <option value="disperso">Disperso</option>
+                    {NPC_STATUSES.map((st) => (
+                      <option key={st} value={st}>{tOr(`entityEditor.status.${st}`, st)}</option>
+                    ))}
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-slate-400 flex items-center gap-1"><Volume2 className="h-3 w-3 text-amber-400" /> Voce TTS</span>
+                  <span className="text-slate-400 flex items-center gap-1"><Volume2 className="h-3 w-3 text-amber-400" /> {t('entityEditor.ttsVoice')}</span>
                   <select value={npcVoice} onChange={(e) => setNpcVoice(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100">
-                    {VOICE_PRESETS.map((v) => (
-                      <option key={v.id} value={v.id}>{v.label}</option>
+                    {VOICE_PRESETS.map((id) => (
+                      <option key={id} value={id}>{tOr(`entityEditor.voice.${id}`, id)}</option>
                     ))}
                   </select>
                 </label>
               </div>
               <label className="block space-y-1">
-                <span className="text-slate-400">Personalità</span>
+                <span className="text-slate-400">{t('entityEditor.personality')}</span>
                 <textarea rows={2} value={npcPersonality} onChange={(e) => setNpcPersonality(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
               </label>
               <label className="block space-y-1">
-                <span className="text-slate-400">Obiettivi</span>
+                <span className="text-slate-400">{t('entityEditor.goals')}</span>
                 <textarea rows={2} value={npcGoals} onChange={(e) => setNpcGoals(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100" />
               </label>
               <label className="block space-y-1">
-                <span className="text-amber-300">Segreto (Solo DM)</span>
+                <span className="text-amber-300">{t('entityEditor.npcSecret')}</span>
                 <textarea rows={2} value={npcSecrets} onChange={(e) => setNpcSecrets(e.target.value)} className="w-full rounded-lg border border-amber-500/30 bg-slate-950 p-2 text-amber-100" />
               </label>
             </div>
@@ -402,14 +402,14 @@ export const EntityEditorModal: React.FC<EntityEditorModalProps> = ({
               onClick={onClose}
               className="rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 text-slate-300 hover:text-white cursor-pointer"
             >
-              Annulla
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
             >
-              <Save className="h-3.5 w-3.5" /> {saving ? 'Salvataggio...' : 'Salva Modifiche'}
+              <Save className="h-3.5 w-3.5" /> {saving ? t('entityEditor.saving') : t('entityEditor.saveChanges')}
             </button>
           </div>
         </form>

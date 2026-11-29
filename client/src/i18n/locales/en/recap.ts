@@ -1,1 +1,17 @@
-export default {} as const;
+export default {
+  previouslyOn: 'Previously on…',
+  closeSessionTitle: 'Wrap Up Session {n} & Chronicles',
+  cinemaSubtitle: 'The story of the campaign so far',
+  studioSubtitle: 'Generate the recap with Qwen 27B, show it on screen or read it aloud at the table.',
+  generate: 'Generate Session {n} Recap',
+  advance: 'Move to Session {n} →',
+  session: 'Session {n}',
+  chronicler: 'Chronicler',
+  readAloud: 'Read aloud (TTS)',
+  present: 'Show at the Table',
+  keyDecisions: 'Key Events & Decisions',
+  threadUpdates: 'Suggested Plot Thread Updates',
+  saveThread: 'Save Thread',
+  emptyDm: 'No recap generated yet. Press "Generate Recap" to summarize the current session.',
+  emptyPlayer: 'No recap available for this session yet. The Dungeon Master can generate it and show it here.',
+} as const;

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CampaignItem, CampaignMonster, Character, Npc, Role, TvDisplayOverlay } from '../types';
+import { translate, useI18n, type Lang } from '../i18n';
 
 export type InspectTarget =
   | { kind: 'pc'; data: Character }
@@ -37,6 +38,8 @@ interface EntityInspectModalProps {
   onEditEntity?: (target: { kind: 'pc'; data: Character } | { kind: 'npc'; data: Npc }) => void;
   onProjectToTv?: (overlay: TvDisplayOverlay) => void;
   onClose: () => void;
+  /** Campaign language for text projected to the TV as game content. */
+  campaignLang?: Lang;
 }
 
 function abilityMod(score: number): string {
@@ -54,7 +57,9 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
   onEditEntity,
   onProjectToTv,
   onClose,
+  campaignLang = 'it',
 }) => {
+  const { t, tOr, lang } = useI18n();
   const [viewVariant, setViewVariant] = useState<'portrait' | 'standee'>('portrait');
 
   useEffect(() => {
@@ -93,14 +98,19 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
   const isBusy = isGeneratingPortrait || isGeneratingStandee || isGeneratingItem;
 
   const title = target.data.name;
-  const subtitle =
+  const subtitleIn = (l: Lang) =>
     target.kind === 'pc'
-      ? `${target.data.race} • ${target.data.charClass} Lv.${target.data.level}`
+      ? translate(l, 'common.raceClassLevel', {
+          race: target.data.race,
+          charClass: target.data.charClass,
+          level: target.data.level,
+        })
       : target.kind === 'npc'
-        ? target.data.role || 'PNG'
+        ? target.data.role || translate(l, 'entityInspect.npcFallback')
         : target.kind === 'monster'
-          ? `Creatura • GS ${target.data.cr}`
+          ? translate(l, 'entityInspect.creatureCr', { cr: target.data.cr })
           : `${target.data.itemType.replace('_', ' ')} • ${target.data.rarity}`;
+  const subtitle = subtitleIn(lang);
 
   return (
     <div
@@ -134,7 +144,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-            title="Chiudi"
+            title={t('common.close')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -155,7 +165,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Ritratto {portraitUrl ? '•' : ''}
+                  {t('entityInspect.portrait')} {portraitUrl ? '•' : ''}
                 </button>
                 <button
                   type="button"
@@ -166,7 +176,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Figura Intera {standeeUrl ? '•' : ''}
+                  {t('entityInspect.standee')} {standeeUrl ? '•' : ''}
                 </button>
               </div>
             )}
@@ -187,14 +197,14 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   <ImageIcon className="h-10 w-10 opacity-40" />
                   <p className="text-xs font-medium text-slate-400">
                     {target.kind === 'item'
-                      ? 'Nessuna illustrazione disponibile'
+                      ? t('entityInspect.noIllustration')
                       : viewVariant === 'standee'
-                        ? 'Nessuna figura intera generata'
-                        : 'Nessun ritratto disponibile'}
+                        ? t('entityInspect.noStandee')
+                        : t('entityInspect.noPortrait')}
                   </p>
                   {role === 'dm' && onGenerateVisual && (
                     <p className="text-[11px] text-slate-500">
-                      Usa i pulsanti FLUX in basso per generare l&apos;immagine su GPU node.
+                      {t('entityInspect.fluxHint')}
                     </p>
                   )}
                 </div>
@@ -202,7 +212,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
               {isBusy && (
                 <div className="absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-amber-200 text-xs">
                   <Loader2 className="h-6 w-6 animate-spin" />
-                  <span>Generazione FLUX in corso...</span>
+                  <span>{t('entityInspect.fluxGenerating')}</span>
                 </div>
               )}
             </div>
@@ -214,21 +224,21 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
               <>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">Punti Ferita</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.hitPoints')}</div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-emerald-300 font-mono-num">
                       <Heart className="h-3.5 w-3.5 text-rose-400" />
                       {target.data.hp} / {target.data.maxHp}
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">Classe Armatura</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.armorClass')}</div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-sky-300 font-mono-num">
                       <Shield className="h-3.5 w-3.5 text-sky-400" />
-                      CA {target.data.ac}
+                      {t('common.acValue', { ac: target.data.ac })}
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">Giocatore</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.player')}</div>
                     <div className="mt-0.5 text-xs font-semibold text-slate-200 truncate">
                       {target.data.playerName || '—'}
                     </div>
@@ -257,7 +267,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                         key={c}
                         className="rounded border border-purple-500/40 bg-purple-950/30 px-2 py-0.5 text-[10px] text-purple-200"
                       >
-                        {c}
+                        {tOr(`combat.condition.${c.toLowerCase()}`, c)}
                       </span>
                     ))}
                   </div>
@@ -265,26 +275,26 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
 
                 <div className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5 space-y-1.5">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                    Profilo &amp; Coerenza
+                    {t('entityInspect.profile')}
                   </div>
                   {target.data.traits && (
-                    <p><strong className="text-slate-200">Tratti:</strong> <span className="text-slate-300">{target.data.traits}</span></p>
+                    <p><strong className="text-slate-200">{t('entityInspect.traits')}</strong> <span className="text-slate-300">{target.data.traits}</span></p>
                   )}
                   {target.data.ideals && (
-                    <p><strong className="text-slate-200">Ideali:</strong> <span className="text-slate-300">{target.data.ideals}</span></p>
+                    <p><strong className="text-slate-200">{t('entityInspect.ideals')}</strong> <span className="text-slate-300">{target.data.ideals}</span></p>
                   )}
                   {target.data.bonds && (
-                    <p><strong className="text-slate-200">Legami:</strong> <span className="text-slate-300">{target.data.bonds}</span></p>
+                    <p><strong className="text-slate-200">{t('entityInspect.bonds')}</strong> <span className="text-slate-300">{target.data.bonds}</span></p>
                   )}
                   {target.data.flaws && (
-                    <p><strong className="text-slate-200">Difetti:</strong> <span className="text-slate-300">{target.data.flaws}</span></p>
+                    <p><strong className="text-slate-200">{t('entityInspect.flaws')}</strong> <span className="text-slate-300">{target.data.flaws}</span></p>
                   )}
                   {target.data.oaths && (
-                    <p><strong className="text-amber-300">Giuramenti:</strong> <span className="text-amber-100">{target.data.oaths}</span></p>
+                    <p><strong className="text-amber-300">{t('entityInspect.oaths')}</strong> <span className="text-amber-100">{target.data.oaths}</span></p>
                   )}
                   {role === 'dm' && target.data.secrets && (
                     <p className="pt-1 border-t border-amber-500/20 text-amber-200">
-                      <strong>Segreti (DM):</strong> {target.data.secrets}
+                      <strong>{t('entityInspect.secretsDm')}</strong> {target.data.secrets}
                     </p>
                   )}
                 </div>
@@ -292,7 +302,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                 {target.data.spells.length > 0 && (
                   <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-1.5">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1">
-                      <Sparkles className="h-3 w-3" /> Incantesimi &amp; Capacità
+                      <Sparkles className="h-3 w-3" /> {t('entityInspect.spells')}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {target.data.spells.map((sp, i) => (
@@ -310,7 +320,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                 {target.data.inventory.length > 0 && (
                   <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-1.5">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-                      Inventario
+                      {t('entityInspect.inventory')}
                     </div>
                     <ul className="space-y-1 text-slate-300">
                       {target.data.inventory.map((it, idx) => (
@@ -329,26 +339,26 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
               <>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
-                    Stato: <span className="text-emerald-300 capitalize">{target.data.status}</span>
+                    {t('entityInspect.status')} <span className="text-emerald-300 capitalize">{tOr(`entityEditor.status.${target.data.status}`, target.data.status)}</span>
                   </span>
                   <span className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300">
-                    Voce TTS: {target.data.voiceId || 'standard'}
+                    {t('entityInspect.ttsVoice', { voice: target.data.voiceId || t('entityInspect.voiceStandard') })}
                   </span>
                 </div>
 
                 <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Personalità
+                      {t('entityInspect.personality')}
                     </div>
                     <p className="mt-0.5 text-slate-200 leading-relaxed">
-                      {target.data.personality || 'Nessuna descrizione.'}
+                      {target.data.personality || t('entityInspect.noDescription')}
                     </p>
                   </div>
                   {target.data.goals && (
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Obiettivi
+                        {t('entityInspect.goals')}
                       </div>
                       <p className="mt-0.5 text-slate-300 leading-relaxed">{target.data.goals}</p>
                     </div>
@@ -358,7 +368,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                 {role === 'dm' && target.data.secrets && (
                   <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 p-3.5 text-amber-100">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 mb-1">
-                      Segreti (Solo DM)
+                      {t('entityInspect.secretsDmOnly')}
                     </div>
                     <p className="leading-relaxed">{target.data.secrets}</p>
                   </div>
@@ -370,19 +380,19 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
               <>
                 <div className="grid grid-cols-4 gap-2">
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">GS</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.cr')}</div>
                     <div className="text-sm font-bold text-rose-300 font-mono-num">{target.data.cr}</div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">HP</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.hp')}</div>
                     <div className="text-sm font-bold text-emerald-300 font-mono-num">{target.data.hp}</div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">CA</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.ac')}</div>
                     <div className="text-sm font-bold text-sky-300 font-mono-num">{target.data.ac}</div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
-                    <div className="text-[10px] uppercase text-slate-400">Taglia</div>
+                    <div className="text-[10px] uppercase text-slate-400">{t('entityInspect.size')}</div>
                     <div className="text-sm font-bold text-slate-200 font-mono-num">
                       {target.data.sizeCells}x{target.data.sizeCells}
                     </div>
@@ -392,16 +402,16 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                 <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2.5">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
-                      Attacchi &amp; Azioni
+                      {t('entityInspect.attacks')}
                     </div>
                     <p className="mt-0.5 text-slate-200 leading-relaxed">
-                      {target.data.attacks || 'Nessun attacco specificato.'}
+                      {target.data.attacks || t('entityInspect.noAttacks')}
                     </p>
                   </div>
                   {target.data.abilities && (
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                        Capacità Speciali
+                        {t('entityInspect.specialAbilities')}
                       </div>
                       <p className="mt-0.5 text-slate-300 leading-relaxed">{target.data.abilities}</p>
                     </div>
@@ -409,7 +419,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   {role === 'dm' && target.data.notes && (
                     <div className="pt-2 border-t border-slate-800">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Note DM
+                        {t('entityInspect.dmNotes')}
                       </div>
                       <p className="mt-0.5 text-slate-300 leading-relaxed">{target.data.notes}</p>
                     </div>
@@ -425,7 +435,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     {target.data.itemType.replace('_', ' ')}
                   </span>
                   <span className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200">
-                    Rarità: {target.data.rarity}
+                    {t('entityInspect.rarity', { rarity: target.data.rarity })}
                   </span>
                   <span
                     className={`rounded-lg border px-2.5 py-1 text-[11px] ${
@@ -434,23 +444,23 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                         : 'border-slate-700 bg-slate-900 text-slate-400'
                     }`}
                   >
-                    {target.data.revealedToPlayers ? 'Visibile ai giocatori' : 'Nascosto (DM)'}
+                    {target.data.revealedToPlayers ? t('entityInspect.visibleToPlayers') : t('entityInspect.hiddenDm')}
                   </span>
                 </div>
 
                 <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    Descrizione
+                    {t('entityInspect.description')}
                   </div>
                   <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">
-                    {target.data.description || 'Nessuna descrizione.'}
+                    {target.data.description || t('entityInspect.noDescription')}
                   </p>
                 </div>
 
                 {role === 'dm' && target.data.dmSecret && (
                   <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 p-3.5 text-amber-100">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 mb-1">
-                      Segreto DM
+                      {t('entityInspect.dmSecret')}
                     </div>
                     <p className="leading-relaxed whitespace-pre-wrap">{target.data.dmSecret}</p>
                   </div>
@@ -477,7 +487,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     ) : (
                       <Wand2 className="h-3.5 w-3.5" />
                     )}
-                    Genera Ritratto FLUX
+                    {t('entityInspect.generatePortrait')}
                   </button>
                   <button
                     type="button"
@@ -485,8 +495,8 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     onClick={() => void onGenerateVisual(target.kind, target.data.id, 'standee')}
                     title={
                       portraitUrl && !portraitUrl.toLowerCase().endsWith('.svg')
-                        ? 'Genera la figura intera usando il ritratto attuale come riferimento visivo per mantenere volto e stile coerenti'
-                        : 'Genera prima il ritratto (o genera direttamente la figura intera)'
+                        ? t('entityInspect.standeeFromPortraitTitle')
+                        : t('entityInspect.standeeNoPortraitTitle')
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
                   >
@@ -495,7 +505,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     ) : (
                       <Sparkles className="h-3.5 w-3.5" />
                     )}
-                    Genera Figura Intera FLUX
+                    {t('entityInspect.generateStandee')}
                   </button>
                 </>
               )}
@@ -512,7 +522,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   ) : (
                     <Wand2 className="h-3.5 w-3.5" />
                   )}
-                  Genera Immagine FLUX
+                  {t('entityInspect.generateImage')}
                 </button>
               )}
             </div>
@@ -525,7 +535,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     onProjectToTv({
                       kind: target.kind === 'item' ? 'handout' : 'entity',
                       title,
-                      subtitle,
+                      subtitle: subtitleIn(campaignLang),
                       description:
                         target.kind === 'item'
                           ? target.data.description
@@ -539,10 +549,10 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     })
                   }
                   className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 px-3 py-1.5 font-semibold text-fuchsia-200 cursor-pointer"
-                  title="Mostra immagine e dettagli pubblici sulla TV di sala"
+                  title={t('entityInspect.projectTvTitle')}
                 >
                   <Tv className="h-3.5 w-3.5" />
-                  Proietta in TV
+                  {t('entityInspect.projectTv')}
                 </button>
               )}
 
@@ -551,10 +561,10 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   type="button"
                   onClick={() => onAddToMap(target.kind, target.data.id)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer"
-                  title="Aggiungi token nella mappa attuale"
+                  title={t('entityInspect.addToMapTitle')}
                 >
                   <MapPin className="h-3.5 w-3.5" />
-                  Metti in Mappa
+                  {t('entityInspect.addToMap')}
                 </button>
               )}
 
@@ -565,7 +575,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 font-semibold text-emerald-200 cursor-pointer"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  Aggiungi in Scena
+                  {t('entityInspect.addToScene')}
                 </button>
               )}
 
@@ -579,7 +589,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 font-semibold text-slate-200 cursor-pointer"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
-                  Modifica Scheda
+                  {t('entityInspect.editSheet')}
                 </button>
               )}
             </div>
