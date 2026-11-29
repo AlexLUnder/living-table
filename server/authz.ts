@@ -221,7 +221,7 @@ export const ENTITY_ID_FIELDS: Readonly<Record<string, CampaignTable>> = {
 };
 
 /** `entityType` + `entityId` (token, ritratti, cast di scena). */
-const ENTITY_TYPE_TABLES: Readonly<Record<string, CampaignTable>> = {
+export const ENTITY_TYPE_TABLES: Readonly<Record<string, CampaignTable>> = {
   pc: 'characters',
   npc: 'npcs',
   monster: 'campaign_monsters',
@@ -233,17 +233,96 @@ const ENTITY_ID_ARRAYS: Readonly<Record<string, CampaignTable>> = {
   targetCharacterIds: 'characters',
 };
 
+/** Massimo numero di id in un elenco del corpo. */
+export const MAX_ID_LIST = 200;
+
+/** Parametri del percorso che sono id (oltre a quelli di ENTITY_ID_FIELDS). */
+const ID_PATH_PARAMS = new Set(['id']);
+
+/** Campi id di corpo e query controllati solo nella forma (la campagna la decide la regola o il gestore). */
+const FORMAT_ONLY_ID_FIELDS = ['campaignId'] as const;
+
 export interface EntityRef {
   field: string;
   table: CampaignTable;
   id: number;
 }
 
+/**
+ * Forma canonica di un id (B1-bis): numero JSON intero positivo sicuro, oppure stringa di sole cifre
+ * senza zeri iniziali. Niente esponenti, esadecimali, segni, spazi, decimali, elenchi o oggetti:
+ * altrimenti il middleware e il gestore (che converte con Number()) potrebbero leggere id diversi.
+ */
+export function isCanonicalId(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0;
+  if (typeof v === 'string') return /^[1-9][0-9]*$/.test(v) && Number.isSafeInteger(Number(v));
+  return false;
+}
+
+/** Assente (undefined) o null: nessuna entità, come oggi nelle API. */
+function isAbsent(v: unknown): boolean {
+  return v === undefined || v === null;
+}
+
 function toEntityId(v: unknown): number | null {
-  if (typeof v !== 'number' && typeof v !== 'string') return null;
-  if (typeof v === 'string' && !/^\d{1,15}$/.test(v.trim())) return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  return isCanonicalId(v) ? Number(v) : null;
+}
+
+function pathParamNames(policy: RoutePolicy): string[] {
+  return policy.path
+    .split('/')
+    .filter((seg) => seg.startsWith(':'))
+    .map((seg) => seg.slice(1));
+}
+
+/**
+ * Primo campo id presente ma non in forma canonica (null = tutti validi). Copre ogni campo che
+ * collectEntityRefs ispeziona, più `:id` e `campaignId`, così nessun gestore riceve un id che il
+ * middleware non ha validato.
+ */
+export function findNonCanonicalId(
+  policy: RoutePolicy | null,
+  params: string[],
+  body: unknown,
+  query: Record<string, unknown> = {}
+): string | null {
+  if (policy) {
+    const names = pathParamNames(policy);
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      if (!ID_PATH_PARAMS.has(name) && !ENTITY_ID_FIELDS[name]) continue;
+      if (!isCanonicalId(params[i])) return `:${name}`;
+    }
+  }
+  const scalarFields = [...Object.keys(ENTITY_ID_FIELDS), ...FORMAT_ONLY_ID_FIELDS];
+  for (const [source, obj] of [
+    ['body', body],
+    ['query', query],
+  ] as const) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    const rec = obj as Record<string, unknown>;
+    const fields = source === 'body' ? [...scalarFields, 'entityId'] : scalarFields;
+    for (const field of fields) {
+      const v = rec[field];
+      if (!isAbsent(v) && !isCanonicalId(v)) return `${source}.${field}`;
+    }
+    if (source !== 'body') continue;
+    if (!isAbsent(rec.sceneCast)) {
+      if (!Array.isArray(rec.sceneCast) || rec.sceneCast.length > MAX_ID_LIST) return 'body.sceneCast';
+      for (const actor of rec.sceneCast) {
+        if (!actor || typeof actor !== 'object' || Array.isArray(actor)) return 'body.sceneCast';
+        const v = (actor as Record<string, unknown>).entityId;
+        if (!isAbsent(v) && !isCanonicalId(v)) return 'body.sceneCast.entityId';
+      }
+    }
+    for (const field of Object.keys(ENTITY_ID_ARRAYS)) {
+      const list = rec[field];
+      if (isAbsent(list)) continue;
+      if (!Array.isArray(list) || list.length > MAX_ID_LIST) return `body.${field}`;
+      if (!list.every(isCanonicalId)) return `body.${field}`;
+    }
+  }
+  return null;
 }
 
 function pushTyped(out: EntityRef[], field: string, obj: Record<string, unknown>): void {
@@ -255,7 +334,8 @@ function pushTyped(out: EntityRef[], field: string, obj: Record<string, unknown>
 /**
  * Tutti gli id secondari di entità della richiesta: parametri del percorso con nome noto (escluso
  * quello da cui la regola ricava la campagna), campi noti del corpo e della query, `entityType`/
- * `entityId`, `sceneCast[]` e gli elenchi di id.
+ * `entityId`, `sceneCast[]` e gli elenchi di id. Considera solo gli id in forma canonica: gli altri
+ * sono respinti prima da findNonCanonicalId.
  */
 export function collectEntityRefs(
   policy: RoutePolicy | null,
@@ -265,10 +345,7 @@ export function collectEntityRefs(
 ): EntityRef[] {
   const out: EntityRef[] = [];
   if (policy) {
-    const names = policy.path
-      .split('/')
-      .filter((seg) => seg.startsWith(':'))
-      .map((seg) => seg.slice(1));
+    const names = pathParamNames(policy);
     names.forEach((name, i) => {
       const src = policy.campaign;
       if (src && src.from !== 'body' && src.index === i) return;
@@ -297,7 +374,7 @@ export function collectEntityRefs(
     for (const [field, table] of Object.entries(ENTITY_ID_ARRAYS)) {
       const list = rec[field];
       if (!Array.isArray(list)) continue;
-      for (const v of list.slice(0, 200)) {
+      for (const v of list.slice(0, MAX_ID_LIST)) {
         const id = toEntityId(v);
         if (id !== null) out.push({ field: `body.${field}`, table, id });
       }

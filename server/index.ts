@@ -32,6 +32,9 @@ import {
   PLAYER_EDITABLE_CHARACTER_FIELDS,
   ROUTE_POLICIES,
   collectEntityRefs,
+  findNonCanonicalId,
+  ENTITY_TYPE_TABLES,
+  isCanonicalId,
   isLocalMediaUrl,
   matchRoutePolicy,
   normalizeRoutePath,
@@ -431,6 +434,23 @@ function checkEntityRefs(
   return true;
 }
 
+/**
+ * Id della richiesta in forma non canonica (B1-bis): 400 prima di qualsiasi controllo sulle entità.
+ * Ritorna false se la risposta è già stata inviata.
+ */
+function checkIdFormat(req: express.Request, res: express.Response, match: RouteMatch | null): boolean {
+  const field = findNonCanonicalId(match?.policy ?? null, match?.params ?? [], req.body, req.query as Record<string, unknown>);
+  if (field === null) return true;
+  res.status(400).json({ error: ht(req, 'err.invalidId', { field }), code: 'invalid_id' });
+  return false;
+}
+
+/** True se l'id è assente/null o una riga della tabella nella campagna indicata. */
+function optionalRowInCampaign(table: CampaignTable, raw: unknown, campaignId: number): boolean {
+  if (raw === undefined || raw === null) return true;
+  return getTableRowCampaignId(table, Number(raw)) === campaignId;
+}
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // Richieste che modificano dati da un'altra origine: rifiutate (oltre a SameSite=Strict sul cookie).
@@ -453,6 +473,7 @@ app.use((req, res, next) => {
   const match = matchRoutePolicy(req.method, reqPath);
   const access = match?.policy.access ?? 'dm';
   if (access === 'public') {
+    if (!checkIdFormat(req, res, match)) return;
     next();
     return;
   }
@@ -461,6 +482,7 @@ app.use((req, res, next) => {
     sendAuthError(req, res, 401, 'err.authRequired', 'auth_required');
     return;
   }
+  if (!checkIdFormat(req, res, match)) return;
   if (access === 'session') {
     next();
     return;
@@ -1502,6 +1524,14 @@ app.post('/api/campaigns/:id/tokens', (req, res) => {
     res.status(400).json({ error: ht(req, 'err.labelOrLocationMissing') });
     return;
   }
+  const tokenEntityTable = ENTITY_TYPE_TABLES[String(req.body?.entityType ?? 'monster')];
+  if (
+    getTableRowCampaignId('locations', locationId) !== campaignId ||
+    (tokenEntityTable && !optionalRowInCampaign(tokenEntityTable, req.body?.entityId, campaignId))
+  ) {
+    res.status(404).json({ error: ht(req, 'err.entityNotFound') });
+    return;
+  }
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newToken', { label }));
   const token = createMapToken({
     campaignId,
@@ -1531,6 +1561,10 @@ app.post('/api/campaigns/:id/tokens/bring-party', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const locationId = Number(req.body?.locationId ?? camp?.activeLocationId ?? 1);
+  if (!optionalRowInCampaign('locations', req.body?.locationId, campaignId)) {
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
+    return;
+  }
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.bringParty'));
   const tokens = bringPartyToLocation(campaignId, locationId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1896,6 +1930,10 @@ app.post('/api/campaigns/:id/director/blind-drop', asyncRoute(async (req, res) =
 app.post('/api/campaigns/:id/combat/start', (req, res) => {
   const campaignId = Number(req.params.id);
   const locationId = req.body?.locationId ? Number(req.body.locationId) : null;
+  if (locationId !== null && getTableRowCampaignId('locations', locationId) !== campaignId) {
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
+    return;
+  }
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.combatStart'));
   const entries = startCombat(campaignId, locationId);
   const camp = getCampaign(campaignId);
@@ -2122,7 +2160,7 @@ app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
 
   if (req.body?.chunkId) {
     const chunk = getSourceChunkById(Number(req.body.chunkId));
-    if (!chunk) {
+    if (!chunk || chunk.campaignId !== campaignId) {
       res.status(404).json({ error: ht(req, 'err.chapterNotFound') });
       return;
     }
@@ -2217,6 +2255,10 @@ app.post('/api/campaigns/:id/prep/commit', (req, res) => {
     return;
   }
   const sourceDocId = req.body?.sourceDocId ? Number(req.body.sourceDocId) : null;
+  if (sourceDocId !== null && getSourceDocumentById(sourceDocId)?.campaignId !== campaignId) {
+    res.status(404).json({ error: ht(req, 'err.sourceDocNotFound') });
+    return;
+  }
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.prepImport'));
   const result = commitPrepBundle(campaignId, bundle, sourceDocId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -2592,6 +2634,10 @@ app.post('/api/campaigns/:id/prep/monsters/:monsterId/spawn', (req, res) => {
   const camp = getCampaign(campaignId);
   if (!m || !camp || m.campaignId !== campaignId) {
     res.status(404).json({ error: ht(req, 'err.monsterOrCampaignNotFound') });
+    return;
+  }
+  if (!optionalRowInCampaign('locations', req.body?.locationId, campaignId)) {
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.monsterToken', { name: m.name }));
@@ -3066,6 +3112,19 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
   const session = getSession(req);
   const isDm = session?.role === 'dm';
   // Giocatore: campagna, ruolo, personaggio e nome dalla sessione. DM: dal modulo, con lo sblocco della campagna.
+  // Il corpo multipart arriva dopo il middleware: qui la stessa forma canonica degli id (B1-bis).
+  const rawSttCharacterId = req.body?.characterId;
+  const badSttField = !isDm
+    ? null
+    : req.body?.campaignId !== undefined && !isCanonicalId(req.body.campaignId)
+      ? 'body.campaignId'
+      : rawSttCharacterId !== undefined && rawSttCharacterId !== '' && !isCanonicalId(rawSttCharacterId)
+        ? 'body.characterId'
+        : null;
+  if (badSttField) {
+    res.status(400).json({ error: ht(req, 'err.invalidId', { field: badSttField }), code: 'invalid_id' });
+    return;
+  }
   const campaignId = isDm ? Number(req.body?.campaignId ?? 1) : Number(session?.campaignId);
   if (isDm && !dmCampaignUnlocked(session, campaignId)) {
     sendAuthError(req, res, 403, 'err.campaignLocked', 'campaign_locked');
