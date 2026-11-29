@@ -40,4 +40,20 @@ export default {
   deleteCharacterConfirm: 'Remove "{name}" from this campaign?',
   deleteCharacterTitle: 'Delete {name}',
   play: 'Play →',
+  // Access: DM PIN, campaign PIN and join codes
+  dmPinWrong: 'Wrong DM PIN.',
+  dmLoopbackOnly:
+    "DM_PIN isn't set on the server, so the DM booth only opens on the computer running Living Table. Set DM_PIN (8+ characters) in .env to sign in as DM from other devices.",
+  campaignPinPrompt: 'This campaign has its own DM PIN. Enter it to unlock it:',
+  campaignPinPlaceholder: 'Campaign PIN...',
+  unlock: 'Unlock',
+  tooManyAttempts: 'Too many attempts. Try again in {seconds} seconds.',
+  joinCodePrompt: 'Enter the join code from your DM:',
+  joinCodePromptTv: 'Enter the join code to open the TV screen:',
+  joinCodePlaceholder: 'e.g. K7QM2X',
+  joinCodeWrong: "That code doesn't match this campaign.",
+  join: 'Join',
+  signedInAsDm: 'Signed in as DM',
+  signOut: 'Sign out',
+  signOutTitle: 'End the DM session in this browser',
 } as const;

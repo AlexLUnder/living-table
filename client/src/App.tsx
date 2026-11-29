@@ -9,6 +9,7 @@ import {
   Eye,
   GitBranch,
   Grid,
+  KeyRound,
   LogOut,
   Maximize2,
   MessageSquare,
@@ -17,6 +18,7 @@ import {
   Minimize2,
   PanelLeft,
   PanelRight,
+  Power,
   Radio,
   Redo2,
   Send,
@@ -29,6 +31,17 @@ import {
   X,
 } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
+import {
+  fetchAuthState,
+  hasTableAccess,
+  installUnauthorizedHandler,
+  joinTable,
+  loginDm,
+  logout,
+  verifyCampaignPin,
+  type AuthResult,
+  type AuthState,
+} from './auth';
 import { ttsPlayer } from './audio/ttsPlayer';
 import { VoiceCaptureManager } from './audio/voiceCapture';
 import { BottomBar } from './components/BottomBar';
@@ -45,6 +58,7 @@ import { PlayerDrawer } from './components/PlayerDrawer';
 import { PrepStudioModal } from './components/PrepStudioModal';
 import { SessionRecapModal } from './components/SessionRecapModal';
 import { Stage } from './components/Stage';
+import { TableAccessPanel } from './components/TableAccessPanel';
 import { TvDisplayView } from './components/TvDisplayView';
 import { WorldGraphModal } from './components/WorldGraphModal';
 import { WorldSidebar } from './components/WorldSidebar';
@@ -64,6 +78,8 @@ import type {
   ChatMessage,
   CoherenceAlert,
   InPersonMicMode,
+  LobbyCampaign,
+  LobbyCharacter,
   MapAoeTemplate,
   MapToken,
   NodeHealth,
@@ -99,7 +115,14 @@ function shouldPlayGlobalAudio(
 
 export function App() {
   const { t } = useI18n();
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [campaigns, setCampaigns] = useState<LobbyCampaign[]>([]);
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
+  // Join code from an invite link (?code=...): read once, then removed from the address bar.
+  const [initialJoinCode] = useState<string>(() =>
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('code') ?? '').toUpperCase() : ''
+  );
+  const [showTableAccess, setShowTableAccess] = useState(false);
   const [selectedCampaignId, setSelectedCampaignId] = useState<number>(1);
   const [health, setHealth] = useState<NodeHealth | null>(null);
   const [showHealthMenu, setShowHealthMenu] = useState(false);
@@ -226,47 +249,83 @@ export function App() {
     if (hRes.ok) setHealth((await hRes.json()) as NodeHealth);
   }, []);
 
+  const refreshCampaigns = useCallback(async (): Promise<LobbyCampaign[]> => {
+    const res = await fetch('/api/campaigns');
+    if (!res.ok) return [];
+    const data = (await res.json()) as { campaigns: LobbyCampaign[] };
+    setCampaigns(data.campaigns);
+    return data.campaigns;
+  }, []);
+
+  const refreshAuth = useCallback(async (): Promise<AuthState> => {
+    const next = await fetchAuthState();
+    setAuth(next);
+    return next;
+  }, []);
+
   useEffect(() => {
     void (async () => {
-      const [cRes, hRes, aRes] = await Promise.all([
-        fetch('/api/campaigns'),
-        fetch('/api/health'),
-        fetch('/api/audio/library'),
-      ]);
-      if (aRes.ok) {
-        const lib = (await aRes.json()) as AudioLibrary;
-        setAudioLibrary(lib);
-        soundEngine.setLibrary(lib);
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('code')) {
+        // The join code stays in memory only: drop it from the address bar and history.
+        params.delete('code');
+        const rest = params.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
       }
-      if (cRes.ok) {
-        const cData = (await cRes.json()) as { campaigns: Campaign[] };
-        setCampaigns(cData.campaigns);
-
-        const params = new URLSearchParams(window.location.search);
-        if (params.get('view') === 'tv') {
-          const requestedId = Number(params.get('campaign'));
-          const targetCampaign =
-            cData.campaigns.find((c) => c.id === requestedId) ?? cData.campaigns[0];
-          if (targetCampaign) {
-            setSelectedCampaignId(targetCampaign.id);
-            setSession({
-              campaignId: targetCampaign.id,
-              role: 'tv',
-              characterId: null,
-              displayName: translate(targetCampaign.language ?? 'it', 'app.displayNameTv'),
-            });
-            await fetchSnapshot(targetCampaign.id, 'tv', null);
-          }
-        } else if (cData.campaigns[0]) {
-          setSelectedCampaignId(cData.campaigns[0].id);
-          await fetchSnapshot(cData.campaigns[0].id, 'player', null);
-        }
-      }
+      const [list, me, hRes] = await Promise.all([refreshCampaigns(), refreshAuth(), fetch('/api/health')]);
       if (hRes.ok) {
         setHealth((await hRes.json()) as NodeHealth);
       }
+      const requestedId = Number(params.get('campaign'));
+      const target = list.find((c) => c.id === requestedId) ?? list[0];
+      if (!target) return;
+      setSelectedCampaignId(target.id);
+      if (params.get('view') !== 'tv') return;
+
+      // TV link: enter directly with an existing session for this table, or with the code from the link.
+      let canEnter = hasTableAccess(me.session, target.id);
+      if (canEnter && me.session?.role !== 'dm') {
+        canEnter = (await joinTable(target.id, 'tv', null, '')).ok;
+      } else if (!canEnter && initialJoinCode) {
+        const out = await joinTable(target.id, 'tv', null, initialJoinCode);
+        canEnter = out.ok;
+        if (!out.ok) setLobbyNotice(describeAuthError(out));
+      }
+      if (canEnter) {
+        await refreshAuth();
+        enterTableRef.current?.('tv', null, target.id);
+      }
     })();
-  }, [fetchSnapshot]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A 401 from the API means the session is gone: back to the Lobby with a short message.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const leaveRef = useRef<() => void>(() => {});
+  const enterTableRef = useRef<
+    ((role: Role, character: { id: number; name: string } | null, campaignId?: number) => void) | null
+  >(null);
+  const handleUnauthorized = useCallback(
+    (message?: string) => {
+      if (!sessionRef.current) return;
+      leaveRef.current();
+      setLobbyNotice(message ?? t('app.sessionExpired'));
+      void refreshAuth();
+    },
+    [refreshAuth, t]
+  );
+  useEffect(() => installUnauthorizedHandler(() => handleUnauthorized()), [handleUnauthorized]);
+
+  const describeAuthError = (out: Extract<AuthResult, { ok: false }>): string => {
+    if (out.status === 429) {
+      return out.retryAfter ? t('lobby.tooManyAttempts', { seconds: out.retryAfter }) : out.error;
+    }
+    if (out.code === 'join_code_wrong') return t('lobby.joinCodeWrong');
+    if (out.code === 'dm_pin_wrong') return t('lobby.dmPinWrong');
+    if (out.code === 'dm_loopback_only') return t('lobby.dmLoopbackOnly');
+    return out.error || t('lobby.pinWrong');
+  };
 
   // Socket connection when joined
   useEffect(() => {
@@ -274,12 +333,30 @@ export function App() {
     let active = true;
 
     void fetchSnapshot(session.campaignId, session.role, session.characterId);
+    void (async () => {
+      const aRes = await fetch('/api/audio/library');
+      if (active && aRes.ok) {
+        const lib = (await aRes.json()) as AudioLibrary;
+        setAudioLibrary(lib);
+        soundEngine.setLibrary(lib);
+      }
+    })();
 
+    // Same-origin connection: the HttpOnly session cookie travels with the handshake.
     const socket = io();
     socketRef.current = socket;
 
     socket.on('connect', () => {
       socket.emit('room:join', session);
+    });
+
+    socket.on('connect_error', (err: Error) => {
+      if (active && err.message === 'unauthorized') handleUnauthorized();
+    });
+
+    socket.on('auth:error', (payload: { code?: string }) => {
+      if (!active) return;
+      handleUnauthorized(payload?.code === 'campaign_locked' ? t('app.campaignLockedNotice') : undefined);
     });
 
     socket.on('room:presence', (members: PresenceMember[]) => {
@@ -601,16 +678,32 @@ export function App() {
     });
   };
 
-  const handleJoin = (role: Role, character: Character | null) => {
+  const handleJoin = async (
+    role: Role,
+    character: { id: number; name: string } | null,
+    campaignIdOverride?: number
+  ) => {
     soundEngine.unlock();
     if (role === 'tv') setTvAudioUnlocked(true);
-    const campaignId = selectedCampaignId || campaigns[0]?.id || 1;
+    const campaignId = campaignIdOverride ?? (selectedCampaignId || campaigns[0]?.id || 1);
     const campaignLang: Lang = campaigns.find((c) => c.id === campaignId)?.language ?? 'it';
+    setLobbyNotice(null);
     setShowLeftSidebar(true);
     setShowRightSidebar(true);
     setDmPreviewLocationId(null);
     setDmPreviewStageMode(null);
-    setMobileTab(snapshot?.campaign.sessionMode === 'in_person' ? 'sheet' : 'stage');
+    // Snapshot read with the new session (the Lobby has no snapshot before joining).
+    const charParam = character ? `&characterId=${character.id}` : '';
+    const stateRes = await fetch(`/api/campaigns/${campaignId}/state?role=${role}${charParam}`);
+    if (!stateRes.ok) {
+      const err = (await stateRes.json().catch(() => ({}))) as { error?: string };
+      setLobbyNotice(err.error ?? t('app.sessionExpired'));
+      void refreshAuth();
+      return;
+    }
+    const snapshot = (await stateRes.json()) as CampaignSnapshot;
+    setSnapshot(snapshot);
+    setMobileTab(snapshot.campaign.sessionMode === 'in_person' ? 'sheet' : 'stage');
     setSession({
       campaignId,
       role,
@@ -637,6 +730,8 @@ export function App() {
     }
   };
 
+  enterTableRef.current = (role, character, campaignId) => void handleJoin(role, character, campaignId);
+
   const handleLeave = () => {
     voiceRef.current?.stop();
     ttsPlayer.stop();
@@ -651,6 +746,15 @@ export function App() {
     if (typeof window !== 'undefined' && window.location.search.includes('view=tv')) {
       window.history.replaceState({}, '', window.location.pathname);
     }
+    void refreshCampaigns();
+  };
+  leaveRef.current = handleLeave;
+
+  /** DM sign-out: ends the session cookie and returns to the Lobby. */
+  const handleSignOut = async () => {
+    await logout();
+    if (session) handleLeave();
+    await refreshAuth();
   };
 
   const handleSendChat = (content: string, source: 'chat' | 'voice' = 'chat') => {
@@ -827,13 +931,17 @@ export function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entityType: 'pc', entityId: out.character.id, variant: 'portrait' }),
-      }).then(() =>
-        fetchSnapshot(campaignId, session?.role ?? 'player', session?.characterId ?? null)
-      );
+      }).then(async () => {
+        if (session) await fetchSnapshot(campaignId, session.role, session.characterId);
+        else await refreshCampaigns();
+      });
     }
-    await fetchSnapshot(campaignId, session?.role ?? 'player', session?.characterId ?? null);
+    if (session) await fetchSnapshot(campaignId, session.role, session.characterId);
+    else await refreshCampaigns();
     if (options.joinAfter && !session) {
-      handleJoin('player', out.character);
+      // A player who creates a character is bound to it by the server; the DM can join as that player too.
+      await refreshAuth();
+      await handleJoin('player', out.character, campaignId);
     }
   };
 
@@ -904,7 +1012,7 @@ export function App() {
         body: JSON.stringify(pc),
       });
     }
-    await fetchSnapshot(campaignId, 'player', null);
+    await refreshCampaigns();
   };
 
   if (!session || !snapshot) {
@@ -913,11 +1021,14 @@ export function App() {
         <Lobby
           campaigns={campaigns}
           selectedCampaignId={selectedCampaignId}
-          characters={snapshot?.characters ?? []}
+          characters={campaigns.find((c) => c.id === selectedCampaignId)?.characters ?? []}
           health={health}
+          auth={auth}
+          notice={lobbyNotice}
+          initialJoinCode={initialJoinCode}
+          describeAuthError={describeAuthError}
           onSelectCampaign={(id) => {
             setSelectedCampaignId(id);
-            void fetchSnapshot(id, 'player', null);
           }}
           onCreateCampaign={async (data) => {
             const res = await fetch('/api/campaigns', {
@@ -927,40 +1038,42 @@ export function App() {
             });
             if (res.ok) {
               const out = (await res.json()) as { campaign: Campaign };
-              setCampaigns((prev) => [...prev, out.campaign]);
+              await refreshCampaigns();
               setSelectedCampaignId(out.campaign.id);
-              await fetchSnapshot(out.campaign.id, 'player', null);
             }
           }}
           onDeleteCampaign={async (id) => {
             const res = await fetch(`/api/campaigns/${id}`, { method: 'DELETE' });
             if (res.ok) {
-              const out = (await res.json()) as { campaigns: Campaign[] };
+              const out = (await res.json()) as { campaigns: LobbyCampaign[] };
               setCampaigns(out.campaigns);
               const nextId = out.campaigns[0]?.id;
-              if (nextId !== undefined) {
-                setSelectedCampaignId(nextId);
-                await fetchSnapshot(nextId, 'player', null);
-              }
+              if (nextId !== undefined) setSelectedCampaignId(nextId);
             }
           }}
           onCreateCharacter={createCharacterInCampaign}
           onDeleteCharacter={async (characterId) => {
             await fetch(`/api/characters/${characterId}`, { method: 'DELETE' });
-            await fetchSnapshot(selectedCampaignId, 'player', null);
+            await refreshCampaigns();
           }}
           onSeedStarterParty={seedStarterParty}
-          onVerifyDmPin={async (campaignId, pin) => {
-            const res = await fetch(`/api/campaigns/${campaignId}/verify-dm`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pin }),
-            });
-            if (!res.ok) return false;
-            const out = (await res.json()) as { ok: boolean };
-            return out.ok;
+          onDmLogin={async (pin) => {
+            const out = await loginDm(pin);
+            if (out.ok) await refreshAuth();
+            return out;
           }}
-          onJoin={handleJoin}
+          onTableJoin={async (campaignId, role, characterId, joinCode) => {
+            const out = await joinTable(campaignId, role, characterId, joinCode);
+            if (out.ok) await refreshAuth();
+            return out;
+          }}
+          onVerifyDmPin={async (campaignId, pin) => {
+            const out = await verifyCampaignPin(campaignId, pin);
+            if (out.ok) await refreshAuth();
+            return out;
+          }}
+          onSignOut={handleSignOut}
+          onJoin={(role, character) => void handleJoin(role, character)}
           onOpenAiSettings={() => setShowAiSettings(true)}
         />
         {showAiSettings && (
@@ -2095,6 +2208,38 @@ export function App() {
             <PanelRight className="h-4 w-4" />
           </button>
 
+          {session.role === 'dm' && snapshot.campaign.joinCode && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowTableAccess((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs cursor-pointer ${
+                  showTableAccess
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
+                }`}
+                title={t('app.tableAccessTitle')}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="hidden 2xl:inline font-mono tracking-wider">{snapshot.campaign.joinCode}</span>
+              </button>
+              {showTableAccess && (
+                <div className="absolute right-0 top-full mt-2 z-50">
+                  <TableAccessPanel
+                    campaignId={session.campaignId}
+                    joinCode={snapshot.campaign.joinCode}
+                    onRegenerate={async () => {
+                      const res = await fetch(`/api/campaigns/${session.campaignId}/join-code/regenerate`, {
+                        method: 'POST',
+                      });
+                      if (res.ok) await fetchSnapshot(session.campaignId, session.role, session.characterId);
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             onClick={handleLeave}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 hover:border-slate-700 px-2 py-1 text-xs text-slate-300 cursor-pointer"
@@ -2102,6 +2247,19 @@ export function App() {
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
+
+          {auth?.session?.role === 'dm' && session.role === 'dm' && (
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 px-2 py-1 text-[11px] font-semibold text-rose-200 cursor-pointer"
+              title={t('app.signOutTitle')}
+              aria-label={t('app.signOut')}
+            >
+              <Power className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">{t('app.signOut')}</span>
+            </button>
+          )}
         </div>
       </header>
 

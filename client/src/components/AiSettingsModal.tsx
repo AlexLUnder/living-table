@@ -192,7 +192,6 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
   const [cloudTtsVoice, setCloudTtsVoice] = useState('fable');
   const [ttsApiKeyInput, setTtsApiKeyInput] = useState('');
 
-  const [dmPin, setDmPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -282,7 +281,6 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
     cloudTtsModel,
     cloudTtsVoice,
     ...(ttsApiKeyInput.trim() ? { cloudTtsApiKey: ttsApiKeyInput.trim() } : {}),
-    ...(dmPin.trim() ? { dmPin: dmPin.trim() } : {}),
   });
 
   const handleTest = async () => {
@@ -630,19 +628,12 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                 </div>
               )}
 
-              {/* Optional global DM PIN if configured on server */}
+              {/* AI settings are protected by the DM session (no PIN field needed here). */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-[11px] text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
                   <Cpu className="h-3.5 w-3.5 text-slate-400" />
                   {t('aiSettings.keysStayLocal')}
                 </span>
-                <input
-                  type="password"
-                  value={dmPin}
-                  onChange={(e) => setDmPin(e.target.value)}
-                  placeholder={t('aiSettings.globalDmPinPlaceholder')}
-                  className="w-44 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200"
-                />
               </div>
 
               {errorMsg && (

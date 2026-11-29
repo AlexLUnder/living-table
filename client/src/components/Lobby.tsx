@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Crown,
   Cpu,
+  KeyRound,
   HardDrive,
   Loader2,
   Lock,
@@ -9,23 +10,31 @@ import {
   Palette,
   Plus,
   Settings,
-  Shield,
   Sparkles,
   Trash2,
   Tv,
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { Campaign, Character, Language, NodeHealth, Role } from '../types';
+import type { AuthResult, AuthState } from '../auth';
+import type { Language, LobbyCampaign, LobbyCharacter, NodeHealth, Role } from '../types';
 import { useI18n } from '../i18n';
 import { LanguageToggle } from '../i18n/LanguageToggle';
 import { CharacterCreatorModal, type CreateCharacterPayload } from './CharacterCreatorModal';
 
+type AuthFailure = Extract<AuthResult, { ok: false }>;
+
 interface LobbyProps {
-  campaigns: Campaign[];
+  campaigns: LobbyCampaign[];
   selectedCampaignId: number;
-  characters: Character[];
+  characters: LobbyCharacter[];
   health: NodeHealth | null;
+  auth: AuthState | null;
+  /** Short message shown at the top (e.g. session expired). */
+  notice: string | null;
+  /** Join code from an invite link, used to prefill the code field. */
+  initialJoinCode: string;
+  describeAuthError: (out: AuthFailure) => string;
   onSelectCampaign: (id: number) => void;
   onCreateCampaign: (data: {
     title: string;
@@ -41,10 +50,24 @@ interface LobbyProps {
   ) => Promise<void>;
   onDeleteCharacter: (characterId: number) => Promise<void>;
   onSeedStarterParty: (campaignId: number) => Promise<void>;
-  onVerifyDmPin: (campaignId: number, pin: string) => Promise<boolean>;
-  onJoin: (role: Role, character: Character | null) => void;
+  onDmLogin: (pin: string) => Promise<AuthResult>;
+  onTableJoin: (
+    campaignId: number,
+    role: 'player' | 'tv',
+    characterId: number | null,
+    joinCode: string
+  ) => Promise<AuthResult>;
+  onVerifyDmPin: (campaignId: number, pin: string) => Promise<AuthResult>;
+  onSignOut: () => Promise<void>;
+  onJoin: (role: Role, character: LobbyCharacter | null) => void;
   onOpenAiSettings?: () => void;
 }
+
+/** What the Lobby is asking for right now. */
+type Prompt =
+  | { kind: 'dmPin' }
+  | { kind: 'campaignPin' }
+  | { kind: 'joinCode'; role: 'player' | 'tv'; character: LobbyCharacter | null; then: 'join' | 'create' };
 
 function HealthPill({ online, label, detail }: { online: boolean; label: string; detail: string }) {
   return (
@@ -66,13 +89,20 @@ export const Lobby: React.FC<LobbyProps> = ({
   selectedCampaignId,
   characters,
   health,
+  auth,
+  notice,
+  initialJoinCode,
+  describeAuthError,
   onSelectCampaign,
   onCreateCampaign,
   onDeleteCampaign,
   onCreateCharacter,
   onDeleteCharacter,
   onSeedStarterParty,
+  onDmLogin,
+  onTableJoin,
   onVerifyDmPin,
+  onSignOut,
   onJoin,
   onOpenAiSettings,
 }) => {
@@ -88,9 +118,20 @@ export const Lobby: React.FC<LobbyProps> = ({
     'high fantasy digital painting, warm daylight, vivid colors, crisp brushwork'
   );
 
-  const [askingPin, setAskingPin] = useState(false);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
+  const [codeInput, setCodeInput] = useState(initialJoinCode);
+  const [authError, setAuthError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const session = auth?.session ?? null;
+  const isDm = session?.role === 'dm';
+
+  const closePrompt = () => {
+    setPrompt(null);
+    setPinInput('');
+    setAuthError('');
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,28 +147,164 @@ export const Lobby: React.FC<LobbyProps> = ({
     setCreating(false);
   };
 
-  const handleDmClick = () => {
-    if (campaign?.hasDmPin) {
-      setAskingPin(true);
-      setPinError('');
+  /** With a DM session: unlock the campaign PIN if needed, then open the DM booth. */
+  const continueAsDm = (unlocked: number[]) => {
+    if (!campaign) return;
+    if (campaign.hasDmPin && !unlocked.includes(campaign.id)) {
+      setPinInput('');
+      setAuthError('');
+      setPrompt({ kind: 'campaignPin' });
       return;
     }
+    closePrompt();
     onJoin('dm', null);
+  };
+
+  const handleDmClick = async () => {
+    setAuthError('');
+    if (isDm) {
+      continueAsDm(session?.dmUnlocked ?? []);
+      return;
+    }
+    if (auth?.dmLogin === 'pin') {
+      setPinInput('');
+      setPrompt({ kind: 'dmPin' });
+      return;
+    }
+    if (auth?.dmLogin === 'disabled') {
+      setPrompt(null);
+      setAuthError(t('lobby.dmLoopbackOnly'));
+      return;
+    }
+    // DM_PIN not set and this browser runs on the server machine: no PIN needed.
+    setBusy(true);
+    try {
+      const out = await onDmLogin('');
+      if (out.ok) continueAsDm(out.session?.dmUnlocked ?? []);
+      else setAuthError(describeAuthError(out));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const submitPin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!campaign) return;
-    const ok = await onVerifyDmPin(campaign.id, pinInput);
-    if (ok) {
-      setAskingPin(false);
-      setPinInput('');
-      setPinError('');
-      onJoin('dm', null);
-    } else {
-      setPinError(t('lobby.pinWrong'));
+    if (!campaign || !prompt) return;
+    setBusy(true);
+    try {
+      if (prompt.kind === 'dmPin') {
+        const out = await onDmLogin(pinInput);
+        if (out.ok) {
+          setPinInput('');
+          continueAsDm(out.session?.dmUnlocked ?? []);
+        } else {
+          setAuthError(describeAuthError(out));
+        }
+      } else if (prompt.kind === 'campaignPin') {
+        const out = await onVerifyDmPin(campaign.id, pinInput);
+        if (out.ok) {
+          closePrompt();
+          onJoin('dm', null);
+        } else {
+          setAuthError(describeAuthError(out));
+        }
+      }
+    } finally {
+      setBusy(false);
     }
   };
+
+  /** After access to the table is granted: join with the chosen seat, or open the character creator. */
+  const proceed = (role: 'player' | 'tv', character: LobbyCharacter | null, then: 'join' | 'create') => {
+    closePrompt();
+    if (then === 'create') setShowCreator(true);
+    else onJoin(role, character);
+  };
+
+  /** Player seat, TV screen or new character: asks for the join code when there is no session for this table. */
+  const handleTableEnter = async (
+    role: 'player' | 'tv',
+    character: LobbyCharacter | null,
+    then: 'join' | 'create'
+  ) => {
+    if (!campaign) return;
+    setAuthError('');
+    if (isDm) {
+      proceed(role, character, then);
+      return;
+    }
+    if (session && session.campaignId === campaign.id) {
+      // Same table: switch seat without the code.
+      setBusy(true);
+      try {
+        const out = await onTableJoin(campaign.id, role, character?.id ?? null, '');
+        if (out.ok) proceed(role, character, then);
+        else setAuthError(describeAuthError(out));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    setPrompt({ kind: 'joinCode', role, character, then });
+  };
+
+  const submitJoinCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!campaign || prompt?.kind !== 'joinCode') return;
+    setBusy(true);
+    try {
+      const out = await onTableJoin(
+        campaign.id,
+        prompt.role,
+        prompt.character?.id ?? null,
+        codeInput.trim().toUpperCase()
+      );
+      if (out.ok) proceed(prompt.role, prompt.character, prompt.then);
+      else setAuthError(describeAuthError(out));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const joinCodeForm = prompt?.kind === 'joinCode' && (
+    <form
+      onSubmit={(e) => void submitJoinCode(e)}
+      className="mb-4 rounded-xl border border-sky-500/40 bg-slate-950/80 p-3 space-y-2 text-xs"
+    >
+      <div className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
+        <KeyRound className="h-3.5 w-3.5" />
+        {prompt.role === 'tv' ? t('lobby.joinCodePromptTv') : t('lobby.joinCodePrompt')}
+      </div>
+      <div className="flex gap-2">
+        <input
+          autoFocus
+          value={codeInput}
+          onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+          placeholder={t('lobby.joinCodePlaceholder')}
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          maxLength={12}
+          className="flex-1 rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 font-mono tracking-widest text-slate-100"
+        />
+        <button
+          type="submit"
+          disabled={busy || !codeInput.trim()}
+          className="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+        >
+          {t('lobby.join')}
+        </button>
+        <button
+          type="button"
+          onClick={closePrompt}
+          className="rounded-lg border border-slate-700 px-3 py-2 text-slate-300 cursor-pointer"
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
+      {authError && <div className="text-rose-400 font-semibold">{authError}</div>}
+    </form>
+  );
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.09),_#07090f_60%)] text-slate-100 flex flex-col items-center justify-center p-6">
@@ -164,7 +341,17 @@ export const Lobby: React.FC<LobbyProps> = ({
               </div>
               <div className="mt-2 flex items-center justify-end gap-2">
               <LanguageToggle />
-              {onOpenAiSettings && (
+              {isDm && (
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  title={t('lobby.signOutTitle')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-rose-400/60 px-2.5 py-1 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                >
+                  <Crown className="h-3 w-3 text-amber-300" /> {t('lobby.signedInAsDm')} · {t('lobby.signOut')}
+                </button>
+              )}
+              {isDm && onOpenAiSettings && (
                 <button
                   type="button"
                   onClick={onOpenAiSettings}
@@ -177,13 +364,19 @@ export const Lobby: React.FC<LobbyProps> = ({
             </div>
           </div>
 
+          {notice && (
+            <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
+              {notice}
+            </div>
+          )}
+
           {/* Selettore Campagna + Nuova Campagna */}
           <div className="mt-5 flex flex-wrap items-center gap-2">
             {campaigns.map((c) => (
               <button
                 key={c.id}
                 onClick={() => {
-                  setAskingPin(false);
+                  closePrompt();
                   onSelectCampaign(c.id);
                 }}
                 className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
@@ -195,6 +388,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 {c.title}
               </button>
             ))}
+            {isDm && (
             <button
               onClick={() => {
                 setNewLanguage(lang);
@@ -204,7 +398,8 @@ export const Lobby: React.FC<LobbyProps> = ({
             >
               <Plus className="h-3.5 w-3.5" /> {t('lobby.newCampaign')}
             </button>
-            {campaigns.length > 1 && campaign && (
+            )}
+            {isDm && campaigns.length > 1 && campaign && (
               <button
                 type="button"
                 onClick={async () => {
@@ -224,7 +419,7 @@ export const Lobby: React.FC<LobbyProps> = ({
             )}
           </div>
 
-          {creating && (
+          {isDm && creating && (
             <form
               onSubmit={(e) => void handleCreate(e)}
               className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs"
@@ -313,39 +508,48 @@ export const Lobby: React.FC<LobbyProps> = ({
               </p>
             </div>
 
-            {askingPin ? (
+            {prompt?.kind === 'dmPin' || prompt?.kind === 'campaignPin' ? (
               <form onSubmit={(e) => void submitPin(e)} className="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs">
-                <div className="text-amber-200 font-semibold">{t('lobby.enterDmPin')}</div>
+                <div className="text-amber-200 font-semibold">
+                  {prompt.kind === 'dmPin' ? t('lobby.enterDmPin') : t('lobby.campaignPinPrompt')}
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="password"
                     autoFocus
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
-                    placeholder={t('lobby.dmPinPlaceholder')}
+                    placeholder={prompt.kind === 'dmPin' ? t('lobby.dmPinPlaceholder') : t('lobby.campaignPinPlaceholder')}
                     className="flex-1 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 text-slate-100"
                   />
                   <button
                     type="submit"
-                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer"
+                    disabled={busy}
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
                   >
-                    {t('lobby.enter')}
+                    {prompt.kind === 'dmPin' ? t('lobby.enter') : t('lobby.unlock')}
                   </button>
                 </div>
-                {pinError && <div className="text-rose-400 font-semibold">{pinError}</div>}
+                {authError && <div className="text-rose-400 font-semibold">{authError}</div>}
               </form>
             ) : (
-              <button
-                onClick={handleDmClick}
-                className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
-              >
-                <span>{t('lobby.openDmBooth')}</span>
-                <span>→</span>
-              </button>
+              <>
+                <button
+                  onClick={() => void handleDmClick()}
+                  disabled={busy}
+                  className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                >
+                  <span>{t('lobby.openDmBooth')}</span>
+                  <span>→</span>
+                </button>
+                {authError && prompt === null && (
+                  <div className="mt-2 text-[11px] font-semibold text-rose-300 leading-relaxed">{authError}</div>
+                )}
+              </>
             )}
             <button
               type="button"
-              onClick={() => onJoin('tv', null)}
+              onClick={() => void handleTableEnter('tv', null, 'join')}
               className="mt-3 flex items-center justify-between rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-200 cursor-pointer"
               title={t('lobby.openTvTitle')}
             >
@@ -370,7 +574,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 {campaign && (
                   <button
                     type="button"
-                    onClick={() => setShowCreator(true)}
+                    onClick={() => void handleTableEnter('player', null, 'create')}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-sky-200 cursor-pointer"
                   >
                     <UserPlus className="h-3.5 w-3.5" /> {t('lobby.newPc')}
@@ -378,6 +582,8 @@ export const Lobby: React.FC<LobbyProps> = ({
                 )}
               </div>
             </div>
+
+            {joinCodeForm}
 
             {characters.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/50 p-6 text-center space-y-4">
@@ -388,11 +594,12 @@ export const Lobby: React.FC<LobbyProps> = ({
                   <div className="flex flex-wrap items-center justify-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setShowCreator(true)}
+                      onClick={() => void handleTableEnter('player', null, 'create')}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
                     >
                       <UserPlus className="h-4 w-4" /> {t('lobby.createCharacter')}
                     </button>
+                    {isDm && (
                     <button
                       type="button"
                       disabled={seedingParty}
@@ -413,6 +620,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                       )}
                       {t('lobby.createStarterParty')}
                     </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -421,22 +629,22 @@ export const Lobby: React.FC<LobbyProps> = ({
                 {characters.map((pc) => (
                   <div
                     key={pc.id}
-                    onClick={() => onJoin('player', pc)}
+                    onClick={() => void handleTableEnter('player', pc, 'join')}
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onJoin('player', pc);
+                        void handleTableEnter('player', pc, 'join');
                       }
                     }}
                     className="group relative flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-left transition hover:border-sky-400/60 hover:bg-slate-900 cursor-pointer"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        {pc.referenceImagePath ? (
+                        {pc.portraitUrl ? (
                           <img
-                            src={pc.referenceImagePath}
+                            src={pc.portraitUrl}
                             alt={pc.name}
                             className="h-10 w-10 rounded-lg object-cover border border-slate-700"
                           />
@@ -446,9 +654,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                           </span>
                         )}
                         <div className="flex items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                            <Shield className="h-3.5 w-3.5 text-slate-400" /> {t('common.acValue', { ac: pc.ac })}
-                          </span>
+                          {isDm && (
                           <button
                             type="button"
                             onClick={async (e) => {
@@ -462,19 +668,16 @@ export const Lobby: React.FC<LobbyProps> = ({
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
+                          )}
                         </div>
                       </div>
                       <h3 className="mt-3 font-bold text-slate-100 group-hover:text-sky-200">{pc.name}</h3>
                       <p className="text-xs text-slate-400">
                         {t('common.raceClassLevel', { race: pc.race, charClass: pc.charClass, level: pc.level })}
                       </p>
-                      <p className="mt-2 line-clamp-2 text-[11px] text-slate-400 italic">"{pc.traits}"</p>
                     </div>
 
-                    <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
-                      <span className="text-emerald-400 font-medium">
-                        {t('common.hpValue', { hp: pc.hp, maxHp: pc.maxHp })}
-                      </span>
+                    <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-end text-xs">
                       <span className="text-sky-300 font-semibold group-hover:translate-x-0.5 transition-transform">
                         {t('lobby.play')}
                       </span>

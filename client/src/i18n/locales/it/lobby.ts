@@ -40,4 +40,20 @@ export default {
   deleteCharacterConfirm: 'Eliminare "{name}" da questa campagna?',
   deleteCharacterTitle: 'Elimina {name}',
   play: 'Gioca →',
+  // Accesso: PIN DM, PIN di campagna e codici di accesso
+  dmPinWrong: 'PIN DM errato.',
+  dmLoopbackOnly:
+    'DM_PIN non è impostato sul server: la cabina DM si apre solo dal computer su cui gira Living Table. Imposta DM_PIN (almeno 8 caratteri) nel file .env per entrare come DM da altri dispositivi.',
+  campaignPinPrompt: 'Questa campagna ha un PIN DM proprio. Inseriscilo per sbloccarla:',
+  campaignPinPlaceholder: 'PIN campagna...',
+  unlock: 'Sblocca',
+  tooManyAttempts: 'Troppi tentativi. Riprova tra {seconds} secondi.',
+  joinCodePrompt: 'Inserisci il codice di accesso che ti ha dato il DM:',
+  joinCodePromptTv: 'Inserisci il codice di accesso per aprire lo schermo TV:',
+  joinCodePlaceholder: 'es. K7QM2X',
+  joinCodeWrong: 'Il codice non corrisponde a questa campagna.',
+  join: 'Entra',
+  signedInAsDm: 'Accesso DM attivo',
+  signOut: 'Esci',
+  signOutTitle: 'Chiudi la sessione DM in questo browser',
 } as const;

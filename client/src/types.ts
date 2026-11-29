@@ -124,6 +124,26 @@ export interface WorldGraphState {
   groups: WorldGraphGroup[];
 }
 
+/** Character as listed publicly in the Lobby (before joining). */
+export interface LobbyCharacter {
+  id: number;
+  name: string;
+  race: string;
+  charClass: string;
+  level: number;
+  portraitUrl: string | null;
+}
+
+/** Campaign as listed publicly in the Lobby: no secrets, no join code. */
+export interface LobbyCampaign {
+  id: number;
+  title: string;
+  setting: string;
+  language: Language;
+  hasDmPin: boolean;
+  characters: LobbyCharacter[];
+}
+
 export interface Campaign {
   id: number;
   title: string;
@@ -147,6 +167,8 @@ export interface Campaign {
   combatRound: number;
   combatTurnIndex: number;
   hasDmPin: boolean;
+  /** Codice di accesso al tavolo: presente solo nello snapshot DM. */
+  joinCode?: string;
   dmNotes: string;
   worldGraph?: WorldGraphState;
 }

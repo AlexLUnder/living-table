@@ -43,7 +43,6 @@ export default {
   sttKeyPlaceholder: 'STT Key (or LLM, same host)',
   ttsKeyPlaceholder: 'TTS Key (or LLM, same host)',
   keysStayLocal: 'API keys are stored only in your local SQLite database.',
-  globalDmPinPlaceholder: 'Global DM PIN (if set)',
   testConnection: 'Test Connection',
   saveAndApply: 'Save & Apply',
 } as const;

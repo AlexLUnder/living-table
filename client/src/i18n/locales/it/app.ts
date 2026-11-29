@@ -122,4 +122,21 @@ export default {
   stageModeScene: 'Scena',
   sendLive: 'Manda Live al Tavolo & TV',
   backToLive: 'Torna al Live',
+  // Sessioni e accesso al tavolo
+  sessionExpired: 'La sessione è scaduta o non è più valida. Rientra al tavolo.',
+  campaignLockedNotice: 'Questa campagna è bloccata da un PIN DM proprio. Sbloccala dalla Lobby.',
+  signOut: 'Esci',
+  signOutTitle: 'Chiudi la sessione DM in questo browser',
+  tableAccess: 'Accesso al tavolo',
+  tableAccessTitle: 'Codice di accesso e link di invito per giocatori e TV',
+  joinCodeLabel: 'Codice di accesso',
+  joinCodeHint:
+    'Giocatori e schermo TV usano questo codice per entrare. Cambiarlo non fa uscire chi è già al tavolo.',
+  copyCode: 'Copia codice',
+  copyPlayerLink: 'Copia invito giocatori',
+  copyTvLink: 'Copia link TV',
+  copied: 'Copiato!',
+  regenerateCode: 'Nuovo codice',
+  regenerateConfirm:
+    'Generare un nuovo codice di accesso? Il vecchio non varrà più per i nuovi ingressi, ma chi è già al tavolo (giocatori e schermi) resta collegato.',
 } as const;

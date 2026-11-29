@@ -115,4 +115,21 @@ export default {
   stageModeScene: 'Scene',
   sendLive: 'Send Live to Table & TV',
   backToLive: 'Back to Live',
+  // Sessions and table access
+  sessionExpired: 'Your session has expired or is no longer valid. Join the table again.',
+  campaignLockedNotice: 'This campaign is locked with its own DM PIN. Unlock it from the Lobby.',
+  signOut: 'Sign out',
+  signOutTitle: 'End the DM session in this browser',
+  tableAccess: 'Table access',
+  tableAccessTitle: 'Join code and invite links for players and the TV',
+  joinCodeLabel: 'Join code',
+  joinCodeHint:
+    "Players and the TV screen need this code to join. Changing it won't kick out anyone already at the table.",
+  copyCode: 'Copy code',
+  copyPlayerLink: 'Copy player invite',
+  copyTvLink: 'Copy TV link',
+  copied: 'Copied!',
+  regenerateCode: 'New code',
+  regenerateConfirm:
+    'Generate a new join code? The old one stops working for new joins, but players and screens already at the table stay connected.',
 } as const;
