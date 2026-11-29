@@ -37,6 +37,7 @@ import type {
   SpellSlotLevel,
   StageMode,
   ThreadUpdateProposal,
+  WorldGraphState,
 } from './types.js';
 
 fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
@@ -312,6 +313,11 @@ ensureColumn('characters', 'full_body_image_url', 'TEXT');
 ensureColumn('npcs', 'full_body_image_url', 'TEXT');
 ensureColumn('campaign_monsters', 'full_body_image_url', 'TEXT');
 ensureColumn('campaign_items', 'image_url', 'TEXT');
+ensureColumn(
+  'campaigns',
+  'world_graph_json',
+  'TEXT NOT NULL DEFAULT \'{"positions":{},"notes":[],"groups":[]}\''
+);
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -320,6 +326,19 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function parseWorldGraph(raw: unknown, includeSecrets: boolean): WorldGraphState {
+  const parsed = parseJson<Partial<WorldGraphState>>(raw, {});
+  const positions =
+    parsed.positions && typeof parsed.positions === 'object' ? parsed.positions : {};
+  const notes = Array.isArray(parsed.notes) ? parsed.notes : [];
+  const groups = Array.isArray(parsed.groups) ? parsed.groups : [];
+  return {
+    positions,
+    notes: includeSecrets ? notes : notes.filter((n) => !n.secretDm),
+    groups: includeSecrets ? groups : groups.filter((g) => !g.secretDm),
+  };
 }
 
 type Row = Record<string, unknown>;
@@ -345,6 +364,7 @@ function mapCampaign(r: Row, includeSecrets = false): Campaign {
     combatTurnIndex: Number(r.combat_turn_index ?? 0),
     hasDmPin: Boolean(effectivePin),
     dmNotes: includeSecrets ? String(r.dm_notes ?? '') : '',
+    worldGraph: parseWorldGraph(r.world_graph_json, includeSecrets),
     createdAt: String(r.created_at),
   };
 }
@@ -2462,6 +2482,47 @@ export function getEntityRelationCampaignId(relationId: number): number | null {
   return row ? Number(row.campaign_id) : null;
 }
 
+export function updateEntityRelation(
+  relationId: number,
+  patch: Partial<{
+    relationType: RelationType;
+    description: string;
+    secretDm: boolean;
+  }>
+): EntityRelation | null {
+  const existing = db.prepare('SELECT * FROM entity_relations WHERE id = ?').get(relationId) as
+    | Row
+    | undefined;
+  if (!existing) return null;
+  db.prepare(
+    `UPDATE entity_relations
+     SET relation_type = ?,
+         description = ?,
+         secret_dm = ?
+     WHERE id = ?`
+  ).run(
+    patch.relationType ?? String(existing.relation_type ?? 'alleato'),
+    patch.description !== undefined ? patch.description : String(existing.description ?? ''),
+    patch.secretDm !== undefined ? (patch.secretDm ? 1 : 0) : Number(existing.secret_dm ?? 0),
+    relationId
+  );
+  const updated = db.prepare('SELECT * FROM entity_relations WHERE id = ?').get(relationId) as Row;
+  return mapEntityRelation(updated);
+}
+
+export function updateCampaignWorldGraph(
+  campaignId: number,
+  worldGraph: WorldGraphState
+): WorldGraphState | null {
+  const existing = db.prepare('SELECT id FROM campaigns WHERE id = ?').get(campaignId) as
+    | Row
+    | undefined;
+  if (!existing) return null;
+  const serialized = JSON.stringify(worldGraph);
+  db.prepare('UPDATE campaigns SET world_graph_json = ? WHERE id = ?').run(serialized, campaignId);
+  return parseWorldGraph(serialized, true);
+}
+
 export function deleteEntityRelation(relationId: number): boolean {
   const res = db.prepare('DELETE FROM entity_relations WHERE id = ?').run(relationId);
   return res.changes > 0;
@@ -2809,6 +2870,7 @@ interface CampaignHistoryState {
     combat_turn_index: number;
     current_music: string;
     current_ambience: string;
+    world_graph_json: string;
   };
   tables: Record<string, Row[]>;
 }
@@ -2839,7 +2901,7 @@ const redoStacks = new Map<number, HistoryEntry[]>();
 function captureCampaignHistoryState(campaignId: number): CampaignHistoryState | null {
   const cRow = db
     .prepare(
-      `SELECT active_location_id, stage_mode, tension, chaos_level, combat_active, combat_round, combat_turn_index, current_music, current_ambience
+      `SELECT active_location_id, stage_mode, tension, chaos_level, combat_active, combat_round, combat_turn_index, current_music, current_ambience, world_graph_json
        FROM campaigns WHERE id = ?`
     )
     .get(campaignId) as Row | undefined;
@@ -2862,6 +2924,7 @@ function captureCampaignHistoryState(campaignId: number): CampaignHistoryState |
         combat_turn_index: Number(cRow.combat_turn_index ?? 0),
         current_music: String(cRow.current_music ?? 'tavern'),
         current_ambience: String(cRow.current_ambience ?? 'fireplace'),
+        world_graph_json: String(cRow.world_graph_json ?? '{"positions":{},"notes":[],"groups":[]}'),
       },
       tables,
     })
@@ -2877,7 +2940,7 @@ function restoreCampaignHistoryState(campaignId: number, state: CampaignHistoryS
       `UPDATE campaigns
        SET active_location_id = ?, stage_mode = ?, tension = ?, chaos_level = ?,
            combat_active = ?, combat_round = ?, combat_turn_index = ?,
-           current_music = ?, current_ambience = ?
+           current_music = ?, current_ambience = ?, world_graph_json = ?
        WHERE id = ?`
     ).run(
       m.active_location_id,
@@ -2889,6 +2952,7 @@ function restoreCampaignHistoryState(campaignId: number, state: CampaignHistoryS
       m.combat_turn_index,
       m.current_music,
       m.current_ambience,
+      m.world_graph_json ?? '{"positions":{},"notes":[],"groups":[]}',
       campaignId
     );
 

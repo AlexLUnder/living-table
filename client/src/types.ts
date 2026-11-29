@@ -24,6 +24,39 @@ export interface AudioState {
   reason?: string;
 }
 
+export interface WorldGraphNodePos {
+  x: number;
+  y: number;
+}
+
+export type StickyNoteColor = 'amber' | 'sky' | 'emerald' | 'rose' | 'violet';
+
+export interface WorldGraphStickyNote {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  color: StickyNoteColor;
+  secretDm: boolean;
+}
+
+export interface WorldGraphGroup {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: StickyNoteColor;
+  secretDm: boolean;
+}
+
+export interface WorldGraphState {
+  positions: Record<string, WorldGraphNodePos>;
+  notes: WorldGraphStickyNote[];
+  groups: WorldGraphGroup[];
+}
+
 export interface Campaign {
   id: number;
   title: string;
@@ -43,6 +76,7 @@ export interface Campaign {
   combatTurnIndex: number;
   hasDmPin: boolean;
   dmNotes: string;
+  worldGraph?: WorldGraphState;
 }
 
 export interface SpellSlotLevel {

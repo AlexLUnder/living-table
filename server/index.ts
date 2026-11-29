@@ -81,8 +81,10 @@ import {
   undoCampaign,
   updateCampaign,
   updateCampaignAudio,
+  updateCampaignWorldGraph,
   updateCharacter,
   updateCombatEntry,
+  updateEntityRelation,
   updateLocationMap,
   updateLocationSceneCast,
   updateMapToken,
@@ -109,6 +111,11 @@ import type {
   Role,
   SceneActor,
   StageMode,
+  StickyNoteColor,
+  WorldGraphGroup,
+  WorldGraphNodePos,
+  WorldGraphState,
+  WorldGraphStickyNote,
 } from './types.js';
 
 seedDefaultCampaignIfEmpty();
@@ -335,6 +342,74 @@ app.post('/api/campaigns/:id/redo', (req, res) => {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   }
   res.json(result);
+});
+
+const VALID_STICKY_COLORS = new Set<StickyNoteColor>(['amber', 'sky', 'emerald', 'rose', 'violet']);
+
+app.put('/api/campaigns/:id/world-graph', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const camp = getCampaign(campaignId);
+  if (!camp) {
+    res.status(404).json({ error: 'Campagna non trovata' });
+    return;
+  }
+
+  const rawPos = req.body?.positions && typeof req.body.positions === 'object' ? req.body.positions : {};
+  const positions: Record<string, WorldGraphNodePos> = {};
+  for (const [key, val] of Object.entries(rawPos)) {
+    if (!val || typeof val !== 'object') continue;
+    const x = Number((val as { x?: unknown }).x);
+    const y = Number((val as { y?: unknown }).y);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      positions[key] = { x: Math.round(x), y: Math.round(y) };
+    }
+  }
+
+  const rawNotes = Array.isArray(req.body?.notes) ? req.body.notes : [];
+  const notes: WorldGraphStickyNote[] = rawNotes
+    .filter((n: unknown) => n && typeof n === 'object')
+    .map((n: Record<string, unknown>, idx: number) => {
+      const colorRaw = String(n.color ?? 'amber') as StickyNoteColor;
+      const x = Number(n.x);
+      const y = Number(n.y);
+      return {
+        id: String(n.id ?? `note-${Date.now()}-${idx}`),
+        text: String(n.text ?? '').slice(0, 1000),
+        x: Number.isFinite(x) ? Math.round(x) : 120,
+        y: Number.isFinite(y) ? Math.round(y) : 120,
+        color: VALID_STICKY_COLORS.has(colorRaw) ? colorRaw : 'amber',
+        secretDm: Boolean(n.secretDm),
+      };
+    });
+
+  const rawGroups = Array.isArray(req.body?.groups) ? req.body.groups : [];
+  const groups: WorldGraphGroup[] = rawGroups
+    .filter((g: unknown) => g && typeof g === 'object')
+    .map((g: Record<string, unknown>, idx: number) => {
+      const colorRaw = String(g.color ?? 'sky') as StickyNoteColor;
+      const x = Number(g.x);
+      const y = Number(g.y);
+      const width = Number(g.width);
+      const height = Number(g.height);
+      return {
+        id: String(g.id ?? `group-${Date.now()}-${idx}`),
+        title: String(g.title ?? 'Sezione').slice(0, 120),
+        x: Number.isFinite(x) ? Math.round(x) : 80,
+        y: Number.isFinite(y) ? Math.round(y) : 80,
+        width: Number.isFinite(width) ? Math.max(180, Math.round(width)) : 360,
+        height: Number.isFinite(height) ? Math.max(120, Math.round(height)) : 280,
+        color: VALID_STICKY_COLORS.has(colorRaw) ? colorRaw : 'sky',
+        secretDm: Boolean(g.secretDm),
+      };
+    });
+
+  const cleanState: WorldGraphState = { positions, notes, groups };
+  if (req.body?.skipUndo !== true) {
+    pushUndoSnapshot(campaignId, 'Lavagna World Graph');
+  }
+  const saved = updateCampaignWorldGraph(campaignId, cleanState);
+  io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  res.json({ worldGraph: saved });
 });
 
 // --- Locations, Portraits & Tactical Map ---
@@ -1629,6 +1704,23 @@ app.post('/api/campaigns/:id/prep/relations', (req, res) => {
   }
   pushUndoSnapshot(campaignId, `Relazione: ${sourceName} -> ${targetName}`);
   const relation = createEntityRelation(campaignId, req.body);
+  io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  res.json({ relation });
+});
+
+app.patch('/api/prep/relations/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const campaignId = getEntityRelationCampaignId(id);
+  if (campaignId === null) {
+    res.status(404).json({ error: 'Relazione non trovata' });
+    return;
+  }
+  pushUndoSnapshot(campaignId, 'Modifica relazione');
+  const relation = updateEntityRelation(id, req.body ?? {});
+  if (!relation) {
+    res.status(404).json({ error: 'Relazione non trovata' });
+    return;
+  }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ relation });
 });

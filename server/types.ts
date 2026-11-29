@@ -16,6 +16,39 @@ export type AudioMode = 'auto' | 'suggest' | 'manual';
 export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'queued' | 'external_busy' | 'offline';
 export type StageMode = 'scene' | 'map';
 
+export interface WorldGraphNodePos {
+  x: number;
+  y: number;
+}
+
+export type StickyNoteColor = 'amber' | 'sky' | 'emerald' | 'rose' | 'violet';
+
+export interface WorldGraphStickyNote {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  color: StickyNoteColor;
+  secretDm: boolean;
+}
+
+export interface WorldGraphGroup {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: StickyNoteColor;
+  secretDm: boolean;
+}
+
+export interface WorldGraphState {
+  positions: Record<string, WorldGraphNodePos>;
+  notes: WorldGraphStickyNote[];
+  groups: WorldGraphGroup[];
+}
+
 export interface Campaign {
   id: number;
   title: string;
@@ -35,6 +68,7 @@ export interface Campaign {
   combatTurnIndex: number;
   hasDmPin: boolean;
   dmNotes: string;
+  worldGraph?: WorldGraphState;
   createdAt: string;
 }
 

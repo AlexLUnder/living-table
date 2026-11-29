@@ -54,12 +54,14 @@ import type {
   PendingProposal,
   PrepAutoProgress,
   PresenceMember,
+  RelationType,
   Role,
   SceneActor,
   SessionRecap,
   StageMode,
   TtsPlayEvent,
   WhisperCard,
+  WorldGraphState,
 } from './types';
 
 export function App() {
@@ -1493,10 +1495,46 @@ export function App() {
         <WorldGraphModal
           snapshot={snapshot}
           role={session.role}
+          onSaveWorldGraph={async (worldGraph: WorldGraphState, skipUndo = false) => {
+            setSnapshot((prev) =>
+              prev ? { ...prev, campaign: { ...prev.campaign, worldGraph } } : prev
+            );
+            const res = await fetch(`/api/campaigns/${session.campaignId}/world-graph`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...worldGraph, skipUndo }),
+            });
+            if (res.ok) {
+              void fetchSnapshot(session.campaignId, session.role, session.characterId);
+            }
+          }}
+          onCreateRelation={async (data: {
+            sourceName: string;
+            targetName: string;
+            relationType: RelationType;
+            description: string;
+            secretDm: boolean;
+          }) => {
+            await fetch(`/api/campaigns/${session.campaignId}/prep/relations`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(data),
+            });
+            await fetchSnapshot(session.campaignId, session.role, session.characterId);
+          }}
+          onUpdateRelation={async (relationId, patch) => {
+            await fetch(`/api/prep/relations/${relationId}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(patch),
+            });
+            await fetchSnapshot(session.campaignId, session.role, session.characterId);
+          }}
           onDeleteRelation={async (relationId) => {
             await fetch(`/api/prep/relations/${relationId}`, { method: 'DELETE' });
-            void fetchSnapshot(session.campaignId, session.role, session.characterId);
+            await fetchSnapshot(session.campaignId, session.role, session.characterId);
           }}
+          onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
           onClose={() => setShowWorldGraph(false)}
         />
       )}
