@@ -7,7 +7,7 @@ import {
   gpuArbiter,
   probeFluxBusy,
   probeOllamaPs,
-  safeUnloadGpuNodeOllama,
+  safeUnloadHeavyOllama,
   sleep,
   type QueuePriority,
 } from './gpuArbiter.js';
@@ -21,7 +21,7 @@ import {
 
 export const getOllamaRunningModels = probeOllamaPs;
 export const isFluxWorkerBusy = probeFluxBusy;
-export const unloadGpuNodeModel = safeUnloadGpuNodeOllama;
+export const unloadHeavyModel = safeUnloadHeavyOllama;
 
 export class OllamaOfflineError extends Error {
   constructor(message: string) {
@@ -65,7 +65,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       checkLocalWhisper ? pingJson(`${config.whisperUrl}/health`) : Promise.resolve(false),
       checkLocalFlux
         ? config.visualAdapter === 'http'
-          ? pingJson(`${config.gpuNodeFluxHttpUrl}/health`)
+          ? pingJson(`${config.fluxHttpUrl}/health`)
           : Promise.resolve(config.visualAdapter === 'mock')
         : Promise.resolve(false),
       checkLocalTts ? pingJson(`${config.ttsUrl}/health`) : Promise.resolve(false),
@@ -94,7 +94,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
           }
         : {
             online: miniOk,
-            label: `local server (${config.ollamaFastModel})`,
+            label: t('health.localLabel', { model: config.ollamaFastModel }),
             detail: !miniOk
               ? t('health.miniOffline')
               : localPending > 0
@@ -115,7 +115,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
           }
         : {
             online: gpuNodeOk,
-            label: `GPU node 4090 (${config.ollamaHeavyModel})`,
+            label: t('health.gpuNodeLabel', { model: config.ollamaHeavyModel }),
             detail: !gpuNodeOk
               ? t('health.gpuNodeOffline')
               : gpuNodePending > 0
@@ -158,7 +158,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
               config.visualAdapter === 'mock'
                 ? t('health.fluxMock')
                 : config.visualAdapter === 'ssh'
-                  ? `SSH Worker (${config.gpuNodeSshHost})`
+                  ? `SSH Worker (${config.fluxSshHost})`
                   : !fluxHttpOk
                     ? t('health.fluxOffline')
                     : fluxExternalBusy
@@ -495,13 +495,13 @@ export async function chatJson<T>(
       const data = await attempt('heavy');
       return { data, usedTier: 'heavy' };
     } catch {
-      // Fallback automatico su local server Gemma 4 E4B se GPU node e spento o occupato
+      // Fallback automatico sul modello fast locale se il nodo GPU è spento o occupato
       try {
         const data = await attempt('fast');
         return { data, usedTier: 'fast' };
       } catch (err2) {
         throw new OllamaOfflineError(
-          `Sia GPU node (${config.ollamaHeavyModel}) che local server (${config.ollamaFastModel}) non raggiungibili: ${
+          `Né il nodo GPU (${config.ollamaHeavyModel}) né il server locale (${config.ollamaFastModel}) sono raggiungibili: ${
             err2 instanceof Error ? err2.message : String(err2)
           }`
         );
@@ -514,7 +514,7 @@ export async function chatJson<T>(
     return { data, usedTier: 'fast' };
   } catch (err) {
     throw new OllamaOfflineError(
-      `local server Ollama (${config.ollamaFastModel}) non raggiungibile: ${
+      `Ollama locale (${config.ollamaFastModel}) non raggiungibile: ${
         err instanceof Error ? err.message : String(err)
       }`
     );

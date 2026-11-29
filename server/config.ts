@@ -48,13 +48,13 @@ export const config = {
   ttsVoiceDefaultEn: process.env.TTS_VOICE_DEFAULT_EN ?? 'en_US-lessac-medium',
 
   visualAdapter: (process.env.VISUAL_ADAPTER ?? 'mock') as 'mock' | 'http' | 'ssh',
-  gpuNodeFluxHttpUrl: (process.env.FLUX_HTTP_URL ?? 'http://gpu-node.local:11436').replace(/\/$/, ''),
-  gpuNodeUnloadOllamaForFlux: (process.env.FLUX_UNLOAD_OLLAMA ?? 'true') === 'true',
+  fluxHttpUrl: (process.env.FLUX_HTTP_URL ?? 'http://gpu-node.local:11436').replace(/\/$/, ''),
+  fluxUnloadOllama: (process.env.FLUX_UNLOAD_OLLAMA ?? 'true') === 'true',
 
-  gpuNodeSshHost: process.env.FLUX_SSH_HOST ?? 'gpu-node.local',
-  gpuNodeSshUser: process.env.FLUX_SSH_USER ?? '',
-  gpuNodeJobWorkdir: process.env.FLUX_JOB_WORKDIR ?? 'C:/Users/your-user/flux-jobs',
-  gpuNodeJobScript: process.env.FLUX_JOB_SCRIPT ?? 'C:/Users/your-user/flux-jobs/run_job.py',
+  fluxSshHost: process.env.FLUX_SSH_HOST ?? 'gpu-node.local',
+  fluxSshUser: process.env.FLUX_SSH_USER ?? '',
+  fluxJobWorkdir: process.env.FLUX_JOB_WORKDIR ?? '',
+  fluxJobScript: process.env.FLUX_JOB_SCRIPT ?? '',
 
   // AI Mode & Cloud BYOK (OpenAI-compatible defaults, optional)
   aiMode: (process.env.AI_MODE ?? 'local') as 'local' | 'cloud' | 'hybrid' | 'none',

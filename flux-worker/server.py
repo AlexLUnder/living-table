@@ -10,12 +10,12 @@ from fastapi import FastAPI, HTTPException
 from PIL import Image
 from pydantic import BaseModel
 
-app = FastAPI(title="GPU node FLUX.2-klein Worker", version="0.1.0")
+app = FastAPI(title="FLUX.2-klein Worker", version="0.1.0")
 _gpu_lock = threading.Lock()
 
-# Configura qui i percorsi sul tuo GPU node Windows
+# Configura qui i percorsi sul tuo nodo GPU
 FLUX_MODEL_PATH = os.environ.get("FLUX_MODEL_PATH", "black-forest-labs/FLUX.2-klein-base-4B")
-LORA_DIR = os.environ.get("LORA_DIR", "C:/ai-toolkit/loras")
+LORA_DIR = os.environ.get("LORA_DIR", "./loras")
 DEFAULT_LORA = os.environ.get("DEFAULT_LORA", "")
 
 _pipeline = None
@@ -52,9 +52,10 @@ def get_pipeline():
 
     pipe = SelectedFluxPipeline.from_pretrained(FLUX_MODEL_PATH, torch_dtype=torch.bfloat16)
     pipe.to("cuda")
-    lora_file = os.path.join(LORA_DIR, f"{DEFAULT_LORA}.safetensors")
-    if os.path.exists(lora_file):
-        pipe.load_lora_weights(lora_file)
+    if DEFAULT_LORA:
+        lora_file = os.path.join(LORA_DIR, f"{DEFAULT_LORA}.safetensors")
+        if os.path.exists(lora_file):
+            pipe.load_lora_weights(lora_file)
     _pipeline = pipe
     return _pipeline
 

@@ -337,7 +337,7 @@ export const Lobby: React.FC<LobbyProps> = ({
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3 text-right">
               <div className="text-xs uppercase tracking-wider text-slate-400">{t('lobby.aiArchitecture')}</div>
               <div className="mt-1 flex items-center justify-end gap-2 text-sm font-medium text-amber-300">
-                <HardDrive className="h-4 w-4" /> {health?.architectureLabel ?? 'local server + GPU node 4090'}
+                <HardDrive className="h-4 w-4" /> {health?.architectureLabel ?? t('app.configureAiLocal')}
               </div>
               <div className="mt-2 flex items-center justify-end gap-2">
               <LanguageToggle />

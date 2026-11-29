@@ -337,5 +337,5 @@ export function getArchitectureLabel(s: AiRuntimeSettings, language: Language = 
   ) {
     return tr(language, 'health.archHybrid');
   }
-  return 'local server + GPU node 4090';
+  return tr(language, 'health.archLocal');
 }

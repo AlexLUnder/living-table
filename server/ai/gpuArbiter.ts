@@ -120,7 +120,7 @@ function getEffectiveVisualAdapter(): string {
 }
 
 function getEffectiveFluxUrl(): string {
-  return (process.env.FLUX_HTTP_URL ?? config.gpuNodeFluxHttpUrl).replace(/\/$/, '');
+  return (process.env.FLUX_HTTP_URL ?? config.fluxHttpUrl).replace(/\/$/, '');
 }
 
 export async function probeFluxBusy(timeoutMs = 1800): Promise<boolean> {
@@ -158,11 +158,11 @@ export async function probeOllamaPs(baseUrl: string, timeoutMs = 1800): Promise<
 }
 
 /**
- * Scarica il modello pesante su GPU node solo se effettivamente in VRAM e se
+ * Scarica il modello pesante sul nodo GPU solo se effettivamente in VRAM e se
  * non ci sono altri modelli esterni in esecuzione.
  */
-export async function safeUnloadGpuNodeOllama(): Promise<void> {
-  if (!config.gpuNodeUnloadOllamaForFlux) return;
+export async function safeUnloadHeavyOllama(): Promise<void> {
+  if (!config.fluxUnloadOllama) return;
   const runningModels = await probeOllamaPs(config.ollamaHeavyUrl);
   if (runningModels.length === 0) return;
 
@@ -190,17 +190,17 @@ export async function safeUnloadGpuNodeOllama(): Promise<void> {
       signal: controller.signal,
     });
   } catch {
-    // GPU node Ollama potrebbe essere già spento o in scaricamento
+    // L'Ollama del nodo GPU potrebbe essere già spento o in scaricamento
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
- * Chiede al worker FLUX persistente sull'GPU node di liberare subito la VRAM prima
+ * Chiede al worker FLUX persistente sul nodo GPU di liberare subito la VRAM prima
  * di caricare Qwen 27B. Ignora errori o assenza dell'endpoint (es. 404).
  */
-export async function safeUnloadGpuNodeFlux(timeoutMs = 3500): Promise<void> {
+export async function safeUnloadFlux(timeoutMs = 3500): Promise<void> {
   if (getEffectiveVisualAdapter() !== 'http') return;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -261,7 +261,7 @@ export class GpuNodeArbiter extends EventEmitter {
             this.setStatus('external_busy');
           });
           if (this.lastGpuWorkload !== 'llm') {
-            await safeUnloadGpuNodeFlux();
+            await safeUnloadFlux();
           }
           const running = await probeOllamaPs(config.ollamaHeavyUrl);
           const targetLower = config.ollamaHeavyModel.toLowerCase();
@@ -299,7 +299,7 @@ export class GpuNodeArbiter extends EventEmitter {
           const recentFluxBatch =
             this.lastGpuWorkload === 'flux' && Date.now() - this.lastFluxFinishedAt < 90_000;
           if (getEffectiveVisualAdapter() !== 'mock' && !recentFluxBatch) {
-            await safeUnloadGpuNodeOllama();
+            await safeUnloadHeavyOllama();
           }
           this.lastGpuWorkload = 'flux';
           this.setStatus('flux_busy');

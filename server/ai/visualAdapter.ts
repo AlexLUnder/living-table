@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { config } from '../config.js';
 import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
+import { tr } from '../i18n.js';
 import type { AudioMusic } from '../types.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
@@ -173,7 +174,7 @@ function getFluxRetryDelaysMs(): number[] {
 }
 
 function getFluxHttpUrl(): string {
-  return (process.env.FLUX_HTTP_URL ?? config.gpuNodeFluxHttpUrl).replace(/\/$/, '');
+  return (process.env.FLUX_HTTP_URL ?? config.fluxHttpUrl).replace(/\/$/, '');
 }
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -373,7 +374,7 @@ async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string
   const tmpDir = path.join(config.generatedDir, `job-${id}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const reqFile = path.join(tmpDir, 'richieste.json');
-  const remoteTarget = `${config.gpuNodeSshUser}@${config.gpuNodeSshHost}`;
+  const remoteTarget = `${config.fluxSshUser}@${config.fluxSshHost}`;
 
   const { width, height } = getVisualDimensions(req);
   const payload = {
@@ -387,14 +388,17 @@ async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string
   fs.writeFileSync(reqFile, JSON.stringify(payload, null, 2), 'utf-8');
 
   try {
-    const remoteDir = `${config.gpuNodeJobWorkdir}/${id}`;
+    if (!config.fluxSshUser || !config.fluxSshHost || !config.fluxJobWorkdir || !config.fluxJobScript) {
+      throw new Error(tr(config.defaultLanguage, 'visual.sshNotConfigured'));
+    }
+    const remoteDir = `${config.fluxJobWorkdir}/${id}`;
     await execFileAsync('ssh', [remoteTarget, `powershell -Command "New-Item -ItemType Directory -Force -Path '${remoteDir}'"`], {
       timeout: 15000,
     });
     await execFileAsync('scp', [reqFile, `${remoteTarget}:${remoteDir}/richieste.json`], { timeout: 15000 });
     await execFileAsync(
       'ssh',
-      [remoteTarget, `powershell -Command "python '${config.gpuNodeJobScript}' --job-dir '${remoteDir}'"`],
+      [remoteTarget, `powershell -Command "python '${config.fluxJobScript}' --job-dir '${remoteDir}'"`],
       { timeout: 120000 }
     );
     const localPng = path.join(config.generatedDir, `${id}.png`);
