@@ -6,7 +6,7 @@ export default {
   noIllustration: 'No illustration available',
   noStandee: 'No full-body image generated yet',
   noPortrait: 'No portrait available',
-  fluxHint: 'Use the FLUX buttons below to generate the image on GPU node.',
+  fluxHint: 'Use the FLUX buttons below to generate the image on the GPU node.',
   fluxGenerating: 'FLUX generation in progress...',
   hitPoints: 'Hit Points',
   armorClass: 'Armor Class',

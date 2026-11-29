@@ -20,7 +20,7 @@ export default {
   uploadNetworkError: 'Errore di rete durante il caricamento: {detail}',
   connectionLost: 'connessione interrotta o timeout',
   indexed: 'Indicizzato "{title}" ({count} sezioni).',
-  extractFallback: 'Attenzione: Qwen non disponibile — mostrata una bozza generica estratta localmente.',
+  extractFallback: 'Attenzione: modello AI non disponibile — mostrata una bozza generica estratta localmente.',
   extractError: 'Errore durante analisi AI del capitolo.',
   translateFallback:
     'Ollama offline: traduzione completa in {language} non eseguita (testo originale mantenuto).',
@@ -35,13 +35,13 @@ export default {
     'Importati: {locations} luoghi, {npcs} NPC, {relations} correlazioni, {monsters} mostri, {items} oggetti, {sessionBeats} scene scaletta.',
   beatActivated: 'Scena "{title}" attivata al tavolo con party e mostri.',
   monsterSpawned: '"{name}" inserito sulla mappa attiva (nascosto ai giocatori).',
-  batchFallbackWarn: ' ({count} salvati come SVG di ripiego: controlla FLUX su GPU node)',
+  batchFallbackWarn: ' ({count} salvati come SVG di ripiego: controlla FLUX sul nodo GPU)',
   batchDone: 'Batch FLUX completato: {generated} asset elaborati.{warn}',
 
   // Header & tabs
   title: 'DM Prep Studio — Preparazione Campagna & Serata',
   subtitle:
-    'Carica libri PDF/Markdown, estrai mappe/NPC/mostri/oggetti con Qwen 27B e pre-genera le immagini su GPU node 4090.',
+    'Carica libri PDF/Markdown, estrai mappe/NPC/mostri/oggetti con il modello grande e pre-genera le immagini sul nodo GPU.',
   tabBook: 'Carica Manuale',
   tabBeats: 'Scaletta ({count})',
   tabBestiary: 'Bestiario ({count})',
@@ -66,7 +66,7 @@ export default {
   autoPrepare: 'Prepara automaticamente tutto al caricamento',
   autoGenVisuals: 'Genera tutte le visuali mancanti con FLUX',
   readingFile: 'Lettura file ed estrazione capitoli/mappe PDF...',
-  qwenUnavailableDraft: 'Qwen non disponibile: bozza generica ({title})',
+  qwenUnavailableDraft: 'Modello AI non disponibile: bozza generica ({title})',
   partialDraft: 'Preparazione parziale con bozza generica ({fallback}/{total} capitoli)',
   campaignReady: 'Campagna pronta dal manuale: {title}',
   autoSetupStopped: 'Preparazione automatica interrotta',
@@ -168,7 +168,7 @@ export default {
   reveal: 'Rivela',
 
   // Batch tab
-  batchTitle: 'Pre-Generazione Visiva su GPU node RTX 4090',
+  batchTitle: 'Pre-Generazione Visiva sul nodo GPU',
   batchDescription:
     'Genera in sequenza tutte le illustrazioni mancanti (o ancora salvate come placeholder SVG) prima che inizi la sessione.',
   regeneratePlaceholders: 'Includi e rigenera anche i placeholder SVG',
@@ -181,5 +181,5 @@ export default {
   missingStandees: 'Figure Intere (Standee per Scena) PG, NPC & Mostri',
   batchRunning: 'Generazione Batch in corso...',
   allGenerated: 'Tutti gli asset selezionati sono già generati ✓',
-  startBatch: 'Avvia Batch su GPU node 4090 ({count} asset)',
+  startBatch: 'Avvia Batch sul nodo GPU ({count} asset)',
 } as const;

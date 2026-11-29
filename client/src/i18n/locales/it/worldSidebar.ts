@@ -96,7 +96,7 @@ export default {
   channelMusic: 'Musica',
   channelAmbience: 'Ambiente',
   channelSfx: 'SFX',
-  aiAudioMode: 'Modalità Regia AI (Gemma 4)',
+  aiAudioMode: 'Modalità Regia AI (modello locale veloce)',
   uploadHintBefore: 'Usa',
   uploadHintMiddle: 'per caricare i tuoi MP3/OGG/WAV al posto del synth acustico (e',
   uploadHintAfter: 'per tornare al synth).',

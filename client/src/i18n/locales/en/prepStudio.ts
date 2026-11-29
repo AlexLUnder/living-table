@@ -17,7 +17,7 @@ export default {
   uploadNetworkError: 'Network error during upload: {detail}',
   connectionLost: 'connection lost or timed out',
   indexed: 'Indexed "{title}" ({count} sections).',
-  extractFallback: 'Heads up: Qwen is unavailable — showing a generic draft extracted locally.',
+  extractFallback: 'Heads up: the AI model is unavailable — showing a generic draft extracted locally.',
   extractError: 'AI analysis of the chapter failed.',
   translateFallback: 'Ollama offline: full translation into {language} not done (original text kept).',
   translateDone: 'Chapter translated into {language} and indexed for the Co-DM.',
@@ -31,12 +31,12 @@ export default {
     'Imported: {locations} locations, {npcs} NPCs, {relations} relationships, {monsters} monsters, {items} items, {sessionBeats} outline scenes.',
   beatActivated: 'Scene "{title}" is now live at the table with party and monsters.',
   monsterSpawned: '"{name}" placed on the active map (hidden from players).',
-  batchFallbackWarn: ' ({count} saved as fallback SVGs: check FLUX on GPU node)',
+  batchFallbackWarn: ' ({count} saved as fallback SVGs: check FLUX on the GPU node)',
   batchDone: 'FLUX batch complete: {generated} assets processed.{warn}',
 
   title: 'DM Prep Studio — Campaign & Session Prep',
   subtitle:
-    'Upload PDF/Markdown books, extract maps/NPCs/monsters/items with Qwen 27B and pre-generate images on the GPU node 4090.',
+    'Upload PDF/Markdown books, extract maps/NPCs/monsters/items with the large model and pre-generate images on the GPU node.',
   tabBook: 'Upload Book',
   tabBeats: 'Outline ({count})',
   tabBestiary: 'Bestiary ({count})',
@@ -60,7 +60,7 @@ export default {
   autoPrepare: 'Prepare everything automatically on upload',
   autoGenVisuals: 'Generate all missing visuals with FLUX',
   readingFile: 'Reading file and extracting chapters/PDF maps...',
-  qwenUnavailableDraft: 'Qwen unavailable: generic draft ({title})',
+  qwenUnavailableDraft: 'AI model unavailable: generic draft ({title})',
   partialDraft: 'Partial prep with generic draft ({fallback}/{total} chapters)',
   campaignReady: 'Campaign ready from the book: {title}',
   autoSetupStopped: 'Automatic prep stopped',
@@ -158,7 +158,7 @@ export default {
   assign: 'Assign',
   reveal: 'Reveal',
 
-  batchTitle: 'Visual Pre-Generation on GPU node RTX 4090',
+  batchTitle: 'Visual Pre-Generation on the GPU node',
   batchDescription:
     'Generates every missing illustration (or ones still saved as SVG placeholders) one after another, before the session starts.',
   regeneratePlaceholders: 'Also include and regenerate SVG placeholders',
@@ -171,5 +171,5 @@ export default {
   missingStandees: 'Full-body figures (scene standees) for PCs, NPCs & monsters',
   batchRunning: 'Batch generation running...',
   allGenerated: 'All selected assets are already generated ✓',
-  startBatch: 'Start Batch on GPU node 4090 ({count} assets)',
+  startBatch: 'Start Batch on GPU node ({count} assets)',
 } as const;

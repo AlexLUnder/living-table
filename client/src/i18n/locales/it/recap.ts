@@ -2,7 +2,7 @@ export default {
   previouslyOn: 'Nelle puntate precedenti…',
   closeSessionTitle: 'Chiusura Sessione {n} & Cronache',
   cinemaSubtitle: 'Riassunto narrativo della campagna',
-  studioSubtitle: 'Genera il recap con Qwen 27B, proiettalo o leggilo ad alta voce al tavolo.',
+  studioSubtitle: 'Genera il recap con il modello grande, proiettalo o leggilo ad alta voce al tavolo.',
   generate: 'Genera Recap Sessione {n}',
   advance: 'Passa a Sessione {n} →',
   session: 'Sessione {n}',

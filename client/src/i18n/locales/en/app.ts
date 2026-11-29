@@ -105,7 +105,7 @@ export default {
   queueGpuNodeLocal: 'GPU node / local server queue',
   fluxBusyExternal: 'FLUX busy with another process',
   vramGpuNode: 'GPU node VRAM: {models}',
-  vramLocal: 'local server VRAM: {models}',
+  vramLocal: 'Local server VRAM: {models}',
   configureAi: 'Configure AI ({label})',
   configureAiLocal: 'Local',
 

@@ -87,7 +87,7 @@ export default {
   channelMusic: 'Music',
   channelAmbience: 'Ambience',
   channelSfx: 'SFX',
-  aiAudioMode: 'AI Audio Direction Mode (Gemma 4)',
+  aiAudioMode: 'AI Audio Direction Mode (fast local model)',
   uploadHintBefore: 'Use',
   uploadHintMiddle: 'to upload your own MP3/OGG/WAV files instead of the built-in synth (and',
   uploadHintAfter: 'to go back to the synth).',

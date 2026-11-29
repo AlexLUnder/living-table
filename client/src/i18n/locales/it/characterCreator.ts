@@ -114,7 +114,7 @@ export default {
   optionalPlaceholder: 'Opzionale...',
   pcSecret: 'Segreto PG (Solo DM)',
   pcSecretPlaceholder: 'Segreto nascosto ai giocatori...',
-  generatePortrait: 'Genera subito Ritratto FLUX (GPU node)',
+  generatePortrait: 'Genera subito Ritratto FLUX (nodo GPU)',
   createCharacter: 'Crea Personaggio',
   createAndPlay: 'Crea e Gioca Subito',
 } as const;

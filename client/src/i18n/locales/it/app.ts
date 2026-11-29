@@ -108,10 +108,10 @@ export default {
   nodeOn: 'ON',
   nodeFallback: 'Fallback',
   queuesHeading: 'Code & Processi Esterni',
-  queueGpuNodeLocal: 'Coda GPU node / local server',
+  queueGpuNodeLocal: 'Coda nodo GPU / server locale',
   fluxBusyExternal: 'FLUX occupato da altro processo',
-  vramGpuNode: 'VRAM GPU node: {models}',
-  vramLocal: 'VRAM local server: {models}',
+  vramGpuNode: 'VRAM nodo GPU: {models}',
+  vramLocal: 'VRAM server locale: {models}',
   configureAi: 'Configura AI ({label})',
   configureAiLocal: 'Locale',
 

@@ -16,7 +16,7 @@ export default {
   loadingSettings: 'Loading settings...',
   quickPresets: 'Quick Presets (1-Click)',
   llmSection: 'Text & AI Direction (LLM)',
-  llmLocal: 'Local (Ollama local server / GPU node)',
+  llmLocal: 'Local (Ollama on local server / GPU node)',
   llmCloud: 'Cloud API (OpenAI-compatible / BYOK)',
   llmNone: 'Off (Table Only)',
   baseUrl: 'Endpoint Base URL',

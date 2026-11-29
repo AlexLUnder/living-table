@@ -8,7 +8,7 @@
 > **Nessuna vera autenticazione:** usa Living Table solo su una rete privata e fidata (LAN o tailnet) e non pubblicare mai la porta su internet. Dettagli in [SECURITY.md](SECURITY.md).
 
 Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza (con Schermo TV e Smartphone)** o **da remoto**. Supporta 3 modalità intercambiabili dalla Lobby (**Configura AI**):
-- **Locale (Ollama + FLUX):** 100% self-hosted su hardware locale (es. local server + GPU RTX con arbitraggio VRAM).
+- **Locale (Ollama + FLUX):** 100% self-hosted su hardware locale (es. un mini-PC come server locale + un nodo GPU con arbitraggio VRAM).
 - **Cloud BYOK (API Key):** usa **Google Gemini**, **OpenAI**, **Groq** o **OpenRouter** senza GPU locale.
 - **Solo Tavolo (No-AI):** mappe tattiche, Nebbia di Guerra, TV, audio 4 canali, schede 5e e dadi senza nessuna API.
 
@@ -16,11 +16,11 @@ Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza 
 - **Lobby, Multi-Campagna & PIN DM:** selettore campagne, creazione campagne, protezione cabina DM con PIN opzionale, stato live dei 5 nodi AI.
 - **DM Prep Studio (Pre-Campagna & Pre-Serata):**
   - Upload **PDF / Markdown / TXT** con chunking per capitoli e **Sourcebook RAG** in SQLite.
-  - Estrattore AI su `Qwen 3.8 27B`: trasforma un capitolo in **Luoghi, NPC, Correlazioni, Bestiario, Oggetti/Indizi, Fili Narrativi e Scaletta Serata**.
+  - Estrattore AI sul modello grande (es. Qwen 27B): trasforma un capitolo in **Luoghi, NPC, Correlazioni, Bestiario, Oggetti/Indizi, Fili Narrativi e Scaletta Serata**.
   - **Scaletta Serata** (attiva scena, party e mostri in 1 click), **Bestiario Custom** (spawn diretto su mappa), **Oggetti/Loot** (assegna a PG o rivela indizi) e **Batch FLUX** pre-partita.
 - **World Graph Deterministico (SQLite `node:sqlite`):** PG, NPC con segreti solo DM e attitudini, Relazioni interattive (`WorldGraphModal`), Taccuino privato DM, Backup JSON e Timeline Canonica con embeddings.
-- **Fast Loop (local server `Gemma 4 E4B`):** regia audio automatica, proposte di stato 1-click, Watchdog Coerenza PG.
-- **AI Director (GPU node `Qwen 3.8 27B`):** Sacred Rails, Tension Meter, Whisper Cards, **BLIND DROP** live, e **Session Recap** (*"Nelle puntate precedenti..."*).
+- **Fast Loop (modello locale piccolo, es. Gemma):** regia audio automatica, proposte di stato 1-click, Watchdog Coerenza PG.
+- **AI Director (modello grande su un nodo GPU, es. Qwen 27B):** Sacred Rails, Tension Meter, Whisper Cards, **BLIND DROP** live, e **Session Recap** (*"Nelle puntate precedenti..."*).
 - **Mappa Tattica 2D & Combattimento:** griglia configurabile, `Focus Mappa` (sidebars collassabili), token drag & drop con ritratti, **Fog of War**, Righello, Ping, **Template AoE** (Sfera/Cono/Linea), **Tracker Iniziativa** con rinforzi live e condizioni 5e.
 - **Audio Acustico & TTS:** Web Audio a 3 layer + upload MP3/OGG dal browser; voci TTS locali (Piper/Speaches con fallback browser IT) per NPC, Blind Drop e Recap.
 - **Chat, Sussurri & Scheda Giocabile:** `/r 1d20+5`, `/gm` (tiri segreti DM), `/w Nome` (sussurri privati), tiri caratteristica 1-click, Ispirazione, Slot Incantesimi e Riposo Breve/Lungo.
@@ -36,10 +36,10 @@ npm run dev
 
 **Lingue:** l'interfaccia è disponibile in italiano e in inglese. Scegli la lingua dal selettore nella Lobby; di default viene usata quella del browser. Ogni campagna ha inoltre una propria lingua, che guida la narrazione AI, la trascrizione vocale (speech-to-text) e le voci sintetiche (text-to-speech).
 
-## Deploy sul local server (Docker Compose)
+## Deploy con Docker Compose
 ```bash
 cp .env.example .env
-# Imposta OLLAMA_HEAVY_URL e FLUX_HTTP_URL sull'IP Tailscale dell'GPU node
+# Imposta OLLAMA_HEAVY_URL e FLUX_HTTP_URL sull'indirizzo del tuo nodo GPU
 docker compose up -d --build
 ```
 Il microfono richiede HTTPS. Dentro la tua tailnet usa **Tailscale Serve** (non Tailscale Funnel, che pubblica su internet). Un Cloudflare Tunnel o qualsiasi reverse proxy pubblico va usato solo con un livello di accesso davanti (es. Cloudflare Access). Mai esporre la porta `3001` in chiaro su internet.

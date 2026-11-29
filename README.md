@@ -8,7 +8,7 @@ English | [Italiano](README.it.md)
 > **No real authentication yet:** run Living Table only on a private, trusted network (LAN or tailnet) and never publish the port to the internet. See [SECURITY.md](SECURITY.md).
 
 A standalone multiplayer platform for playing D&D 5e **in person at the table (with a TV screen and smartphones)** or **remotely**. It supports 3 modes you can switch between from the Lobby (**Configure AI**):
-- **Local (Ollama + FLUX):** 100% self-hosted on your own hardware (e.g. a local server mini-PC + an RTX GPU with VRAM arbitration).
+- **Local (Ollama + FLUX):** 100% self-hosted on your own hardware (e.g. a mini-PC as the local server + a GPU node with VRAM arbitration).
 - **Cloud BYOK (API key):** use **Google Gemini**, **OpenAI**, **Groq** or **OpenRouter** with no local GPU.
 - **Table Only (No AI):** tactical maps, Fog of War, TV screen, 4-channel audio, 5e character sheets and dice, with no API at all.
 
@@ -16,11 +16,11 @@ A standalone multiplayer platform for playing D&D 5e **in person at the table (w
 - **Lobby, multiple campaigns & DM PIN:** campaign picker, campaign creation, optional PIN to protect the DM booth, live status of the 5 AI nodes.
 - **DM Prep Studio (before the campaign & before each session):**
   - Upload **PDF / Markdown / TXT**, chunked by chapter, with a **Sourcebook RAG** stored in SQLite.
-  - AI extractor running on `Qwen 3.8 27B`: turns a chapter into **Locations, NPCs, Connections, Bestiary, Items/Clues, Plot Threads and a Session Run Sheet**.
+  - AI extractor running on the large model (e.g. Qwen 27B): turns a chapter into **Locations, NPCs, Connections, Bestiary, Items/Clues, Plot Threads and a Session Run Sheet**.
   - **Session Run Sheet** (activate scene, party and monsters in 1 click), **Custom Bestiary** (spawn straight onto the map), **Items/Loot** (give to a PC or reveal as a clue) and pre-session **FLUX batch** image generation.
 - **Deterministic World Graph (SQLite `node:sqlite`):** PCs, NPCs with DM-only secrets and attitudes, interactive Relationships (`WorldGraphModal`), private DM notebook, JSON backups and a Canonical Timeline with embeddings.
-- **Fast Loop (local server `Gemma 4 E4B`):** automatic audio direction, 1-click state proposals, PC Consistency Watchdog.
-- **AI Director (GPU node `Qwen 3.8 27B`):** Sacred Rails, Tension Meter, Whisper Cards, live **BLIND DROP** and **Session Recap** (*"Previously on..."*).
+- **Fast Loop (small local model, e.g. Gemma):** automatic audio direction, 1-click state proposals, PC Consistency Watchdog.
+- **AI Director (large model on a GPU node, e.g. Qwen 27B):** Sacred Rails, Tension Meter, Whisper Cards, live **BLIND DROP** and **Session Recap** (*"Previously on..."*).
 - **2D Tactical Map & Combat:** configurable grid, `Map Focus` (collapsible sidebars), drag & drop tokens with portraits, **Fog of War**, ruler, ping, **AoE templates** (sphere/cone/line), **Initiative Tracker** with live reinforcements and 5e conditions.
 - **Table Audio & TTS:** 3-layer Web Audio + MP3/OGG upload from the browser; local TTS voices (Piper/Speaches, with browser speech as a fallback) for NPCs, Blind Drops and Recaps.
 - **Chat, Whispers & Playable Character Sheet:** `/r 1d20+5`, `/gm` (secret DM rolls), `/w Name` (private whispers), 1-click ability checks, Inspiration, Spell Slots and Short/Long Rests.
@@ -36,10 +36,10 @@ npm run dev
 
 **Languages:** the interface is available in English and Italian. Pick a language from the selector in the Lobby; by default it follows your browser language. Each campaign also has its own language, which drives AI narration, speech-to-text and text-to-speech.
 
-## Deploying on the local server (Docker Compose)
+## Deploy with Docker Compose
 ```bash
 cp .env.example .env
-# Set OLLAMA_HEAVY_URL and FLUX_HTTP_URL to the GPU node's Tailscale IP
+# Set OLLAMA_HEAVY_URL and FLUX_HTTP_URL to the address of your GPU node
 docker compose up -d --build
 ```
 The microphone requires HTTPS. Inside your tailnet, use **Tailscale Serve** (not Tailscale Funnel, which publishes to the internet). A Cloudflare Tunnel or any public reverse proxy should only be used with an access layer in front of it (e.g. Cloudflare Access). Never expose port `3001` in plain HTTP to the internet.

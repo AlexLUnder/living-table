@@ -1,6 +1,6 @@
 export default {
   presetLocalLabel: 'Locale (Ollama + FLUX)',
-  presetLocalDescription: 'Hardware locale (local server / GPU node / GPU di casa), privacy totale, zero costi API.',
+  presetLocalDescription: 'Hardware locale (server locale / nodo GPU / GPU di casa), privacy totale, zero costi API.',
   presetGeminiDescription: 'Chiave Google AI Studio (ottimo piano gratuito). Ideale per chi non ha GPU.',
   presetOpenaiDescription: 'Una sola API key per testo, immagini, Whisper STT e voci TTS.',
   presetGroqLabel: 'Groq (Veloce + Whisper)',
@@ -16,7 +16,7 @@ export default {
   loadingSettings: 'Caricamento impostazioni...',
   quickPresets: 'Preset Rapidi (1-Click)',
   llmSection: 'Testo & Regia AI (LLM)',
-  llmLocal: 'Locale (Ollama local server / GPU node)',
+  llmLocal: 'Locale (Ollama su server locale / nodo GPU)',
   llmCloud: 'Cloud API (OpenAI-Compatibile / BYOK)',
   llmNone: 'Disattivato (Solo Tavolo)',
   baseUrl: 'Endpoint Base URL',

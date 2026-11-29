@@ -6,7 +6,7 @@ export default {
   noIllustration: 'Nessuna illustrazione disponibile',
   noStandee: 'Nessuna figura intera generata',
   noPortrait: 'Nessun ritratto disponibile',
-  fluxHint: 'Usa i pulsanti FLUX in basso per generare l\'immagine su GPU node.',
+  fluxHint: 'Usa i pulsanti FLUX in basso per generare l\'immagine sul nodo GPU.',
   fluxGenerating: 'Generazione FLUX in corso...',
   hitPoints: 'Punti Ferita',
   armorClass: 'Classe Armatura',

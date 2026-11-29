@@ -2,7 +2,7 @@ export default {
   previouslyOn: 'Previously on…',
   closeSessionTitle: 'Wrap Up Session {n} & Chronicles',
   cinemaSubtitle: 'The story of the campaign so far',
-  studioSubtitle: 'Generate the recap with Qwen 27B, show it on screen or read it aloud at the table.',
+  studioSubtitle: 'Generate the recap with the large model, show it on screen or read it aloud at the table.',
   generate: 'Generate Session {n} Recap',
   advance: 'Move to Session {n} →',
   session: 'Session {n}',
