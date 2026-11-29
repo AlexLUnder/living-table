@@ -34,6 +34,7 @@ import type {
 import { CombatRibbon } from './CombatRibbon';
 import type { InspectTarget } from './EntityInspectModal';
 import { TacticalMap } from './TacticalMap';
+import { translate, useI18n, type Lang } from '../i18n';
 
 interface StageProps {
   role: Role;
@@ -102,6 +103,8 @@ interface StageProps {
     patch: { initiative?: number; hp?: number; conditions?: string[]; hiddenFromPlayers?: boolean }
   ) => void;
   onSpeakBlindDrop: (text: string) => void;
+  /** Campaign content language (for labels saved into scene data). Missing -> 'it'. */
+  campaignLang?: Lang;
 }
 
 export const Stage: React.FC<StageProps> = ({
@@ -147,7 +150,9 @@ export const Stage: React.FC<StageProps> = ({
   onAddReinforcement,
   onUpdateCombatEntry,
   onSpeakBlindDrop,
+  campaignLang = 'it',
 }) => {
+  const { t } = useI18n();
   const activeImg = blindDrop?.imageUrl ?? stageImageUrl ?? location?.imageUrl ?? null;
   const activeCombatant =
     combatActive && combatEntries.length > 0
@@ -238,7 +243,7 @@ export const Stage: React.FC<StageProps> = ({
         entityType: 'npc',
         entityId: npc.id,
         name: npc.name,
-        subtitle: npc.role || 'PNG',
+        subtitle: npc.role || translate(campaignLang, 'stage.npcSubtitleFallback'),
         imageUrl: npc.fullBodyImageUrl || npc.referenceImagePath || null,
         xPercent,
         scale: 1,
@@ -253,7 +258,7 @@ export const Stage: React.FC<StageProps> = ({
       entityType: 'monster',
       entityId: monster.id,
       name: monster.name,
-      subtitle: `GS ${monster.cr}`,
+      subtitle: translate(campaignLang, 'stage.monsterSubtitle', { cr: monster.cr }),
       imageUrl: monster.fullBodyImageUrl || monster.imageUrl || null,
       xPercent,
       scale: 1.05,
@@ -307,11 +312,11 @@ export const Stage: React.FC<StageProps> = ({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 shrink-0">
-              {stageMode === 'scene' ? 'Teatro della Mente' : 'Mappa Tattica 2D'}
+              {stageMode === 'scene' ? t('stage.modeScene') : t('stage.modeMap')}
             </span>
             <span className="text-slate-600">•</span>
             <h2 className="font-display truncate text-sm font-bold text-slate-100">
-              {location?.name ?? 'Scena Aperta'}
+              {location?.name ?? t('stage.openScene')}
             </h2>
           </div>
           {location?.description && (
@@ -329,7 +334,7 @@ export const Stage: React.FC<StageProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Eye className="h-3.5 w-3.5" /> Scena
+              <Eye className="h-3.5 w-3.5" /> {t('stage.tabScene')}
             </button>
             <button
               onClick={() => onChangeStageMode('map')}
@@ -339,7 +344,7 @@ export const Stage: React.FC<StageProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Grid className="h-3.5 w-3.5" /> Mappa
+              <Grid className="h-3.5 w-3.5" /> {t('stage.tabMap')}
             </button>
           </div>
         )}
@@ -438,7 +443,7 @@ export const Stage: React.FC<StageProps> = ({
               <img
                 key={activeImg}
                 src={activeImg}
-                alt={location?.name ?? 'Scena'}
+                alt={location?.name ?? t('stage.sceneAlt')}
                 className="h-full w-full object-cover transition-opacity duration-700"
                 draggable={false}
               />
@@ -451,8 +456,8 @@ export const Stage: React.FC<StageProps> = ({
                 <p className="mt-2 text-sm text-slate-400 leading-relaxed">{location?.description}</p>
                 <p className="mt-4 text-xs text-slate-500">
                   {role === 'dm'
-                    ? 'Usa "Genera Scena" o lancia un Blind Drop per proiettare l’illustrazione live.'
-                    : 'In attesa di proiezione visiva dal DM o dall’AI Director.'}
+                    ? t('stage.emptyHintDm')
+                    : t('stage.emptyHintPlayer')}
                 </p>
               </div>
             )}
@@ -466,14 +471,14 @@ export const Stage: React.FC<StageProps> = ({
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/90 bg-slate-950/88 backdrop-blur px-2.5 py-1.5 text-[11px] shadow-lg">
-                  <span className="font-semibold text-amber-300 px-1">Cast Scena:</span>
+                  <span className="font-semibold text-amber-300 px-1">{t('stage.castLabel')}</span>
                   <select
                     value={addPick}
                     onChange={(e) => setAddPick(e.target.value)}
                     className="max-w-[175px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
                   >
                     {characters.length > 0 && (
-                      <optgroup label="Personaggi (PG)">
+                      <optgroup label={t('stage.groupPcs')}>
                         {characters.map((pc) => (
                           <option key={`pc:${pc.id}`} value={`pc:${pc.id}`}>
                             {pc.name}
@@ -482,7 +487,7 @@ export const Stage: React.FC<StageProps> = ({
                       </optgroup>
                     )}
                     {npcs.length > 0 && (
-                      <optgroup label="PNG (NPC)">
+                      <optgroup label={t('stage.groupNpcs')}>
                         {npcs.map((npc) => (
                           <option key={`npc:${npc.id}`} value={`npc:${npc.id}`}>
                             {npc.name}
@@ -491,10 +496,10 @@ export const Stage: React.FC<StageProps> = ({
                       </optgroup>
                     )}
                     {campaignMonsters.length > 0 && (
-                      <optgroup label="Bestiario">
+                      <optgroup label={t('stage.groupBestiary')}>
                         {campaignMonsters.map((m) => (
                           <option key={`monster:${m.id}`} value={`monster:${m.id}`}>
-                            {m.name} (GS {m.cr})
+                            {t('stage.monsterOption', { name: m.name, cr: m.cr })}
                           </option>
                         ))}
                       </optgroup>
@@ -504,17 +509,17 @@ export const Stage: React.FC<StageProps> = ({
                     type="button"
                     onClick={handleAddPickedActor}
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2 py-1 font-semibold text-white cursor-pointer"
-                    title="Aggiungi personaggio o creatura nella scena"
+                    title={t('stage.addActorTitle')}
                   >
-                    <UserPlus className="h-3 w-3" /> Aggiungi
+                    <UserPlus className="h-3 w-3" /> {t('stage.addActor')}
                   </button>
                   <button
                     type="button"
                     onClick={handleBringPartyToScene}
                     className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-2 py-1 font-semibold text-sky-200 cursor-pointer"
-                    title="Porta tutti i PG mancanti nella scena"
+                    title={t('stage.bringPartyTitle')}
                   >
-                    <Users className="h-3 w-3" /> Porta Party
+                    <Users className="h-3 w-3" /> {t('stage.bringParty')}
                   </button>
                 </div>
 
@@ -531,7 +536,7 @@ export const Stage: React.FC<StageProps> = ({
                         })
                       }
                       className="rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-white cursor-pointer"
-                      title="Riduci figura"
+                      title={t('stage.shrinkTitle')}
                     >
                       <Minus className="h-3 w-3" />
                     </button>
@@ -546,7 +551,7 @@ export const Stage: React.FC<StageProps> = ({
                         })
                       }
                       className="rounded border border-slate-700 bg-slate-900 p-1 text-slate-300 hover:text-white cursor-pointer"
-                      title="Ingrandisci figura"
+                      title={t('stage.enlargeTitle')}
                     >
                       <Plus className="h-3 w-3" />
                     </button>
@@ -558,7 +563,7 @@ export const Stage: React.FC<StageProps> = ({
                           ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                           : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
                       }`}
-                      title="Specchia orizzontalmente"
+                      title={t('stage.flipTitle')}
                     >
                       <FlipHorizontal2 className="h-3 w-3" />
                     </button>
@@ -574,8 +579,8 @@ export const Stage: React.FC<StageProps> = ({
                       }`}
                       title={
                         selectedActor.hiddenFromPlayers
-                          ? 'Nascosto ai giocatori (clicca per mostrare)'
-                          : 'Visibile ai giocatori (clicca per nascondere)'
+                          ? t('stage.hiddenTitle')
+                          : t('stage.visibleTitle')
                       }
                     >
                       {selectedActor.hiddenFromPlayers ? (
@@ -598,7 +603,7 @@ export const Stage: React.FC<StageProps> = ({
                         )
                       }
                       className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-2 py-0.5 font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
-                      title="Genera immagine a figura intera FLUX per la scena"
+                      title={t('stage.standeeTitle')}
                     >
                       {generatingEntityKey ===
                       `${selectedActor.entityType}-${selectedActor.entityId}-standee` ? (
@@ -606,21 +611,21 @@ export const Stage: React.FC<StageProps> = ({
                       ) : (
                         <Sparkles className="h-3 w-3" />
                       )}
-                      Figura Intera
+                      {t('stage.standee')}
                     </button>
                     <button
                       type="button"
                       onClick={() => inspectActor(selectedActor)}
                       className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 font-semibold text-amber-200 cursor-pointer"
-                      title="Apri scheda e immagine completa"
+                      title={t('stage.sheetTitle')}
                     >
-                      <UserCheck className="h-3 w-3" /> Scheda
+                      <UserCheck className="h-3 w-3" /> {t('stage.sheet')}
                     </button>
                     <button
                       type="button"
                       onClick={removeSelectedActor}
                       className="rounded border border-rose-500/40 bg-rose-950/40 p-1 text-rose-300 hover:bg-rose-900/50 cursor-pointer"
-                      title="Rimuovi dalla scena"
+                      title={t('stage.removeTitle')}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -685,8 +690,8 @@ export const Stage: React.FC<StageProps> = ({
                   } ${actor.hiddenFromPlayers ? 'opacity-55' : ''}`}
                   title={
                     role === 'dm'
-                      ? `${actor.name} — Trascina per spostare, doppio clic per scheda`
-                      : `${actor.name} — Clicca per vedere scheda e immagine`
+                      ? t('stage.actorTitleDm', { name: actor.name })
+                      : t('stage.actorTitlePlayer', { name: actor.name })
                   }
                 >
                   <div
@@ -754,7 +759,7 @@ export const Stage: React.FC<StageProps> = ({
                         ? 'border-amber-400 speaking-ring'
                         : 'border-slate-800/90 hover:border-amber-500/50'
                     }`}
-                    title={`Clicca per aprire scheda e immagine di ${pc.name}`}
+                    title={t('stage.partyPortraitTitle', { name: pc.name })}
                   >
                     {pc.referenceImagePath ? (
                       <img
@@ -802,10 +807,10 @@ export const Stage: React.FC<StageProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2 text-rose-400 text-xs font-bold uppercase tracking-widest">
                 <Flame className="h-4 w-4 animate-pulse" />
-                Blind Drop — Imprevisto Live
+                {t('stage.blindDropHeader')}
                 {blindDrop.imagePending && (
                   <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-amber-300">
-                    <Loader2 className="h-3 w-3 animate-spin" /> Rendering scena FLUX...
+                    <Loader2 className="h-3 w-3 animate-spin" /> {t('stage.renderingFlux')}
                   </span>
                 )}
               </div>
@@ -814,15 +819,15 @@ export const Stage: React.FC<StageProps> = ({
                   <button
                     onClick={() => onSpeakBlindDrop(`${blindDrop.title}. ${blindDrop.publicDescription}`)}
                     className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
-                    title="Fai leggere al tavolo via TTS"
+                    title={t('stage.speakTtsTitle')}
                   >
-                    <Volume2 className="h-3.5 w-3.5" /> Recita TTS
+                    <Volume2 className="h-3.5 w-3.5" /> {t('stage.speakTts')}
                   </button>
                 )}
                 <button
                   onClick={onDismissBlindDrop}
                   className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 cursor-pointer"
-                  title="Chiudi avviso"
+                  title={t('stage.dismissTitle')}
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -835,13 +840,13 @@ export const Stage: React.FC<StageProps> = ({
               <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-950/35 p-3.5">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Ancora d’Improvvisazione (Solo DM)
+                  {t('stage.anchorTitle')}
                 </div>
                 <p className="mt-1 text-xs text-amber-100/90 leading-relaxed">
-                  <strong>Perché ora:</strong> {dmAnchor.whyNow}
+                  <strong>{t('stage.whyNow')}</strong> {dmAnchor.whyNow}
                 </p>
                 <p className="mt-1 text-[11px] text-amber-300/90">
-                  <strong>Filo collegato:</strong> {dmAnchor.linkedThread}
+                  <strong>{t('stage.linkedThread')}</strong> {dmAnchor.linkedThread}
                 </p>
                 {dmAnchor.exits.length > 0 && (
                   <ul className="mt-2 space-y-1 text-xs text-slate-200">
