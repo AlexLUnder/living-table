@@ -1,6 +1,8 @@
 import { config } from '../config.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from '../ai/runtimeConfig.js';
+import { tr } from '../i18n.js';
+import type { Language } from '../types.js';
 
 export interface TranscriptionResult {
   ok: boolean;
@@ -18,11 +20,15 @@ function buildTranscriptionsUrl(baseUrl: string): string {
 export async function transcribeAudioBuffer(
   buffer: Buffer,
   filename = 'speech.webm',
-  mimeType = 'audio/webm'
+  mimeType = 'audio/webm',
+  /** Lingua parlata (lingua della campagna), inviata a Whisper. */
+  language: Language = 'it',
+  /** Lingua dei messaggi d'errore restituiti al client. */
+  messageLanguage: Language = language
 ): Promise<TranscriptionResult> {
   const rt = getAiRuntimeSettings();
   if (rt.sttProvider === 'none') {
-    return { ok: false, text: '', error: 'STT disattivato (modalità Solo Tavolo o senza voce)' };
+    return { ok: false, text: '', error: tr(messageLanguage, 'err.sttDisabled') };
   }
 
   const isCloud = rt.sttProvider === 'cloud';
@@ -33,7 +39,7 @@ export async function transcribeAudioBuffer(
   const apiKey = isCloud ? resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) : '';
 
   if (isCloud && !apiKey && !isLoopbackUrl(endpoint)) {
-    return { ok: false, text: '', error: 'API key Cloud STT mancante' };
+    return { ok: false, text: '', error: tr(messageLanguage, 'err.sttKeyMissing') };
   }
 
   try {
@@ -41,7 +47,7 @@ export async function transcribeAudioBuffer(
     const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
     form.append('file', blob, filename);
     form.append('model', model);
-    form.append('language', 'it');
+    form.append('language', language);
     form.append('response_format', 'json');
 
     const headers: Record<string, string> = {};

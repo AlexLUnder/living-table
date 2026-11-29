@@ -4,15 +4,35 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { getAiRuntimeSettings, resolveEffectiveKey } from '../ai/runtimeConfig.js';
-import type { TtsPlayEvent } from '../types.js';
+import type { Language, TtsPlayEvent } from '../types.js';
 
-const VOICE_MAP: Record<string, string> = {
-  narrator: config.ttsVoiceDefault,
-  npc_male_deep: 'it_IT-riccardo-x_low',
-  npc_female: 'it_IT-paola-medium',
-  npc_raspy: 'it_IT-riccardo-x_low',
-  npc_neutral: config.ttsVoiceDefault,
+/** Voci Piper locali per lingua della campagna. */
+const VOICE_MAPS: Record<Language, Record<string, string>> = {
+  it: {
+    narrator: config.ttsVoiceDefault,
+    npc_male_deep: 'it_IT-riccardo-x_low',
+    npc_female: 'it_IT-paola-medium',
+    npc_raspy: 'it_IT-riccardo-x_low',
+    npc_neutral: config.ttsVoiceDefault,
+  },
+  en: {
+    narrator: config.ttsVoiceDefaultEn,
+    npc_male_deep: 'en_US-ryan-medium',
+    npc_female: 'en_US-amy-medium',
+    npc_raspy: 'en_GB-alan-medium',
+    npc_neutral: config.ttsVoiceDefaultEn,
+  },
 };
+
+const DEFAULT_LOCAL_VOICE: Record<Language, string> = {
+  it: config.ttsVoiceDefault,
+  en: config.ttsVoiceDefaultEn,
+};
+
+/** Voce Piper locale per una chiave voce (narrator, npc_female, ...) nella lingua indicata. */
+export function resolveLocalVoice(voiceKey: string, language: Language = 'it'): string {
+  return VOICE_MAPS[language][voiceKey] ?? DEFAULT_LOCAL_VOICE[language];
+}
 
 const CLOUD_VOICE_MAP: Record<string, string> = {
   narrator: 'fable',
@@ -33,6 +53,8 @@ export async function synthesizeSpeech(params: {
   text: string;
   speakerName: string;
   voiceId?: string;
+  /** Lingua della campagna: sceglie le voci Piper locali (le voci cloud sono multilingua). */
+  language?: Language;
 }): Promise<TtsPlayEvent> {
   const rt = getAiRuntimeSettings();
   const voiceKey = params.voiceId || 'narrator';
@@ -67,7 +89,7 @@ export async function synthesizeSpeech(params: {
 
   const modelVoice = isCloud
     ? CLOUD_VOICE_MAP[voiceKey] ?? rt.cloudTtsVoice ?? 'alloy'
-    : VOICE_MAP[voiceKey] ?? config.ttsVoiceDefault;
+    : resolveLocalVoice(voiceKey, params.language ?? 'it');
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), isCloud ? 15000 : 8000);
@@ -114,7 +136,7 @@ export async function synthesizeSpeech(params: {
     clearTimeout(timer);
   }
 
-  // Fallback pulito su sintesi vocale italiana del browser
+  // Fallback pulito sulla sintesi vocale del browser
   return {
     id,
     speakerName: params.speakerName,

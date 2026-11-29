@@ -122,7 +122,7 @@ export const recapPresentSchema = z.object({ campaignId: id, recap: z.unknown() 
 
 function reportSocketError(socket: Socket, event: string, err: unknown): void {
   console.error(`[Socket] Errore nel gestore '${event}':`, err);
-  socket.emit('server:error', { event, error: 'Errore interno del server' });
+  socket.emit('server:error', { event, error: 'Internal server error' });
 }
 
 /** Esegue un gestore (sync o async) catturando eccezioni e promise rifiutate. */

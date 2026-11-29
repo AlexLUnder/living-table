@@ -1,6 +1,7 @@
 import { config } from '../config.js';
+import { tr } from '../i18n.js';
 import { isLoopbackUrl } from '../localUrl.js';
-import type { AiSettingsUpdatePayload, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
+import type { AiSettingsUpdatePayload, Language, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
 import {
   localArbiter,
   gpuArbiter,
@@ -48,7 +49,8 @@ function buildOpenAiEndpoint(baseUrl: string, suffix: string): string {
   return `${clean}${suffix}`;
 }
 
-export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<NodeHealth> {
+export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: Language = 'it'): Promise<NodeHealth> {
+  const t = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(language, key, vars);
   const rt = getAiRuntimeSettings();
   const checkLocalFast = rt.llmProvider === 'local';
   const checkLocalHeavy = rt.llmProvider === 'local';
@@ -83,101 +85,101 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
 
   const localOllama: NodeServiceHealth =
     rt.llmProvider === 'none'
-      ? { online: false, label: 'Fast AI (Disattivata)', detail: 'Modalità Solo Tavolo (senza AI)' }
+      ? { online: false, label: t('health.fastDisabled'), detail: t('health.tableOnlyNoAi') }
       : hasCloudLlm
         ? {
             online: cloudLlmReady,
-            label: `Cloud Fast (${rt.cloudLlmFastModel || 'nessuno'})`,
-            detail: cloudLlmReady ? 'BYOK API configurata' : 'Inserisci API key in Configura AI',
+            label: `Cloud Fast (${rt.cloudLlmFastModel || t('health.none')})`,
+            detail: cloudLlmReady ? t('health.byokReady') : t('health.enterKey'),
           }
         : {
             online: miniOk,
             label: `local server (${config.ollamaFastModel})`,
             detail: !miniOk
-              ? 'Offline (attivo fallback locale)'
+              ? t('health.miniOffline')
               : localPending > 0
-                ? `Coda interna: ${localPending} · Attivi: ${miniPs.join(', ') || 'nessuno'}`
+                ? t('health.miniQueue', { pending: localPending, models: miniPs.join(', ') || t('health.none') })
                 : miniOther.length > 0
-                  ? `Online · Altri modelli in VRAM: ${miniOther.join(', ')}`
-                  : 'Online (Fast Loop + Embeddings)',
+                  ? t('health.otherModels', { models: miniOther.join(', ') })
+                  : t('health.miniOnline'),
           };
 
   const gpuNodeOllama: NodeServiceHealth =
     rt.llmProvider === 'none'
-      ? { online: false, label: 'AI Director (Disattivata)', detail: 'Modalità Solo Tavolo' }
+      ? { online: false, label: t('health.directorDisabled'), detail: t('health.tableOnly') }
       : hasCloudLlm
         ? {
             online: cloudLlmReady,
-            label: `Cloud Heavy (${rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || 'nessuno'})`,
-            detail: cloudLlmReady ? 'BYOK API configurata' : 'API key mancante',
+            label: `Cloud Heavy (${rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || t('health.none')})`,
+            detail: cloudLlmReady ? t('health.byokReady') : t('health.keyMissing'),
           }
         : {
             online: gpuNodeOk,
             label: `GPU node 4090 (${config.ollamaHeavyModel})`,
             detail: !gpuNodeOk
-              ? 'Offline (fallback su local server/locale)'
+              ? t('health.gpuNodeOffline')
               : gpuNodePending > 0
-                ? `Coda GPU node: ${gpuNodePending} · VRAM: ${gpuNodePs.join(', ') || 'libera'}`
+                ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: gpuNodePs.join(', ') || t('health.free') })
                 : gpuNodeOther.length > 0
-                  ? `Online · Altri modelli in VRAM: ${gpuNodeOther.join(', ')}`
-                  : 'Online via Tailscale',
+                  ? t('health.otherModels', { models: gpuNodeOther.join(', ') })
+                  : t('health.gpuNodeOnline'),
           };
 
   const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudSttBaseUrl));
   const whisperStt: NodeServiceHealth =
     rt.sttProvider === 'none'
-      ? { online: false, label: 'Voce STT (Disattivata)', detail: 'Usa chat, dadi o PTT locale' }
+      ? { online: false, label: t('health.sttDisabled'), detail: t('health.sttDisabledDetail') }
       : rt.sttProvider === 'cloud'
         ? {
             online: sttKeyReady,
             label: `Cloud STT (${rt.cloudSttModel || 'whisper-1'})`,
-            detail: sttKeyReady ? 'Trascrizione API attiva (IT)' : 'API key STT mancante',
+            detail: sttKeyReady ? t('health.sttCloudReady') : t('health.sttKeyMissing'),
           }
         : {
             online: whisperOk,
             label: 'Whisper STT (CPU)',
-            detail: whisperOk ? 'Pronto (IT)' : 'Offline (usa chat o simula parlato)',
+            detail: whisperOk ? t('health.sttReady') : t('health.sttOffline'),
           };
 
   const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey, rt.cloudImageBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudImageBaseUrl));
   const gpuNodeFlux: NodeServiceHealth =
     rt.imageProvider === 'mock'
-      ? { online: true, label: 'Immagini (Mock SVG)', detail: 'Segnaposto SVG rapidi attivi' }
+      ? { online: true, label: t('health.imgMock'), detail: t('health.imgMockDetail') }
       : rt.imageProvider === 'cloud'
         ? {
             online: imgKeyReady,
             label: `Cloud Img (${rt.cloudImageModel || 'gpt-image-1-mini'})`,
-            detail: imgKeyReady ? 'API Immagini configurata' : 'API key mancante (fallback SVG)',
+            detail: imgKeyReady ? t('health.imgCloudReady') : t('health.imgKeyMissing'),
           }
         : {
             online: fluxHttpOk,
             label: `FLUX (${config.visualAdapter.toUpperCase()})`,
             detail:
               config.visualAdapter === 'mock'
-                ? 'Mock SVG attivo'
+                ? t('health.fluxMock')
                 : config.visualAdapter === 'ssh'
                   ? `SSH Worker (${config.gpuNodeSshHost})`
                   : !fluxHttpOk
-                    ? 'HTTP Worker offline (fallback SVG)'
+                    ? t('health.fluxOffline')
                     : fluxExternalBusy
-                      ? 'GPU occupata (attesa cooperativa)'
-                      : 'HTTP Worker pronto',
+                      ? t('health.fluxBusy')
+                      : t('health.fluxReady'),
           };
 
   const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudTtsBaseUrl));
   const localTts: NodeServiceHealth =
     rt.ttsProvider === 'browser'
-      ? { online: true, label: 'Voce TTS (Browser IT)', detail: 'Sintesi vocale gratuita nel browser' }
+      ? { online: true, label: t('health.ttsBrowser'), detail: t('health.ttsBrowserDetail') }
       : rt.ttsProvider === 'cloud'
         ? {
             online: ttsKeyReady,
             label: `Cloud TTS (${rt.cloudTtsModel || 'tts-1'})`,
-            detail: ttsKeyReady ? 'API TTS pronta (fallback browser)' : 'API key mancante (fallback browser)',
+            detail: ttsKeyReady ? t('health.ttsCloudReady') : t('health.ttsKeyMissing'),
           }
         : {
             online: ttsOk,
-            label: 'Voce TTS (Locale)',
-            detail: ttsOk ? 'Piper/Speaches attivo' : 'Browser Speech fallback (IT)',
+            label: t('health.ttsLocal'),
+            detail: ttsOk ? t('health.ttsLocalReady') : t('health.ttsLocalFallback'),
           };
 
   const resolvedStatus: GpuNodeStatus =
@@ -199,7 +201,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
     localTts,
     gpuNodeStatus: resolvedStatus,
     aiMode: rt.aiMode,
-    architectureLabel: getArchitectureLabel(rt),
+    architectureLabel: getArchitectureLabel(rt, language),
     queue: {
       gpuNodePending,
       localPending,
@@ -674,7 +676,8 @@ export function testDraftNeedsOwnKey(draft: AiSettingsUpdatePayload): boolean {
 }
 
 export async function testAiConnection(
-  draft?: AiSettingsUpdatePayload
+  draft?: AiSettingsUpdatePayload,
+  language: Language = 'it'
 ): Promise<{ ok: boolean; latencyMs: number; detail: string; model?: string }> {
   const effective = draft ? mergeAiSettings(getAiRuntimeSettings(), draft) : getAiRuntimeSettings();
   const started = Date.now();
@@ -683,7 +686,7 @@ export async function testAiConnection(
     return {
       ok: true,
       latencyMs: 0,
-      detail: 'Modalità Solo Tavolo attiva (nessuna AI esterna richiesta).',
+      detail: tr(language, 'aiTest.tableOnly'),
     };
   }
 
@@ -697,14 +700,14 @@ export async function testAiConnection(
       return {
         ok: true,
         latencyMs,
-        detail: `Ollama locale raggiungibile (Fast: ${fastOk ? 'ON' : 'OFF'}, Heavy: ${heavyOk ? 'ON' : 'OFF'}).`,
+        detail: tr(language, 'aiTest.localReachable', { fast: fastOk ? 'ON' : 'OFF', heavy: heavyOk ? 'ON' : 'OFF' }),
         model: fastOk ? config.ollamaFastModel : config.ollamaHeavyModel,
       };
     }
     return {
       ok: false,
       latencyMs,
-      detail: 'Nessun nodo Ollama locale raggiungibile su localhost / Tailscale.',
+      detail: tr(language, 'aiTest.localUnreachable'),
     };
   }
 
@@ -722,7 +725,7 @@ export async function testAiConnection(
     return {
       ok: true,
       latencyMs: Date.now() - started,
-      detail: `Connessione riuscita con ${model}.`,
+      detail: tr(language, 'aiTest.cloudOk', { model }),
       model,
     };
   } catch (err) {

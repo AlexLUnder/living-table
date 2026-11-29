@@ -1,10 +1,12 @@
 import { config } from '../config.js';
 import { getAppSetting, setAppSetting } from '../db.js';
+import { tr } from '../i18n.js';
 import type {
   AiMode,
   AiSettingsPublic,
   AiSettingsUpdatePayload,
   ImageProvider,
+  Language,
   LlmProvider,
   SttProvider,
   TtsProvider,
@@ -315,9 +317,9 @@ export function saveAiRuntimeSettings(patch: AiSettingsUpdatePayload): AiSetting
   return toPublicAiSettings(next);
 }
 
-export function getArchitectureLabel(s: AiRuntimeSettings): string {
+export function getArchitectureLabel(s: AiRuntimeSettings, language: Language = 'it'): string {
   if (s.aiMode === 'none' || (s.llmProvider === 'none' && s.imageProvider === 'mock')) {
-    return 'Solo Tavolo (No-AI)';
+    return tr(language, 'health.archTableOnly');
   }
   if (s.aiMode === 'cloud' || (s.llmProvider === 'cloud' && s.imageProvider !== 'local')) {
     const url = s.cloudLlmBaseUrl.toLowerCase();
@@ -333,7 +335,7 @@ export function getArchitectureLabel(s: AiRuntimeSettings): string {
     s.llmProvider !== s.imageProvider ||
     (s.llmProvider === 'cloud' && (s.imageProvider === 'local' || s.sttProvider === 'local'))
   ) {
-    return 'Ibrido (Locale + Cloud)';
+    return tr(language, 'health.archHybrid');
   }
   return 'local server + GPU node 4090';
 }

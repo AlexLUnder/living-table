@@ -63,58 +63,114 @@ export async function buildCampaignContext(campaignId: number, queryHint = ''): 
     }
   }
 
-  const compactContext = {
-    campagna: {
-      titolo: snap.campaign.title,
-      ambientazione: snap.campaign.setting,
-      tensione: snap.campaign.tension,
-      livelloCaos: snap.campaign.chaosLevel,
-      musicaAttuale: snap.campaign.currentMusic,
-      ambienteAttuale: snap.campaign.currentAmbience,
-    },
-    scenaAttuale: activeLocation
-      ? {
-          nome: activeLocation.name,
-          descrizione: activeLocation.description,
-        }
-      : null,
-    giocatori: snap.characters.map((c) => ({
-      nome: c.name,
-      classe: `${c.race} ${c.charClass} Lv.${c.level}`,
-      hp: `${c.hp}/${c.maxHp}`,
-      tratti: c.traits,
-      ideali: c.ideals,
-      legami: c.bonds,
-      difetti: c.flaws,
-      giuramenti: c.oaths,
-    })),
-    npcPresenti: npcsInScene.map((n) => ({
-      nome: n.name,
-      ruolo: n.role,
-      stato: n.status,
-      personalita: n.personality,
-      obiettivi: n.goals,
-      segreto: n.secrets,
-      attitudiniPerPg: n.attitudeByPc,
-    })),
-    filiAperti: snap.plotThreads
-      .filter((t) => t.status === 'active')
-      .slice(0, 5)
-      .map((t) => ({
-        titolo: t.title,
-        urgenza: t.urgency,
-        descrizione: t.description,
-        entita: t.linkedEntities,
-      })),
-    sacredRails: snap.sacredRails.filter((r) => r.enabled).map((r) => r.ruleText),
-    correlazioniChiave: snap.entityRelations.slice(0, 8).map((r) => `${r.sourceName} <-> ${r.targetName} (${r.relationType}): ${r.description}`),
-    bestiarioCampagna: snap.campaignMonsters.slice(0, 6).map((m) => `${m.name} (HP ${m.hp}, CA ${m.ac}, ${m.attacks})`),
-    estrattiManualeRilevanti: topChunks.map(
-      (c) => `[${c.chapterTitle}] ${(c.translatedContent || c.content).slice(0, 550)}`
-    ),
-    memoriaCanonicaRilevante: topEvents.map((e) => e.summary),
-    ultimiMessaggi: snap.messages.slice(-8).map((m) => `${m.senderName} (${m.source}): ${m.content}`),
-  };
+  const en = snap.campaign.language === 'en';
+  const compactContext = en
+    ? {
+        campaign: {
+          title: snap.campaign.title,
+          setting: snap.campaign.setting,
+          tension: snap.campaign.tension,
+          chaosLevel: snap.campaign.chaosLevel,
+          currentMusic: snap.campaign.currentMusic,
+          currentAmbience: snap.campaign.currentAmbience,
+        },
+        currentScene: activeLocation
+          ? {
+              name: activeLocation.name,
+              description: activeLocation.description,
+            }
+          : null,
+        players: snap.characters.map((c) => ({
+          name: c.name,
+          class: `${c.race} ${c.charClass} Lv.${c.level}`,
+          hp: `${c.hp}/${c.maxHp}`,
+          traits: c.traits,
+          ideals: c.ideals,
+          bonds: c.bonds,
+          flaws: c.flaws,
+          oaths: c.oaths,
+        })),
+        npcsPresent: npcsInScene.map((n) => ({
+          name: n.name,
+          role: n.role,
+          status: n.status,
+          personality: n.personality,
+          goals: n.goals,
+          secret: n.secrets,
+          attitudeByPc: n.attitudeByPc,
+        })),
+        openThreads: snap.plotThreads
+          .filter((t) => t.status === 'active')
+          .slice(0, 5)
+          .map((t) => ({
+            title: t.title,
+            urgency: t.urgency,
+            description: t.description,
+            entities: t.linkedEntities,
+          })),
+        sacredRails: snap.sacredRails.filter((r) => r.enabled).map((r) => r.ruleText),
+        keyRelationships: snap.entityRelations
+          .slice(0, 8)
+          .map((r) => `${r.sourceName} <-> ${r.targetName} (${r.relationType}): ${r.description}`),
+        campaignBestiary: snap.campaignMonsters.slice(0, 6).map((m) => `${m.name} (HP ${m.hp}, AC ${m.ac}, ${m.attacks})`),
+        relevantSourcebookExcerpts: topChunks.map(
+          (c) => `[${c.chapterTitle}] ${(c.translatedContent || c.content).slice(0, 550)}`
+        ),
+        relevantCanonMemory: topEvents.map((e) => e.summary),
+        recentMessages: snap.messages.slice(-8).map((m) => `${m.senderName} (${m.source}): ${m.content}`),
+      }
+    : {
+        campagna: {
+          titolo: snap.campaign.title,
+          ambientazione: snap.campaign.setting,
+          tensione: snap.campaign.tension,
+          livelloCaos: snap.campaign.chaosLevel,
+          musicaAttuale: snap.campaign.currentMusic,
+          ambienteAttuale: snap.campaign.currentAmbience,
+        },
+        scenaAttuale: activeLocation
+          ? {
+              nome: activeLocation.name,
+              descrizione: activeLocation.description,
+            }
+          : null,
+        giocatori: snap.characters.map((c) => ({
+          nome: c.name,
+          classe: `${c.race} ${c.charClass} Lv.${c.level}`,
+          hp: `${c.hp}/${c.maxHp}`,
+          tratti: c.traits,
+          ideali: c.ideals,
+          legami: c.bonds,
+          difetti: c.flaws,
+          giuramenti: c.oaths,
+        })),
+        npcPresenti: npcsInScene.map((n) => ({
+          nome: n.name,
+          ruolo: n.role,
+          stato: n.status,
+          personalita: n.personality,
+          obiettivi: n.goals,
+          segreto: n.secrets,
+          attitudiniPerPg: n.attitudeByPc,
+        })),
+        filiAperti: snap.plotThreads
+          .filter((t) => t.status === 'active')
+          .slice(0, 5)
+          .map((t) => ({
+            titolo: t.title,
+            urgenza: t.urgency,
+            descrizione: t.description,
+            entita: t.linkedEntities,
+          })),
+        sacredRails: snap.sacredRails.filter((r) => r.enabled).map((r) => r.ruleText),
+        correlazioniChiave: snap.entityRelations.slice(0, 8).map((r) => `${r.sourceName} <-> ${r.targetName} (${r.relationType}): ${r.description}`),
+        bestiarioCampagna: snap.campaignMonsters.slice(0, 6).map((m) => `${m.name} (HP ${m.hp}, CA ${m.ac}, ${m.attacks})`),
+        estrattiManualeRilevanti: topChunks.map(
+          (c) => `[${c.chapterTitle}] ${(c.translatedContent || c.content).slice(0, 550)}`
+        ),
+        memoriaCanonicaRilevante: topEvents.map((e) => e.summary),
+        ultimiMessaggi: snap.messages.slice(-8).map((m) => `${m.senderName} (${m.source}): ${m.content}`),
+      };
 
   return JSON.stringify(compactContext, null, 2);
 }

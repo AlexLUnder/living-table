@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getCampaignSnapshot } from '../db.js';
-import type { PrepExtractionBundle } from '../types.js';
+import { tr } from '../i18n.js';
+import type { Language, PrepExtractionBundle } from '../types.js';
 import { chatJson, OllamaOfflineError } from './ollamaClient.js';
 import { gpuArbiter } from './gpuArbiter.js';
 
@@ -10,12 +11,14 @@ export function computeChapterExtractionSeed(chapterTitle: string, text: string)
   return (hash.readUInt32BE(0) & 0x7fffffff) || 1;
 }
 
-function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionBundle {
+function fallbackExtraction(chapterTitle: string, text: string, language: Language = 'it'): PrepExtractionBundle {
   const sentences = text
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 15);
   const summary = sentences.slice(0, 2).join(' ') || text.slice(0, 220);
+  const guardianName = tr(language, 'prepFallback.guardian', { chapter: chapterTitle.slice(0, 28) });
+  const clueName = tr(language, 'prepFallback.clue', { chapter: chapterTitle.slice(0, 32) });
 
   return {
     locations: [
@@ -30,28 +33,28 @@ function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionB
     relations: [],
     monsters: [
       {
-        name: `Guardiano di ${chapterTitle.slice(0, 28)}`,
+        name: guardianName,
         cr: '2',
         hp: 32,
         ac: 14,
         sizeCells: 1,
-        attacks: 'Arma da mischia +5 (1d8+3)',
-        abilities: 'Allerta e imboscata',
-        notes: 'Estratto automaticamente come bozza.',
+        attacks: tr(language, 'prepFallback.guardianAttacks'),
+        abilities: tr(language, 'prepFallback.guardianAbilities'),
+        notes: tr(language, 'prepFallback.guardianNotes'),
       },
     ],
     items: [
       {
-        name: `Indizio: ${chapterTitle.slice(0, 32)}`,
+        name: clueName,
         itemType: 'indizio',
-        rarity: 'Comune',
+        rarity: tr(language, 'prepFallback.clueRarity'),
         description: sentences[0] ?? summary,
-        dmSecret: 'Collegato al capitolo caricato.',
+        dmSecret: tr(language, 'prepFallback.clueSecret'),
       },
     ],
     plotThreads: [
       {
-        title: `Mistero di ${chapterTitle.slice(0, 40)}`,
+        title: tr(language, 'prepFallback.mystery', { chapter: chapterTitle.slice(0, 40) }),
         description: summary,
         urgency: 3,
       },
@@ -61,9 +64,9 @@ function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionB
         title: chapterTitle.slice(0, 60),
         summary,
         locationName: chapterTitle.slice(0, 60),
-        monsterNames: [`Guardiano di ${chapterTitle.slice(0, 28)}`],
-        itemNames: [`Indizio: ${chapterTitle.slice(0, 32)}`],
-        dmNotes: 'Scena estratta dal testo sorgente.',
+        monsterNames: [guardianName],
+        itemNames: [clueName],
+        dmNotes: tr(language, 'prepFallback.beatNotes'),
       },
     ],
   };
@@ -82,34 +85,91 @@ export interface PrepExtractResult {
   usedTier: 'heavy' | 'fast' | 'fallback';
 }
 
-export async function extractPrepBundle(
-  campaignId: number,
-  chapterTitle: string,
-  text: string,
-  targetLanguage = 'Italiano'
-): Promise<PrepExtractResult> {
-  const snap = getCampaignSnapshot(campaignId, 'dm');
-  const existingChars = snap?.characters.slice(0, 40).map((c) => c.name).join(', ') ?? '';
-  const existingNpcs = snap?.npcs.slice(0, 40).map((n) => n.name).join(', ') ?? '';
-  const existingLocs = snap?.locations.slice(0, 40).map((l) => l.name).join(', ') ?? '';
-  const existingMonsters = snap?.campaignMonsters.slice(0, 40).map((m) => m.name).join(', ') ?? '';
-  const existingItems = snap?.campaignItems.slice(0, 40).map((i) => i.name).join(', ') ?? '';
-  const existingThreads = snap?.plotThreads.slice(0, 40).map((t) => t.title).join(', ') ?? '';
-  const existingBeats = snap?.sessionPlanBeats.slice(0, 40).map((b) => b.title).join(', ') ?? '';
+export interface PrepGlossary {
+  characters: string;
+  locations: string;
+  npcs: string;
+  monsters: string;
+  items: string;
+  threads: string;
+  beats: string;
+}
 
-  const systemPrompt = `Sei l'Assistente di Preparazione Campagna per un Dungeon Master di D&D 5e.
+/** Lingua di destinazione predefinita dell'estrazione: segue la lingua della campagna. */
+export function defaultTargetLanguage(language: Language): string {
+  return tr(language, 'prep.targetLanguage');
+}
+
+/** System prompt dell'estrattore Prep per lingua (chiavi JSON ed enum identici). */
+export function buildPrepExtractionPrompt(
+  targetLanguage: string,
+  glossary: PrepGlossary,
+  language: Language = 'it'
+): string {
+  if (language === 'en') {
+    return `You are the Campaign Prep Assistant for a D&D 5e Dungeon Master.
+The source text of the book/adventure may be in ANY language (English, French, Spanish, German, Italian, etc.).
+Analyze the excerpt provided, then TRANSLATE and ADAPT ALL extracted content into the target language: "${targetLanguage}" (descriptions, roles, goals, secrets, special abilities, tactical notes, titles and scene summaries).
+Keep D&D 5e mechanics and dice formulas accurate (HP, AC, CR, 1d8+3, etc.).
+
+CANONICAL GLOSSARY ALREADY IN THE CAMPAIGN:
+- PCs: ${glossary.characters || 'none'}
+- Locations: ${glossary.locations || 'none'}
+- NPCs: ${glossary.npcs || 'none'}
+- Monsters: ${glossary.monsters || 'none'}
+- Items and clues: ${glossary.items || 'none'}
+- Plot threads: ${glossary.threads || 'none'}
+- Planned scenes: ${glossary.beats || 'none'}
+
+MANDATORY NO-DUPLICATES RULE:
+- If an entity in the chapter matches a name in the CANONICAL GLOSSARY (even as a spelling variant, with a different apostrophe, or as an alternative translation), you MUST reuse the glossary's EXACT spelling instead of inventing a variant (for example: do not write "St. Shade Lighthouse" if the glossary already has "Saint Shade Lighthouse").
+- If an entity is already identical in the glossary and the chapter does not introduce a new stat block or profile, do not recreate it needlessly, but still reuse its exact name in "relations" and "sessionBeats" ("locationName", "monsterNames", "itemNames").
+
+NO META-RULES & D&D 5e TERMINOLOGY:
+- NEVER extract rules mechanics, XP tables ("XP Reward", "400 XP"), level advancement sheets/rules, advice for the DM or editorial introductions as "items", "plotThreads" or "sessionBeats". Extract ONLY real in-game locations, NPCs, monsters, physical/magic items, in-world story clues and playable scenes.
+- D&D 5e GLOSSARY IN ${targetLanguage}: use the standard 5e terms of that language. Keep DC (Difficulty Class) and AC (Armor Class) distinct and never swap them (in Italian, DC is "CD" and AC is "CA"). Translate weapon/item types faithfully (e.g. Italian "balestra a mano" -> "hand crossbow", NEVER clumsy literal translations).
+- DM SECRETS IN RELATIONS: set "secretDm": true whenever a relationship involves spying, betrayal, hidden identities or plots the PCs don't know about yet (e.g. spies controlling the bandits, or a spy rat).
+
+Reply ONLY with valid JSON with exactly these keys (keep every enum value exactly as listed):
+{
+  "locations": [
+    { "name": "Location name in ${targetLanguage}", "description": "Evocative description (2 sentences) in ${targetLanguage}", "mood": "calm|tavern|mystery|tension|combat|boss|sad", "ambience": "none|rain|fireplace|forest_night|dungeon_drips|crowd|wind" }
+  ],
+  "npcs": [
+    { "name": "NPC name", "role": "Role in ${targetLanguage}", "personality": "Traits in ${targetLanguage}", "goals": "Goal in ${targetLanguage}", "secrets": "DM-only secret in ${targetLanguage}" }
+  ],
+  "relations": [
+    { "sourceName": "Name A", "targetName": "Name B", "relationType": "alleato|rivale|segreto|famiglia|debito|nemico|fazione", "description": "Relationship in ${targetLanguage}", "secretDm": true }
+  ],
+  "monsters": [
+    { "name": "Creature name in ${targetLanguage}", "cr": "1|2|...", "hp": 26, "ac": 14, "sizeCells": 1, "attacks": "Attack +5 (1d8+3)", "abilities": "Special abilities in ${targetLanguage}", "notes": "Tactics in ${targetLanguage}" }
+  ],
+  "items": [
+    { "name": "Item/clue name in ${targetLanguage}", "itemType": "arma|armatura|pozione|oggetto_magico|indizio|tesoro", "rarity": "Common|Uncommon|Rare|Unique", "description": "Public description in ${targetLanguage}", "dmSecret": "Secret DM note in ${targetLanguage}" }
+  ],
+  "plotThreads": [
+    { "title": "Plot thread title in ${targetLanguage}", "description": "What could happen, in ${targetLanguage}", "urgency": 3 }
+  ],
+  "sessionBeats": [
+    { "title": "Planned scene title in ${targetLanguage}", "summary": "What happens in this scene, in ${targetLanguage}", "locationName": "Linked location name", "monsterNames": ["Creature name"], "itemNames": ["Item/clue name"], "dmNotes": "Tips for the DM in ${targetLanguage}" }
+  ]
+}
+The itemType values are fixed identifiers (arma = weapon, armatura = armor, pozione = potion, oggetto_magico = magic item, indizio = clue, tesoro = treasure) and the relationType values are too (alleato = ally, rivale = rival, segreto = secret, famiglia = family, debito = debt, nemico = enemy, fazione = faction): never translate them.
+Extract deterministically, completely and in order of importance every location, NPC, monster, item/clue, plot thread and scene actually named in the text (up to 6 entries per list), without leaving out any major entity.`;
+  }
+  return `Sei l'Assistente di Preparazione Campagna per un Dungeon Master di D&D 5e.
 Il testo sorgente del manuale/avventura può essere in QUALSIASI lingua (inglese, francese, spagnolo, tedesco, italiano, ecc.).
 Analizza l'estratto fornito, TRADUCI e ADATTA integralmente TUTTI i contenuti estratti nella lingua di destinazione: "${targetLanguage}" (descrizioni, ruoli, obiettivi, segreti, capacità speciali, note tattiche, titoli e riassunti di scaletta).
 Mantieni accurate le meccaniche e le formule di dado D&D 5e (HP, CA/AC, CR, 1d8+3, ecc.).
 
 GLOSSARIO CANONICO GIA PRESENTE IN CAMPAGNA:
-- PG: ${existingChars || 'nessuno'}
-- Luoghi: ${existingLocs || 'nessuno'}
-- NPC: ${existingNpcs || 'nessuno'}
-- Mostri: ${existingMonsters || 'nessuno'}
-- Oggetti e indizi: ${existingItems || 'nessuno'}
-- Fili narrativi: ${existingThreads || 'nessuno'}
-- Scene scaletta: ${existingBeats || 'nessuna'}
+- PG: ${glossary.characters || 'nessuno'}
+- Luoghi: ${glossary.locations || 'nessuno'}
+- NPC: ${glossary.npcs || 'nessuno'}
+- Mostri: ${glossary.monsters || 'nessuno'}
+- Oggetti e indizi: ${glossary.items || 'nessuno'}
+- Fili narrativi: ${glossary.threads || 'nessuno'}
+- Scene scaletta: ${glossary.beats || 'nessuna'}
 
 REGOLA OBBLIGATORIA ANTI-DOPPIONI:
 - Se un'entità presente nel capitolo corrisponde (anche come variante ortografica, apostrofo o traduzione alternativa) a un nome nel GLOSSARIO CANONICO, DEVI riusare la grafia ESATTA del glossario senza inventare varianti (esempio: non usare "Faro di Saint Ombra" se nel glossario c'è già "Faro di Sant'Ombra").
@@ -145,6 +205,32 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
   ]
 }
 Estrai in modo deterministico, completo e ordinato per importanza tutti i luoghi, NPC, mostri, oggetti/indizi, fili narrativi e scene realmente nominati nel testo (fino a 6 elementi per lista), senza omettere entità principali.`;
+}
+
+export async function extractPrepBundle(
+  campaignId: number,
+  chapterTitle: string,
+  text: string,
+  targetLanguage?: string
+): Promise<PrepExtractResult> {
+  const snap = getCampaignSnapshot(campaignId, 'dm');
+  const language: Language = snap?.campaign.language ?? 'it';
+  const target = targetLanguage?.trim() || defaultTargetLanguage(language);
+  const glossary: PrepGlossary = {
+    characters: snap?.characters.slice(0, 40).map((c) => c.name).join(', ') ?? '',
+    npcs: snap?.npcs.slice(0, 40).map((n) => n.name).join(', ') ?? '',
+    locations: snap?.locations.slice(0, 40).map((l) => l.name).join(', ') ?? '',
+    monsters: snap?.campaignMonsters.slice(0, 40).map((m) => m.name).join(', ') ?? '',
+    items: snap?.campaignItems.slice(0, 40).map((i) => i.name).join(', ') ?? '',
+    threads: snap?.plotThreads.slice(0, 40).map((t) => t.title).join(', ') ?? '',
+    beats: snap?.sessionPlanBeats.slice(0, 40).map((b) => b.title).join(', ') ?? '',
+  };
+
+  const systemPrompt = buildPrepExtractionPrompt(target, glossary, language);
+  const userLabels =
+    language === 'en'
+      ? { target: 'TARGET LANGUAGE', title: 'CHAPTER TITLE', text: 'TEXT' }
+      : { target: 'LINGUA TARGET', title: 'TITOLO CAPITOLO', text: 'TESTO' };
 
   try {
     const extractionSeed = computeChapterExtractionSeed(chapterTitle, text);
@@ -153,7 +239,7 @@ Estrai in modo deterministico, completo e ordinato per importanza tutti i luoghi
         chatJson<PrepExtractionBundle>(
           'heavy',
           systemPrompt,
-          `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+          `${userLabels.target}: ${target}\n${userLabels.title}: ${chapterTitle}\n\n${userLabels.text}:\n${text.slice(0, 6500)}`,
           { ...PREP_TIMEOUTS, temperature: 0, seed: extractionSeed }
         ),
       { priority: 'low' }
@@ -177,19 +263,26 @@ Estrai in modo deterministico, completo e ordinato per importanza tutti i luoghi
       console.warn('[PrepExtractor] Fallback locale (bozza generica):', err);
     }
     return {
-      bundle: fallbackExtraction(chapterTitle, text),
+      bundle: fallbackExtraction(chapterTitle, text, language),
       usedFallback: true,
       usedTier: 'fallback',
     };
   }
 }
 
-export async function translateSourceChunk(
-  chapterTitle: string,
-  text: string,
-  targetLanguage = 'Italiano'
-): Promise<{ translatedTitle: string; translatedText: string; usedFallback: boolean }> {
-  const systemPrompt = `Sei un traduttore esperto di manuali e avventure di Giochi di Ruolo (D&D 5e).
+/** System prompt del traduttore di capitoli per lingua (chiavi JSON identiche). */
+export function buildTranslationPrompt(targetLanguage: string, language: Language = 'it'): string {
+  if (language === 'en') {
+    return `You are an expert translator of tabletop roleplaying game books and adventures (D&D 5e).
+Translate the provided chapter title and text completely and faithfully into: "${targetLanguage}".
+Preserve the paragraph/list structure and read-aloud boxes, and keep every game statistic accurate (AC, HP, saving throws, 1d8+3 formulas, DC).
+Reply ONLY with valid JSON with exactly these keys:
+{
+  "translatedTitle": "Translated title",
+  "translatedText": "Full translated text, with line breaks where needed"
+}`;
+  }
+  return `Sei un traduttore esperto di manuali e avventure di Giochi di Ruolo (D&D 5e).
 Traduci integralmente e fedelmente il titolo e il testo del capitolo fornito nella lingua: "${targetLanguage}".
 Preserva la struttura in paragrafi/elenchi, i box descrittivi e lascia accurate tutte le statistiche di gioco (CA/AC, HP, tiri salvezza, formule 1d8+3, CD/DC).
 Rispondi SOLO in JSON valido con esattamente queste chiavi:
@@ -197,6 +290,21 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
   "translatedTitle": "Titolo tradotto",
   "translatedText": "Testo completo tradotto con eventuali a capo"
 }`;
+}
+
+export async function translateSourceChunk(
+  chapterTitle: string,
+  text: string,
+  targetLanguage?: string,
+  /** Lingua della campagna: sceglie il prompt e la lingua di destinazione predefinita. */
+  language: Language = 'it'
+): Promise<{ translatedTitle: string; translatedText: string; usedFallback: boolean }> {
+  const target = targetLanguage?.trim() || defaultTargetLanguage(language);
+  const systemPrompt = buildTranslationPrompt(target, language);
+  const userLabels =
+    language === 'en'
+      ? { target: 'TARGET LANGUAGE', title: 'TITLE', text: 'TEXT' }
+      : { target: 'LINGUA DI DESTINAZIONE', title: 'TITOLO', text: 'TESTO' };
 
   try {
     const translationSeed = computeChapterExtractionSeed(chapterTitle, text);
@@ -205,7 +313,7 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
         chatJson<{ translatedTitle?: string; translatedText?: string }>(
           'heavy',
           systemPrompt,
-          `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+          `${userLabels.target}: ${target}\n${userLabels.title}: ${chapterTitle}\n\n${userLabels.text}:\n${text.slice(0, 6500)}`,
           { ...PREP_TIMEOUTS, temperature: 0, seed: translationSeed }
         ),
       { priority: 'low' }

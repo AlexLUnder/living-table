@@ -66,6 +66,7 @@ import {
   endCombat,
   exportCampaignBundle,
   getCampaign,
+  getCampaignLanguage,
   getCampaignMonster,
   getCampaignSnapshot,
   getEntityRelationCampaignId,
@@ -112,6 +113,7 @@ import {
   verifyCampaignDmPin,
 } from './db.js';
 import { parseDiceCommand } from './dice.js';
+import { isLanguage, reqLang, tr, type I18nKey } from './i18n.js';
 import {
   pinGlobalDelayMs,
   pinLockRetryAfterSec,
@@ -151,6 +153,7 @@ import type {
   Campaign,
   CampaignSnapshot,
   InPersonMicMode,
+  Language,
   PrepAutoProgress,
   Role,
   SceneActor,
@@ -170,6 +173,18 @@ process.on('unhandledRejection', (reason) => {
 });
 
 seedDefaultCampaignIfEmpty();
+
+type I18nVars = Record<string, string | number>;
+
+/** Testo scritto dal server in una campagna, nella lingua della campagna. */
+function ct(campaignId: number | null | undefined, key: I18nKey, vars?: I18nVars): string {
+  return tr(getCampaignLanguage(campaignId), key, vars);
+}
+
+/** Messaggio HTTP (errori/info) nella lingua della richiesta (Accept-Language). */
+function ht(req: express.Request, key: I18nKey, vars?: I18nVars): string {
+  return tr(reqLang(req), key, vars);
+}
 
 const app = express();
 if (config.trustProxy) {
@@ -368,8 +383,8 @@ async function buildEntityVisualGenRequest(params: {
 }
 
 // --- Health, AI Runtime Settings & Campaigns ---
-app.get('/api/health', asyncRoute(async (_req, res) => {
-  const health = await checkNodesHealth(gpuArbiter.getStatus());
+app.get('/api/health', asyncRoute(async (req, res) => {
+  const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req));
   res.json(health);
 }));
 
@@ -402,7 +417,7 @@ async function passPinLimiter(scope: PinScope, req: express.Request, res: expres
   const retryAfter = pinLockRetryAfterSec(scope, clientIp(req));
   if (retryAfter > 0) {
     res.setHeader('Retry-After', String(retryAfter));
-    res.status(429).json({ error: `Troppi tentativi PIN errati. Riprova tra ${retryAfter} secondi.` });
+    res.status(429).json({ error: ht(req, 'err.pinLocked', { seconds: retryAfter }) });
     return false;
   }
   const delay = pinGlobalDelayMs(scope);
@@ -414,21 +429,17 @@ async function passPinLimiter(scope: PinScope, req: express.Request, res: expres
  * Autorizza la modifica delle impostazioni AI. Con DM_PIN: PIN obbligatorio da qualsiasi indirizzo.
  * Senza DM_PIN: solo dalla macchina stessa (loopback). Invia 403/429 e ritorna false se non autorizzato.
  */
-async function requireGlobalDmPin(req: express.Request, res: express.Response, errorMsg: string): Promise<boolean> {
+async function requireGlobalDmPin(req: express.Request, res: express.Response, errorKey: I18nKey): Promise<boolean> {
   if (!config.dmPin) {
     if (isLoopbackRequest(req)) return true;
-    res.status(403).json({
-      error:
-        'Le impostazioni AI si possono modificare senza PIN solo dal computer che esegue il server. ' +
-        'Per modificarle da altri dispositivi imposta DM_PIN nel file .env e riavvia il server.',
-    });
+    res.status(403).json({ error: ht(req, 'err.aiSettingsLoopbackOnly') });
     return false;
   }
   if (!(await passPinLimiter('dm', req, res))) return false;
   const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
   if (!safePinEqual(pin, config.dmPin)) {
     recordPinFailure('dm', clientIp(req));
-    res.status(403).json({ error: errorMsg });
+    res.status(403).json({ error: ht(req, errorKey) });
     return false;
   }
   recordPinSuccess('dm', clientIp(req));
@@ -444,23 +455,20 @@ function asyncRoute(
 }
 
 app.put('/api/ai/settings', asyncRoute(async (req, res) => {
-  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto per modificare le impostazioni AI'))) return;
+  if (!(await requireGlobalDmPin(req, res, 'err.aiSettingsPin'))) return;
   const settings = saveAiRuntimeSettings(req.body ?? {});
-  const health = await checkNodesHealth(gpuArbiter.getStatus());
+  const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req));
   res.json({ settings, health });
 }));
 
 app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
-  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto'))) return;
+  if (!(await requireGlobalDmPin(req, res, 'err.dmPinRequired'))) return;
   const draft = (req.body ?? {}) as AiSettingsUpdatePayload;
   if (testDraftNeedsOwnKey(draft)) {
-    res.status(400).json({
-      error:
-        'URL del provider diverso da quello salvato: inserisci la API key per questo URL (la chiave salvata non viene inviata a un altro host).',
-    });
+    res.status(400).json({ error: ht(req, 'err.testNeedsOwnKey') });
     return;
   }
-  const result = await testAiConnection(draft);
+  const result = await testAiConnection(draft, reqLang(req));
   res.json(result);
 }));
 
@@ -471,24 +479,35 @@ app.get('/api/campaigns', (_req, res) => {
 app.post('/api/campaigns', (req, res) => {
   const title = String(req.body?.title ?? '').trim();
   if (!title) {
-    res.status(400).json({ error: 'title mancante' });
+    res.status(400).json({ error: ht(req, 'err.titleMissing') });
     return;
   }
+  const rawLanguage = req.body?.language;
+  if (rawLanguage !== undefined && !isLanguage(rawLanguage)) {
+    res.status(400).json({ error: ht(req, 'err.invalidLanguage') });
+    return;
+  }
+  const language: Language = rawLanguage ?? config.defaultLanguage;
   const campaign = createCampaign({
     title,
     setting: String(req.body?.setting ?? ''),
     stylePrompt: typeof req.body?.stylePrompt === 'string' ? req.body.stylePrompt : undefined,
     loraName: typeof req.body?.loraName === 'string' ? req.body.loraName : undefined,
     chaosLevel: req.body?.chaosLevel ? Number(req.body.chaosLevel) : undefined,
+    language,
   });
   res.json({ campaign });
 });
 
 app.patch('/api/campaigns/:id', (req, res) => {
   const id = Number(req.params.id);
+  if (req.body?.language !== undefined && !isLanguage(req.body.language)) {
+    res.status(400).json({ error: ht(req, 'err.invalidLanguage') });
+    return;
+  }
   const updated = updateCampaign(id, req.body ?? {});
   if (!updated) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   io.to(`campaign:${id}`).emit('state:invalidate', { campaignId: id });
@@ -499,12 +518,12 @@ app.delete('/api/campaigns/:id', (req, res) => {
   const id = Number(req.params.id);
   const all = listCampaigns();
   if (all.length <= 1) {
-    res.status(400).json({ error: "Non puoi eliminare l'unica campagna rimasta: creane prima una nuova." });
+    res.status(400).json({ error: ht(req, 'err.lastCampaign') });
     return;
   }
   const ok = deleteCampaign(id);
   if (!ok) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   autoProgressByCampaign.delete(id);
@@ -520,7 +539,7 @@ app.post('/api/audio/upload', upload.single('file'), (req, res) => {
   const category = String(req.body?.category ?? '');
   const slot = String(req.body?.slot ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!['music', 'ambience', 'sfx'].includes(category) || !slot || !req.file) {
-    res.status(400).json({ error: 'Parametri o file audio non validi' });
+    res.status(400).json({ error: ht(req, 'err.invalidAudioUpload') });
     return;
   }
   const dir = path.join(config.audioDir, category);
@@ -542,7 +561,7 @@ app.delete('/api/audio/:category/:slot', (req, res) => {
   const category = String(req.params.category ?? '');
   const slot = String(req.params.slot ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!['music', 'ambience', 'sfx'].includes(category) || !slot) {
-    res.status(400).json({ error: 'Parametri non validi' });
+    res.status(400).json({ error: ht(req, 'err.invalidParams') });
     return;
   }
   const dir = path.join(config.audioDir, category);
@@ -566,10 +585,12 @@ async function dispatchSpatialAudioCue(cue: SpatialAudioCue): Promise<SpatialAud
     id: cue.id || `cue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
   };
   if (enriched.kind === 'tts' && enriched.ttsText?.trim()) {
+    const language = getCampaignLanguage(enriched.campaignId);
     enriched.ttsEvent = await synthesizeSpeech({
       text: enriched.ttsText.trim(),
-      speakerName: enriched.speakerName || 'Sussurro',
+      speakerName: enriched.speakerName || tr(language, 'tts.whisperSpeaker'),
       voiceId: enriched.voiceId || 'narrator',
+      language,
     });
   }
 
@@ -618,7 +639,7 @@ app.patch('/api/campaigns/:id/session-settings', (req, res) => {
     inPersonMicMode,
   });
   if (!updated) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('campaign:settings_updated', {
@@ -633,7 +654,7 @@ app.post('/api/campaigns/:id/audio/spatial', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   const body = req.body ?? {};
@@ -669,7 +690,7 @@ app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
     overlay && overlay.imageUrl
       ? {
           kind: overlay.kind === 'entity' || overlay.kind === 'handout' ? overlay.kind : 'image',
-          title: String(overlay.title ?? 'Proiezione').slice(0, 120),
+          title: String(overlay.title ?? ct(campaignId, 'tv.overlayTitle')).slice(0, 120),
           subtitle: overlay.subtitle ? String(overlay.subtitle).slice(0, 160) : undefined,
           description: overlay.description ? String(overlay.description).slice(0, 500) : undefined,
           imageUrl: String(overlay.imageUrl),
@@ -695,7 +716,7 @@ app.get('/api/campaigns/:id/export', (req, res) => {
   const campaignId = Number(req.params.id);
   const bundle = exportCampaignBundle(campaignId);
   if (!bundle) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   res.setHeader('Content-Disposition', `attachment; filename="living-table-campaign-${campaignId}.json"`);
@@ -708,7 +729,7 @@ app.get('/api/campaigns/:id/state', (req, res) => {
   const charId = req.query.characterId ? Number(req.query.characterId) : null;
   const snapshot = getCampaignSnapshot(campaignId, role, Number.isFinite(charId) ? charId : null);
   if (!snapshot) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   res.json(snapshot);
@@ -746,7 +767,7 @@ app.put('/api/campaigns/:id/world-graph', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
 
@@ -789,7 +810,7 @@ app.put('/api/campaigns/:id/world-graph', (req, res) => {
       const height = Number(g.height);
       return {
         id: String(g.id ?? `group-${Date.now()}-${idx}`),
-        title: String(g.title ?? 'Sezione').slice(0, 120),
+        title: String(g.title ?? ct(campaignId, 'worldGraph.groupTitle')).slice(0, 120),
         x: Number.isFinite(x) ? Math.round(x) : 80,
         y: Number.isFinite(y) ? Math.round(y) : 80,
         width: Number.isFinite(width) ? Math.max(180, Math.round(width)) : 360,
@@ -801,7 +822,7 @@ app.put('/api/campaigns/:id/world-graph', (req, res) => {
 
   const cleanState: WorldGraphState = { positions, notes, groups };
   if (req.body?.skipUndo !== true) {
-    pushUndoSnapshot(campaignId, 'Lavagna World Graph');
+    pushUndoSnapshot(campaignId, ct(campaignId, 'undo.worldGraph'));
   }
   const saved = updateCampaignWorldGraph(campaignId, cleanState);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -813,10 +834,10 @@ app.post('/api/campaigns/:id/locations', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo luogo: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newLocation', { name }));
   const location = createLocation(campaignId, {
     name,
     description: String(req.body?.description ?? ''),
@@ -830,10 +851,10 @@ app.post('/api/campaigns/:id/locations', (req, res) => {
 app.patch('/api/locations/:id/map', (req, res) => {
   const locationId = Number(req.params.id);
   const existingCampId = getRowCampaignId('locations', locationId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica mappa');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.mapEdit'));
   const loc = updateLocationMap(locationId, req.body ?? {});
   if (!loc) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   io.to(`campaign:${loc.campaignId}`).emit('state:invalidate', { campaignId: loc.campaignId });
@@ -843,18 +864,18 @@ app.patch('/api/locations/:id/map', (req, res) => {
 app.patch('/api/locations/:id/scene-cast', (req, res) => {
   const locationId = Number(req.params.id);
   if (!Array.isArray(req.body?.sceneCast)) {
-    res.status(400).json({ error: 'sceneCast deve essere un array' });
+    res.status(400).json({ error: ht(req, 'err.sceneCastArray') });
     return;
   }
   const existingCampId = getRowCampaignId('locations', locationId);
   if (existingCampId === null) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
-  pushUndoSnapshot(existingCampId, 'Cast in scena');
+  pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.sceneCast'));
   const loc = updateLocationSceneCast(locationId, req.body.sceneCast as SceneActor[]);
   if (!loc) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   io.to(`campaign:${loc.campaignId}`).emit('state:invalidate', { campaignId: loc.campaignId });
@@ -864,15 +885,15 @@ app.patch('/api/locations/:id/scene-cast', (req, res) => {
 app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => {
   const locationId = Number(req.params.id);
   if (!req.file) {
-    res.status(400).json({ error: 'Immagine mancante' });
+    res.status(400).json({ error: ht(req, 'err.imageMissing') });
     return;
   }
   const existingCampId = getRowCampaignId('locations', locationId);
   if (existingCampId === null) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
-  pushUndoSnapshot(existingCampId, 'Caricamento mappa');
+  pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.mapUpload'));
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   const filename = `map_upload_${locationId}_${Date.now()}${ext}`;
   fs.writeFileSync(path.join(config.generatedDir, filename), req.file.buffer);
@@ -886,7 +907,7 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
     ...(enableFog !== undefined ? { fogEnabled: enableFog } : {}),
   });
   if (!loc) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   io.to(`campaign:${loc.campaignId}`).emit('state:invalidate', { campaignId: loc.campaignId });
@@ -898,7 +919,7 @@ app.post('/api/campaigns/:id/visuals/portrait', asyncRoute(async (req, res) => {
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
   if (!camp || !snap) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   const entityType = req.body?.entityType === 'npc' ? 'npc' : 'pc';
@@ -913,19 +934,19 @@ app.post('/api/campaigns/:id/visuals/portrait', asyncRoute(async (req, res) => {
     variant: 'portrait',
   });
   if (!built) {
-    res.status(404).json({ error: entityType === 'pc' ? 'PG non trovato' : 'NPC non trovato' });
+    res.status(404).json({ error: ht(req, entityType === 'pc' ? 'err.pcNotFound' : 'err.npcNotFound') });
     return;
   }
 
   try {
     const imageUrl = await gpuArbiter.runFluxJob(() => generateSceneImage(built.req));
-    pushUndoSnapshot(campaignId, `Ritratto ${built.entityName}`);
+    pushUndoSnapshot(campaignId, ct(campaignId, 'undo.portrait', { name: built.entityName }));
     if (entityType === 'pc') setCharacterPortrait(entityId, imageUrl);
     else setNpcPortrait(entityId, imageUrl);
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ imageUrl });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore ritratto' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.portrait') });
   }
 }));
 
@@ -934,7 +955,7 @@ app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
   if (!camp || !snap) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
 
@@ -955,19 +976,18 @@ app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
     customPrompt,
   });
   if (!built) {
-    res.status(404).json({ error: 'Entità non trovata' });
+    res.status(404).json({ error: ht(req, 'err.entityNotFound') });
     return;
   }
 
   try {
     const imageUrl = await gpuArbiter.runFluxJob(() => generateSceneImage(built.req));
 
-    const actionLabel =
-      entityType === 'item'
-        ? `Illustrazione oggetto: ${built.entityName}`
-        : variant === 'standee'
-          ? `Figura intera: ${built.entityName}`
-          : `Ritratto: ${built.entityName}`;
+    const actionLabel = ct(
+      campaignId,
+      entityType === 'item' ? 'undo.itemIllustration' : variant === 'standee' ? 'undo.fullBody' : 'undo.portrait',
+      { name: built.entityName }
+    );
     pushUndoSnapshot(campaignId, actionLabel);
 
     if (entityType === 'pc') {
@@ -985,7 +1005,7 @@ app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ imageUrl, variant, kind: built.req.kind });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione visuale entità' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.entityVisual') });
   }
 }));
 
@@ -994,14 +1014,14 @@ app.post('/api/campaigns/:id/visuals/map', asyncRoute(async (req, res) => {
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
   if (!camp || !snap) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   const loc =
     snap.locations.find((l) => l.id === Number(req.body?.locationId ?? camp.activeLocationId)) ??
     snap.locations[0];
   if (!loc) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   const customPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -1019,7 +1039,7 @@ app.post('/api/campaigns/:id/visuals/map', asyncRoute(async (req, res) => {
         kind: 'map',
       })
     );
-    pushUndoSnapshot(campaignId, `Mappa FLUX: ${loc.name}`);
+    pushUndoSnapshot(campaignId, ct(campaignId, 'undo.fluxMap', { name: loc.name }));
     const enableFog = !loc.mapImageUrl && loc.fogRevealed.length === 0 ? true : undefined;
     updateLocationMap(loc.id, {
       mapImageUrl,
@@ -1028,7 +1048,7 @@ app.post('/api/campaigns/:id/visuals/map', asyncRoute(async (req, res) => {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ mapImageUrl });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore mappa FLUX' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.fluxMap') });
   }
 }));
 
@@ -1037,10 +1057,10 @@ app.post('/api/campaigns/:id/tokens', (req, res) => {
   const label = String(req.body?.label ?? '').trim();
   const locationId = Number(req.body?.locationId);
   if (!label || !locationId) {
-    res.status(400).json({ error: 'label o locationId mancante' });
+    res.status(400).json({ error: ht(req, 'err.labelOrLocationMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo token: ${label}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newToken', { label }));
   const token = createMapToken({
     campaignId,
     locationId,
@@ -1069,7 +1089,7 @@ app.post('/api/campaigns/:id/tokens/bring-party', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const locationId = Number(req.body?.locationId ?? camp?.activeLocationId ?? 1);
-  pushUndoSnapshot(campaignId, 'Porta party in mappa');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.bringParty'));
   const tokens = bringPartyToLocation(campaignId, locationId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ tokens });
@@ -1078,10 +1098,10 @@ app.post('/api/campaigns/:id/tokens/bring-party', (req, res) => {
 app.patch('/api/tokens/:id', (req, res) => {
   const tokenId = Number(req.params.id);
   const existingCampId = getRowCampaignId('map_tokens', tokenId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica token');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.tokenEdit'));
   const token = updateMapToken(tokenId, req.body ?? {});
   if (!token) {
-    res.status(404).json({ error: 'Token non trovato' });
+    res.status(404).json({ error: ht(req, 'err.tokenNotFound') });
     return;
   }
   io.to(`campaign:${token.campaignId}`).emit('state:invalidate', { campaignId: token.campaignId });
@@ -1090,7 +1110,7 @@ app.patch('/api/tokens/:id', (req, res) => {
 
 app.delete('/api/tokens/:id', (req, res) => {
   const existing = getMapToken(Number(req.params.id));
-  if (existing) pushUndoSnapshot(existing.campaignId, `Rimosso token: ${existing.label}`);
+  if (existing) pushUndoSnapshot(existing.campaignId, ct(existing.campaignId, 'undo.tokenRemoved', { label: existing.label }));
   const ok = deleteMapToken(Number(req.params.id));
   if (existing) {
     io.to(`campaign:${existing.campaignId}`).emit('state:invalidate', { campaignId: existing.campaignId });
@@ -1101,10 +1121,10 @@ app.delete('/api/tokens/:id', (req, res) => {
 app.delete('/api/locations/:id', (req, res) => {
   const locId = Number(req.params.id);
   const existingCampId = getRowCampaignId('locations', locId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato luogo');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.locationDeleted'));
   const result = deleteLocation(locId);
   if (!result.ok || result.campaignId === null) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   io.to(`campaign:${result.campaignId}`).emit('state:invalidate', { campaignId: result.campaignId });
@@ -1114,10 +1134,10 @@ app.delete('/api/locations/:id', (req, res) => {
 app.post('/api/campaigns/:id/locations/active', (req, res) => {
   const campaignId = Number(req.params.id);
   const locationId = Number(req.body?.locationId);
-  pushUndoSnapshot(campaignId, 'Cambio luogo attivo');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.activeLocation'));
   const loc = setActiveLocation(campaignId, locationId);
   if (!loc) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
   const camp = getCampaign(campaignId);
@@ -1125,7 +1145,7 @@ app.post('/api/campaigns/:id/locations/active', (req, res) => {
     mode: camp?.audioMode ?? 'auto',
     music: loc.mood,
     ambience: loc.ambience,
-    reason: `Cambio scena: ${loc.name}`,
+    reason: ct(campaignId, 'audio.sceneChange', { name: loc.name }),
   });
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ location: loc });
@@ -1135,7 +1155,7 @@ app.post('/api/campaigns/:id/visuals/generate', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   const snap = getCampaignSnapshot(campaignId, 'dm');
@@ -1160,7 +1180,7 @@ app.post('/api/campaigns/:id/visuals/generate', asyncRoute(async (req, res) => {
       })
     );
     if (activeLoc) {
-      pushUndoSnapshot(campaignId, `Scena FLUX: ${activeLoc.name}`);
+      pushUndoSnapshot(campaignId, ct(campaignId, 'undo.fluxScene', { name: activeLoc.name }));
       setLocationImage(activeLoc.id, imageUrl);
     }
     io.to(`campaign:${campaignId}`).emit('stage:image_updated', {
@@ -1171,7 +1191,7 @@ app.post('/api/campaigns/:id/visuals/generate', asyncRoute(async (req, res) => {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ imageUrl });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione immagine' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.imageGeneration') });
   }
 }));
 
@@ -1180,10 +1200,10 @@ app.post('/api/campaigns/:id/characters', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo PG: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newPc', { name }));
   const character = createCharacter(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ character });
@@ -1192,7 +1212,7 @@ app.post('/api/campaigns/:id/characters', (req, res) => {
 app.delete('/api/characters/:id', (req, res) => {
   const charId = Number(req.params.id);
   const existingCampId = getRowCampaignId('characters', charId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato PG');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.pcDeleted'));
   const ok = deleteCharacter(charId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
@@ -1203,10 +1223,10 @@ app.delete('/api/characters/:id', (req, res) => {
 app.patch('/api/characters/:id', (req, res) => {
   const id = Number(req.params.id);
   const existingCampId = getRowCampaignId('characters', id);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica PG');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.pcEdit'));
   const updated = updateCharacter(id, req.body ?? {});
   if (!updated) {
-    res.status(404).json({ error: 'Personaggio non trovato' });
+    res.status(404).json({ error: ht(req, 'err.characterNotFound') });
     return;
   }
   io.to(`campaign:${updated.campaignId}`).emit('state:invalidate', { campaignId: updated.campaignId });
@@ -1216,22 +1236,23 @@ app.patch('/api/characters/:id', (req, res) => {
 app.post('/api/characters/:id/rest', (req, res) => {
   const id = Number(req.params.id);
   const existingCampId = getRowCampaignId('characters', id);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Riposo PG');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.pcRest'));
   const kind = req.body?.kind === 'short' ? 'short' : 'long';
   const updated = restCharacter(id, kind);
   if (!updated) {
-    res.status(404).json({ error: 'Personaggio non trovato' });
+    res.status(404).json({ error: ht(req, 'err.characterNotFound') });
     return;
   }
   const msg = addMessage({
     campaignId: updated.campaignId,
-    senderName: 'Sistema',
+    senderName: ct(updated.campaignId, 'sys.senderName'),
     senderRole: 'dm',
     source: 'system',
-    content:
-      kind === 'long'
-        ? `${updated.name} completa un Riposo Lungo (HP ${updated.hp}/${updated.maxHp}, slot incantesimi ripristinati).`
-        : `${updated.name} completa un Riposo Breve (HP ${updated.hp}/${updated.maxHp}).`,
+    content: ct(updated.campaignId, kind === 'long' ? 'rest.long' : 'rest.short', {
+      name: updated.name,
+      hp: updated.hp,
+      maxHp: updated.maxHp,
+    }),
   });
   io.to(`campaign:${updated.campaignId}`).emit('chat:message', msg);
   io.to(`campaign:${updated.campaignId}`).emit('state:invalidate', { campaignId: updated.campaignId });
@@ -1242,10 +1263,10 @@ app.post('/api/campaigns/:id/npcs', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo NPC: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newNpc', { name }));
   const npc = createNpc(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ npc });
@@ -1254,7 +1275,7 @@ app.post('/api/campaigns/:id/npcs', (req, res) => {
 app.delete('/api/npcs/:id', (req, res) => {
   const npcId = Number(req.params.id);
   const existingCampId = getRowCampaignId('npcs', npcId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato NPC');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.npcDeleted'));
   const ok = deleteNpc(npcId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
@@ -1265,10 +1286,10 @@ app.delete('/api/npcs/:id', (req, res) => {
 app.patch('/api/npcs/:id', (req, res) => {
   const id = Number(req.params.id);
   const existingCampId = getRowCampaignId('npcs', id);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica NPC');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.npcEdit'));
   const updated = updateNpc(id, req.body ?? {});
   if (!updated) {
-    res.status(404).json({ error: 'NPC non trovato' });
+    res.status(404).json({ error: ht(req, 'err.npcNotFound') });
     return;
   }
   io.to(`campaign:${updated.campaignId}`).emit('state:invalidate', { campaignId: updated.campaignId });
@@ -1280,10 +1301,10 @@ app.post('/api/campaigns/:id/rails', (req, res) => {
   const campaignId = Number(req.params.id);
   const ruleText = String(req.body?.ruleText ?? '').trim();
   if (!ruleText) {
-    res.status(400).json({ error: 'ruleText mancante' });
+    res.status(400).json({ error: ht(req, 'err.ruleTextMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, 'Nuova regola DM');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newRail'));
   const rail = addSacredRail(campaignId, ruleText);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ rail });
@@ -1292,11 +1313,11 @@ app.post('/api/campaigns/:id/rails', (req, res) => {
 app.patch('/api/rails/:id', (req, res) => {
   const railId = Number(req.params.id);
   const existingCampId = getRowCampaignId('sacred_rails', railId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Regola DM aggiornata');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.railUpdated'));
   const enabled = Boolean(req.body?.enabled);
   const rail = toggleSacredRail(railId, enabled);
   if (!rail) {
-    res.status(404).json({ error: 'Sacred Rail non trovato' });
+    res.status(404).json({ error: ht(req, 'err.railNotFound') });
     return;
   }
   io.to(`campaign:${rail.campaignId}`).emit('state:invalidate', { campaignId: rail.campaignId });
@@ -1306,7 +1327,7 @@ app.patch('/api/rails/:id', (req, res) => {
 app.delete('/api/rails/:id', (req, res) => {
   const railId = Number(req.params.id);
   const existingCampId = getRowCampaignId('sacred_rails', railId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Regola DM eliminata');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.railDeleted'));
   const ok = deleteSacredRail(railId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
@@ -1319,10 +1340,10 @@ app.post('/api/campaigns/:id/threads', (req, res) => {
   const title = String(req.body?.title ?? '').trim();
   const description = String(req.body?.description ?? '').trim();
   if (!title) {
-    res.status(400).json({ error: 'title mancante' });
+    res.status(400).json({ error: ht(req, 'err.titleMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo filo narrativo: ${title}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newThread', { title }));
   const thread = addPlotThread(campaignId, {
     title,
     description: description || title,
@@ -1337,14 +1358,14 @@ app.patch('/api/threads/:id', (req, res) => {
   const threadId = Number(req.params.id);
   const status = req.body?.status;
   if (!['active', 'dormant', 'resolved'].includes(status)) {
-    res.status(400).json({ error: 'status non valido' });
+    res.status(400).json({ error: ht(req, 'err.invalidStatus') });
     return;
   }
   const existingCampId = getRowCampaignId('plot_threads', threadId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Stato filo narrativo');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.threadStatus'));
   const thread = updatePlotThreadStatus(threadId, status);
   if (!thread) {
-    res.status(404).json({ error: 'Filo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.threadNotFound') });
     return;
   }
   io.to(`campaign:${thread.campaignId}`).emit('state:invalidate', { campaignId: thread.campaignId });
@@ -1354,10 +1375,10 @@ app.patch('/api/threads/:id', (req, res) => {
 app.delete('/api/threads/:id', (req, res) => {
   const threadId = Number(req.params.id);
   const existingCampId = getRowCampaignId('plot_threads', threadId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato filo narrativo');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.threadDeleted'));
   const result = deletePlotThread(threadId);
   if (!result.ok || result.campaignId === null) {
-    res.status(404).json({ error: 'Filo narrativo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.threadNotFound') });
     return;
   }
   io.to(`campaign:${result.campaignId}`).emit('state:invalidate', { campaignId: result.campaignId });
@@ -1374,7 +1395,7 @@ app.post('/api/proposals/:id/resolve', asyncRoute(async (req, res) => {
   }
   const result = resolveProposal(proposalId, action, embedding);
   if (!result) {
-    res.status(404).json({ error: 'Proposta non trovata' });
+    res.status(404).json({ error: ht(req, 'err.proposalNotFound') });
     return;
   }
   broadcastSnapshotRefresh(result.proposal.campaignId);
@@ -1388,7 +1409,7 @@ app.post('/api/campaigns/:id/director/whispers', asyncRoute(async (req, res) => 
     const cards = await generateWhisperCards(campaignId);
     res.json({ cards });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore Whisper Cards' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.whisperCards') });
   }
 }));
 
@@ -1398,7 +1419,7 @@ app.post('/api/campaigns/:id/director/blind-drop', asyncRoute(async (req, res) =
     const result = await triggerBlindDrop(campaignId, io);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore Blind Drop' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.blindDrop') });
   }
 }));
 
@@ -1406,7 +1427,7 @@ app.post('/api/campaigns/:id/director/blind-drop', asyncRoute(async (req, res) =
 app.post('/api/campaigns/:id/combat/start', (req, res) => {
   const campaignId = Number(req.params.id);
   const locationId = req.body?.locationId ? Number(req.body.locationId) : null;
-  pushUndoSnapshot(campaignId, 'Inizio combattimento');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.combatStart'));
   const entries = startCombat(campaignId, locationId);
   const camp = getCampaign(campaignId);
   if (camp && camp.audioMode === 'auto') {
@@ -1416,7 +1437,7 @@ app.post('/api/campaigns/:id/combat/start', (req, res) => {
       music: 'combat',
       ambience: updated?.currentAmbience ?? camp.currentAmbience,
       sfx: 'sword_clash' as AudioSfx,
-      reason: 'Inizio combattimento',
+      reason: ct(campaignId, 'audio.combatStart'),
     });
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1427,7 +1448,7 @@ app.post('/api/campaigns/:id/combat/next-turn', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = advanceCombatTurn(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1436,10 +1457,10 @@ app.post('/api/campaigns/:id/combat/next-turn', (req, res) => {
 
 app.post('/api/campaigns/:id/combat/end', (req, res) => {
   const campaignId = Number(req.params.id);
-  pushUndoSnapshot(campaignId, 'Fine combattimento');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.combatEnd'));
   const camp = endCombat(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1449,10 +1470,10 @@ app.post('/api/campaigns/:id/combat/end', (req, res) => {
 app.patch('/api/combat/:id', (req, res) => {
   const entryId = Number(req.params.id);
   const existingCampId = getRowCampaignId('combat_entries', entryId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica combattente');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.combatantEdit'));
   const entry = updateCombatEntry(entryId, req.body ?? {});
   if (!entry) {
-    res.status(404).json({ error: 'Combattente non trovato' });
+    res.status(404).json({ error: ht(req, 'err.combatantNotFound') });
     return;
   }
   io.to(`campaign:${entry.campaignId}`).emit('state:invalidate', { campaignId: entry.campaignId });
@@ -1463,10 +1484,10 @@ app.post('/api/campaigns/:id/combat/add', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Rinforzo: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.reinforcement', { name }));
   const entry = addCombatReinforcement(campaignId, {
     name,
     hp: req.body?.hp ? Number(req.body.hp) : undefined,
@@ -1486,7 +1507,7 @@ app.post('/api/campaigns/:id/sessions/recap', asyncRoute(async (req, res) => {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ recap });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione recap' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.recap') });
   }
 }));
 
@@ -1494,7 +1515,7 @@ app.post('/api/campaigns/:id/sessions/advance', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = advanceSessionNumber(campaignId);
   if (!camp) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1505,15 +1526,16 @@ app.post('/api/campaigns/:id/sessions/advance', (req, res) => {
 app.post('/api/tts/speak', asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
   const text = String(req.body?.text ?? '').trim();
-  const speakerName = String(req.body?.speakerName ?? 'Narratore');
+  const language = getCampaignLanguage(campaignId);
+  const speakerName = String(req.body?.speakerName ?? tr(language, 'tts.narrator'));
   const voiceId = String(req.body?.voiceId ?? 'narrator');
   const broadcast = Boolean(req.body?.broadcast ?? true);
 
   if (!text) {
-    res.status(400).json({ error: 'text mancante' });
+    res.status(400).json({ error: ht(req, 'err.textMissing') });
     return;
   }
-  const ttsEvent = await synthesizeSpeech({ text, speakerName, voiceId });
+  const ttsEvent = await synthesizeSpeech({ text, speakerName, voiceId, language });
   if (broadcast) {
     io.to(`campaign:${campaignId}`).emit('tts:play', ttsEvent);
   }
@@ -1526,13 +1548,14 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRou
   const uploadedPath = req.file?.path;
   try {
     let title = String(req.body?.title ?? '').trim();
-    let filename = 'appunti.txt';
+    const language = getCampaignLanguage(campaignId);
+    let filename = tr(language, 'prep.notesFilename');
     let mimeType = 'text/plain';
     let rawText = '';
     let extractedImages: Awaited<ReturnType<typeof parseDocumentFile>>['extractedImages'] = [];
 
     if (req.file) {
-      filename = req.file.originalname || 'manuale.pdf';
+      filename = req.file.originalname || tr(language, 'prep.manualFilename');
       mimeType = req.file.mimetype || 'application/octet-stream';
       if (!title) title = path.basename(filename, path.extname(filename));
       const fileBuffer = uploadedPath ? fs.readFileSync(uploadedPath) : req.file.buffer;
@@ -1540,18 +1563,16 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRou
       rawText = parsed.text;
       extractedImages = parsed.extractedImages;
       if (!rawText && extractedImages.length > 0) {
-        rawText =
-          'PDF scansionato senza testo OCR rilevato. Le immagini e mappe estratte sono disponibili nella galleria del documento.';
+        rawText = tr(language, 'prep.scannedPdf');
       }
     } else {
       rawText = String(req.body?.text ?? '').trim();
-      if (!title) title = 'Appunti Campagna';
+      if (!title) title = tr(language, 'prep.notesTitle');
     }
 
     if (!rawText) {
       res.status(400).json({
-        error:
-          'Nessun testo o immagine estraibile dal documento (potrebbe essere un PDF vuoto o protetto da password).',
+        error: ht(req, 'err.documentEmpty'),
       });
       return;
     }
@@ -1575,7 +1596,7 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRou
     res.json(created);
   } catch (err) {
     console.error('[PrepUpload] Errore caricamento documento:', err);
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore ingestione documento' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.documentIngest') });
   } finally {
     if (uploadedPath) {
       try {
@@ -1599,14 +1620,16 @@ app.delete('/api/prep/documents/:docId', (req, res) => {
 
 app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
-  let title = String(req.body?.title ?? 'Estratto');
+  const language = getCampaignLanguage(campaignId);
+  let title = String(req.body?.title ?? tr(language, 'prep.extractTitle'));
   let text = String(req.body?.text ?? '');
-  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
+  const targetLanguage =
+    String(req.body?.targetLanguage ?? '').trim() || tr(language, 'prep.targetLanguage');
 
   if (req.body?.chunkId) {
     const chunk = getSourceChunkById(Number(req.body.chunkId));
     if (!chunk) {
-      res.status(404).json({ error: 'Capitolo non trovato' });
+      res.status(404).json({ error: ht(req, 'err.chapterNotFound') });
       return;
     }
     title = chunk.chapterTitle;
@@ -1614,7 +1637,7 @@ app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
   }
 
   if (!text.trim()) {
-    res.status(400).json({ error: 'Testo mancante per estrazione' });
+    res.status(400).json({ error: ht(req, 'err.extractTextMissing') });
     return;
   }
 
@@ -1627,7 +1650,7 @@ app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
     );
     res.json({ bundle, usedFallback, usedTier });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore estrazione AI' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.extraction') });
   }
 }));
 
@@ -1635,13 +1658,15 @@ app.post('/api/prep/chunks/:chunkId/translate', asyncRoute(async (req, res) => {
   const chunkId = Number(req.params.chunkId);
   const chunk = getSourceChunkById(chunkId);
   if (!chunk) {
-    res.status(404).json({ error: 'Capitolo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.chapterNotFound') });
     return;
   }
-  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
+  const language = getCampaignLanguage(chunk.campaignId);
+  const targetLanguage =
+    String(req.body?.targetLanguage ?? '').trim() || tr(language, 'prep.targetLanguage');
 
   try {
-    const result = await translateSourceChunk(chunk.chapterTitle, chunk.content, targetLanguage);
+    const result = await translateSourceChunk(chunk.chapterTitle, chunk.content, targetLanguage, language);
     let updated = chunk;
     if (!result.usedFallback) {
       updated = updateSourceChunkTranslation(chunkId, result.translatedText, targetLanguage) ?? chunk;
@@ -1653,7 +1678,7 @@ app.post('/api/prep/chunks/:chunkId/translate', asyncRoute(async (req, res) => {
     }
     res.json({ chunk: updated, ...result });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore traduzione capitolo' });
+    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.translation') });
   }
 }));
 
@@ -1662,17 +1687,17 @@ app.post('/api/locations/:id/assign-image', (req, res) => {
   const imageUrl = String(req.body?.imageUrl ?? '').trim();
   const target = req.body?.target === 'scene' ? 'scene' : 'map';
   if (!imageUrl.startsWith('/generated/') && !imageUrl.startsWith('/uploads/')) {
-    res.status(400).json({ error: 'imageUrl non valido' });
+    res.status(400).json({ error: ht(req, 'err.invalidImageUrl') });
     return;
   }
 
   const existing = updateLocationMap(locId, {});
   if (!existing) {
-    res.status(404).json({ error: 'Luogo non trovato' });
+    res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
 
-  pushUndoSnapshot(existing.campaignId, 'Assegna immagine luogo');
+  pushUndoSnapshot(existing.campaignId, ct(existing.campaignId, 'undo.assignLocationImage'));
   let updated = existing;
   if (target === 'scene') {
     setLocationImage(locId, imageUrl);
@@ -1694,11 +1719,11 @@ app.post('/api/campaigns/:id/prep/commit', (req, res) => {
   const campaignId = Number(req.params.id);
   const bundle = req.body?.bundle;
   if (!bundle) {
-    res.status(400).json({ error: 'bundle mancante' });
+    res.status(400).json({ error: ht(req, 'err.bundleMissing') });
     return;
   }
   const sourceDocId = req.body?.sourceDocId ? Number(req.body.sourceDocId) : null;
-  pushUndoSnapshot(campaignId, 'Importazione Prep Studio');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.prepImport'));
   const result = commitPrepBundle(campaignId, bundle, sourceDocId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json(result);
@@ -1725,25 +1750,27 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
   const activeAuto = autoProgressByCampaign.get(campaignId);
   if (activeAuto && !activeAuto.finished) {
     res.status(409).json({
-      error: 'Preparazione automatica già in corso per questa campagna',
+      error: ht(req, 'err.autoPrepRunning'),
       progress: activeAuto,
     });
     return;
   }
 
   const documentId = Number(req.body?.documentId);
-  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
+  const language = getCampaignLanguage(campaignId);
+  const targetLanguage =
+    String(req.body?.targetLanguage ?? '').trim() || tr(language, 'prep.targetLanguage');
   const autoGenerateVisuals = req.body?.autoGenerateVisuals !== false;
   const analyzeAll = req.body?.analyzeAll === true || req.body?.maxChapters === 'all';
 
   const doc = getSourceDocumentById(documentId);
   if (!doc || doc.campaignId !== campaignId) {
-    res.status(404).json({ error: 'Documento sorgente non trovato' });
+    res.status(404).json({ error: ht(req, 'err.sourceDocNotFound') });
     return;
   }
   const allChunks = getSourceChunks(documentId);
   if (allChunks.length === 0) {
-    res.status(400).json({ error: 'Il documento non contiene sezioni da analizzare' });
+    res.status(400).json({ error: ht(req, 'err.documentNoSections') });
     return;
   }
 
@@ -1765,7 +1792,10 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
     documentTitle: doc.title,
     step: 'extracting',
     percent: 5,
-    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'} (su ${allChunks.length} del manuale)...`,
+    currentLabel: tr(language, selected.length === 1 ? 'prep.autoStartOne' : 'prep.autoStartMany', {
+      count: selected.length,
+      total: allChunks.length,
+    }),
     chaptersProcessed: 0,
     chaptersTotal: selected.length,
     totalDocumentChunks: allChunks.length,
@@ -1795,7 +1825,11 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
         const ch = selected[i];
         state.step = 'extracting';
         state.percent = Math.round(10 + (i / selected.length) * 55);
-        state.currentLabel = `Analisi e traduzione: ${ch.chapterTitle} (${i + 1}/${selected.length})`;
+        state.currentLabel = tr(language, 'prep.autoAnalyzing', {
+          chapter: ch.chapterTitle,
+          index: i + 1,
+          count: selected.length,
+        });
         emitAutoProgress(campaignId, state);
 
         const extracted = await extractPrepBundle(
@@ -1806,7 +1840,11 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
         );
         if (extracted.usedFallback) {
           state.fallbackChapters += 1;
-          state.currentLabel = `Qwen non disponibile su "${ch.chapterTitle}": usata bozza generica (${i + 1}/${selected.length})`;
+          state.currentLabel = tr(language, 'prep.autoChapterFallback', {
+            chapter: ch.chapterTitle,
+            index: i + 1,
+            count: selected.length,
+          });
         }
 
         const committed = commitPrepBundle(campaignId, extracted.bundle, documentId);
@@ -1847,7 +1885,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
           for (const loc of orderedLocs) {
             if (needsVis(loc.mapImageUrl)) {
               jobs.push({
-                label: `Generazione mappa FLUX: ${loc.name}`,
+                label: tr(language, 'prep.autoMapJob', { name: loc.name }),
                 run: async () => {
                   const url = await gpuArbiter.runFluxJob(
                     () =>
@@ -1869,7 +1907,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
             }
             if (needsVis(loc.imageUrl)) {
               jobs.push({
-                label: `Generazione scena FLUX: ${loc.name}`,
+                label: tr(language, 'prep.autoSceneJob', { name: loc.name }),
                 run: async () => {
                   const url = await gpuArbiter.runFluxJob(
                     () =>
@@ -1893,7 +1931,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
           for (const pc of snapVis.characters.filter((c) => needsVis(c.referenceImagePath))) {
             jobs.push({
-              label: `Ritratto PG FLUX: ${pc.name}`,
+              label: tr(language, 'prep.autoPcPortraitJob', { name: pc.name }),
               run: async () => {
                 const built = await buildEntityVisualGenRequest({
                   campaignId,
@@ -1916,7 +1954,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
           for (const npc of snapVis.npcs.filter((n) => needsVis(n.referenceImagePath))) {
             jobs.push({
-              label: `Ritratto NPC FLUX: ${npc.name}`,
+              label: tr(language, 'prep.autoNpcPortraitJob', { name: npc.name }),
               run: async () => {
                 const built = await buildEntityVisualGenRequest({
                   campaignId,
@@ -1939,7 +1977,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
           for (const m of snapVis.campaignMonsters.filter((mon) => needsVis(mon.imageUrl))) {
             jobs.push({
-              label: `Ritratto Mostro FLUX: ${m.name}`,
+              label: tr(language, 'prep.autoMonsterPortraitJob', { name: m.name }),
               run: async () => {
                 const built = await buildEntityVisualGenRequest({
                   campaignId,
@@ -1962,7 +2000,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
           for (const it of snapVis.campaignItems.filter((item) => needsVis(item.imageUrl))) {
             jobs.push({
-              label: `Illustrazione Oggetto FLUX: ${it.name}`,
+              label: tr(language, 'prep.autoItemJob', { name: it.name }),
               run: async () => {
                 const url = await gpuArbiter.runFluxJob(
                   () =>
@@ -1999,18 +2037,23 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       state.percent = 100;
       state.finished = true;
       const visWarning =
-        fallbackVisuals > 0
-          ? ` (${fallbackVisuals} visuali salvate come placeholder SVG perché FLUX non ha risposto)`
-          : '';
+        fallbackVisuals > 0 ? tr(language, 'prep.autoVisualWarning', { count: fallbackVisuals }) : '';
       if (state.fallbackChapters === state.chaptersTotal) {
-        state.currentLabel =
-          'Qwen non disponibile: creata bozza generica (controlla Ollama su GPU node e rilancia)';
+        state.currentLabel = tr(language, 'prep.autoAllFallback');
       } else if (state.fallbackChapters > 0) {
-        state.currentLabel = `Completato con avvisi: ${state.fallbackChapters}/${state.chaptersTotal} capitoli elaborati come bozza generica (Qwen non disponibile)${visWarning}`;
+        state.currentLabel = tr(language, 'prep.autoDoneWithWarnings', {
+          fallback: state.fallbackChapters,
+          count: state.chaptersTotal,
+          warning: visWarning,
+        });
       } else if (state.chaptersTotal < state.totalDocumentChunks) {
-        state.currentLabel = `Preparazione completata (${state.chaptersTotal} capitoli analizzati su ${state.totalDocumentChunks} del manuale)${visWarning}`;
+        state.currentLabel = tr(language, 'prep.autoDonePartial', {
+          count: state.chaptersTotal,
+          total: state.totalDocumentChunks,
+          warning: visWarning,
+        });
       } else {
-        state.currentLabel = `Preparazione completata (tutti i ${state.chaptersTotal} capitoli analizzati)${visWarning}`;
+        state.currentLabel = tr(language, 'prep.autoDoneAll', { count: state.chaptersTotal, warning: visWarning });
       }
       emitAutoProgress(campaignId, state);
       io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -2018,8 +2061,8 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       console.error('[PrepAutoSetup] Errore pipeline:', err);
       state.step = 'error';
       state.finished = true;
-      state.currentLabel = 'Errore durante la preparazione';
-      state.error = err instanceof Error ? err.message : 'Errore preparazione automatica';
+      state.currentLabel = tr(language, 'prep.autoErrorLabel');
+      state.error = err instanceof Error ? err.message : tr(language, 'prep.autoError');
       emitAutoProgress(campaignId, state);
     }
   })();
@@ -2029,10 +2072,10 @@ app.post('/api/campaigns/:id/prep/monsters', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuova creatura: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newMonster', { name }));
   const monster = createCampaignMonster(campaignId, req.body);
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
   res.json({ monster });
@@ -2041,7 +2084,7 @@ app.post('/api/campaigns/:id/prep/monsters', (req, res) => {
 app.delete('/api/prep/monsters/:id', (req, res) => {
   const monsterId = Number(req.params.id);
   const existingCampId = getRowCampaignId('campaign_monsters', monsterId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminata creatura');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.monsterDeleted'));
   const ok = deleteCampaignMonster(monsterId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}:dm`).emit('state:invalidate', { campaignId: existingCampId });
@@ -2054,10 +2097,10 @@ app.post('/api/campaigns/:id/prep/monsters/:monsterId/spawn', (req, res) => {
   const m = getCampaignMonster(Number(req.params.monsterId));
   const camp = getCampaign(campaignId);
   if (!m || !camp) {
-    res.status(404).json({ error: 'Mostro o campagna non trovati' });
+    res.status(404).json({ error: ht(req, 'err.monsterOrCampaignNotFound') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Token mostro: ${m.name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.monsterToken', { name: m.name }));
   const locationId = Number(req.body?.locationId ?? camp.activeLocationId ?? 1);
   const token = createMapToken({
     campaignId,
@@ -2085,10 +2128,10 @@ app.post('/api/campaigns/:id/prep/items', (req, res) => {
   const campaignId = Number(req.params.id);
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
-    res.status(400).json({ error: 'name mancante' });
+    res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuovo oggetto: ${name}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newItem', { name }));
   const item = createCampaignItem(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ item });
@@ -2097,7 +2140,7 @@ app.post('/api/campaigns/:id/prep/items', (req, res) => {
 app.delete('/api/prep/items/:id', (req, res) => {
   const itemId = Number(req.params.id);
   const existingCampId = getRowCampaignId('campaign_items', itemId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato oggetto');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.itemDeleted'));
   const ok = deleteCampaignItem(itemId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
@@ -2109,20 +2152,24 @@ app.post('/api/prep/items/:id/assign', (req, res) => {
   const itemId = Number(req.params.id);
   const characterId = Number(req.body?.characterId);
   const existingCampId = getRowCampaignId('campaign_items', itemId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Assegnazione oggetto');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.itemAssigned'));
   const item = assignCampaignItem(itemId, characterId);
   if (!item) {
-    res.status(404).json({ error: 'Oggetto o PG non trovato' });
+    res.status(404).json({ error: ht(req, 'err.itemOrPcNotFound') });
     return;
   }
   const snap = getCampaignSnapshot(item.campaignId, 'dm');
   const pc = snap?.characters.find((c) => c.id === characterId);
   const msg = addMessage({
     campaignId: item.campaignId,
-    senderName: 'Sistema',
+    senderName: ct(item.campaignId, 'sys.senderName'),
     senderRole: 'dm',
     source: 'system',
-    content: `${pc?.name ?? 'Un PG'} ha ottenuto: **${item.name}** (${item.rarity}).`,
+    content: ct(item.campaignId, 'item.obtained', {
+      name: pc?.name ?? ct(item.campaignId, 'item.somePc'),
+      item: item.name,
+      rarity: item.rarity,
+    }),
   });
   io.to(`campaign:${item.campaignId}`).emit('chat:message', msg);
   io.to(`campaign:${item.campaignId}`).emit('state:invalidate', { campaignId: item.campaignId });
@@ -2132,18 +2179,18 @@ app.post('/api/prep/items/:id/assign', (req, res) => {
 app.post('/api/prep/items/:id/reveal', (req, res) => {
   const itemId = Number(req.params.id);
   const existingCampId = getRowCampaignId('campaign_items', itemId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Rivela oggetto/indizio');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.itemRevealed'));
   const item = revealCampaignItem(itemId);
   if (!item) {
-    res.status(404).json({ error: 'Oggetto non trovato' });
+    res.status(404).json({ error: ht(req, 'err.itemNotFound') });
     return;
   }
   const msg = addMessage({
     campaignId: item.campaignId,
-    senderName: 'Sistema',
+    senderName: ct(item.campaignId, 'sys.senderName'),
     senderRole: 'dm',
     source: 'system',
-    content: `Indizio / Oggetto scoperto: **${item.name}** — ${item.description}`,
+    content: ct(item.campaignId, 'item.revealed', { item: item.name, description: item.description }),
   });
   io.to(`campaign:${item.campaignId}`).emit('chat:message', msg);
   io.to(`campaign:${item.campaignId}`).emit('state:invalidate', { campaignId: item.campaignId });
@@ -2155,10 +2202,10 @@ app.post('/api/campaigns/:id/prep/relations', (req, res) => {
   const sourceName = String(req.body?.sourceName ?? '').trim();
   const targetName = String(req.body?.targetName ?? '').trim();
   if (!sourceName || !targetName) {
-    res.status(400).json({ error: 'sourceName o targetName mancante' });
+    res.status(400).json({ error: ht(req, 'err.relationNamesMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Relazione: ${sourceName} -> ${targetName}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newRelation', { source: sourceName, target: targetName }));
   const relation = createEntityRelation(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ relation });
@@ -2168,13 +2215,13 @@ app.patch('/api/prep/relations/:id', (req, res) => {
   const id = Number(req.params.id);
   const campaignId = getEntityRelationCampaignId(id);
   if (campaignId === null) {
-    res.status(404).json({ error: 'Relazione non trovata' });
+    res.status(404).json({ error: ht(req, 'err.relationNotFound') });
     return;
   }
-  pushUndoSnapshot(campaignId, 'Modifica relazione');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.relationEdit'));
   const relation = updateEntityRelation(id, req.body ?? {});
   if (!relation) {
-    res.status(404).json({ error: 'Relazione non trovata' });
+    res.status(404).json({ error: ht(req, 'err.relationNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -2184,7 +2231,7 @@ app.patch('/api/prep/relations/:id', (req, res) => {
 app.delete('/api/prep/relations/:id', (req, res) => {
   const id = Number(req.params.id);
   const campaignId = getEntityRelationCampaignId(id);
-  if (campaignId !== null) pushUndoSnapshot(campaignId, 'Eliminata relazione');
+  if (campaignId !== null) pushUndoSnapshot(campaignId, ct(campaignId, 'undo.relationDeleted'));
   const ok = deleteEntityRelation(id);
   if (ok && campaignId !== null) {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -2196,10 +2243,10 @@ app.post('/api/campaigns/:id/prep/beats', (req, res) => {
   const campaignId = Number(req.params.id);
   const title = String(req.body?.title ?? '').trim();
   if (!title) {
-    res.status(400).json({ error: 'title mancante' });
+    res.status(400).json({ error: ht(req, 'err.titleMissing') });
     return;
   }
-  pushUndoSnapshot(campaignId, `Nuova scena piano: ${title}`);
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newBeat', { title }));
   const beat = createSessionBeat(campaignId, req.body);
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
   res.json({ beat });
@@ -2208,15 +2255,15 @@ app.post('/api/campaigns/:id/prep/beats', (req, res) => {
 app.patch('/api/prep/beats/:id', (req, res) => {
   const status = req.body?.status;
   if (!['planned', 'active', 'done'].includes(status)) {
-    res.status(400).json({ error: 'status non valido' });
+    res.status(400).json({ error: ht(req, 'err.invalidStatus') });
     return;
   }
   const beatId = Number(req.params.id);
   const existingCampId = getRowCampaignId('session_beats', beatId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Stato scena piano');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.beatStatus'));
   const beat = updateSessionBeatStatus(beatId, status);
   if (!beat) {
-    res.status(404).json({ error: 'Scena non trovata' });
+    res.status(404).json({ error: ht(req, 'err.beatNotFound') });
     return;
   }
   io.to(`campaign:${beat.campaignId}:dm`).emit('state:invalidate', { campaignId: beat.campaignId });
@@ -2226,7 +2273,7 @@ app.patch('/api/prep/beats/:id', (req, res) => {
 app.delete('/api/prep/beats/:id', (req, res) => {
   const beatId = Number(req.params.id);
   const existingCampId = getRowCampaignId('session_beats', beatId);
-  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminata scena piano');
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.beatDeleted'));
   const ok = deleteSessionBeat(beatId);
   if (ok && existingCampId !== null) {
     io.to(`campaign:${existingCampId}:dm`).emit('state:invalidate', { campaignId: existingCampId });
@@ -2236,10 +2283,10 @@ app.delete('/api/prep/beats/:id', (req, res) => {
 
 app.post('/api/campaigns/:id/prep/beats/:id/activate', (req, res) => {
   const campaignId = Number(req.params.id);
-  pushUndoSnapshot(campaignId, 'Attiva scena piano');
+  pushUndoSnapshot(campaignId, ct(campaignId, 'undo.beatActivated'));
   const beat = activateSessionBeat(campaignId, Number(req.params.id));
   if (!beat) {
-    res.status(404).json({ error: 'Scena non trovata' });
+    res.status(404).json({ error: ht(req, 'err.beatNotFound') });
     return;
   }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -2250,10 +2297,11 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   const campaignId = Number(req.params.id);
   const snap = getCampaignSnapshot(campaignId, 'dm');
   if (!snap) {
-    res.status(404).json({ error: 'Campagna non trovata' });
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
   }
 
+  const language = snap.campaign.language;
   const includeScenes = req.body?.includeScenes !== false;
   const includeMaps = req.body?.includeMaps !== false;
   const includePortraits = req.body?.includePortraits !== false;
@@ -2277,7 +2325,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includeScenes) {
     for (const loc of snap.locations.filter((l) => needsGen(l.imageUrl))) {
       jobs.push({
-        label: `Scena: ${loc.name}`,
+        label: tr(language, 'prep.batchScene', { name: loc.name }),
         run: async () => {
           const url = await gpuArbiter.runFluxJob(
             () =>
@@ -2302,7 +2350,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includeMaps) {
     for (const loc of snap.locations.filter((l) => needsGen(l.mapImageUrl))) {
       jobs.push({
-        label: `Mappa: ${loc.name}`,
+        label: tr(language, 'prep.batchMap', { name: loc.name }),
         run: async () => {
           const url = await gpuArbiter.runFluxJob(
             () =>
@@ -2327,7 +2375,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includePortraits) {
     for (const pc of snap.characters.filter((c) => needsGen(c.referenceImagePath))) {
       jobs.push({
-        label: `Ritratto PG: ${pc.name}`,
+        label: tr(language, 'prep.batchPcPortrait', { name: pc.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2350,7 +2398,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
     }
     for (const npc of snap.npcs.filter((n) => needsGen(n.referenceImagePath))) {
       jobs.push({
-        label: `Ritratto NPC: ${npc.name}`,
+        label: tr(language, 'prep.batchNpcPortrait', { name: npc.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2376,7 +2424,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includeMonsters) {
     for (const m of snap.campaignMonsters.filter((mon) => needsGen(mon.imageUrl))) {
       jobs.push({
-        label: `Ritratto Mostro: ${m.name}`,
+        label: tr(language, 'prep.batchMonsterPortrait', { name: m.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2402,7 +2450,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includeItems) {
     for (const it of snap.campaignItems.filter((item) => needsGen(item.imageUrl))) {
       jobs.push({
-        label: `Oggetto: ${it.name}`,
+        label: tr(language, 'prep.batchItem', { name: it.name }),
         run: async () => {
           const url = await gpuArbiter.runFluxJob(
             () =>
@@ -2427,7 +2475,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   if (includeStandees) {
     for (const pc of snap.characters.filter((c) => needsGen(c.fullBodyImageUrl))) {
       jobs.push({
-        label: `Figura Intera PG: ${pc.name}`,
+        label: tr(language, 'prep.batchPcFullBody', { name: pc.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2450,7 +2498,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
     }
     for (const npc of snap.npcs.filter((n) => needsGen(n.fullBodyImageUrl))) {
       jobs.push({
-        label: `Figura Intera NPC: ${npc.name}`,
+        label: tr(language, 'prep.batchNpcFullBody', { name: npc.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2473,7 +2521,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
     }
     for (const m of snap.campaignMonsters.filter((mon) => needsGen(mon.fullBodyImageUrl))) {
       jobs.push({
-        label: `Figura Intera Mostro: ${m.name}`,
+        label: tr(language, 'prep.batchMonsterFullBody', { name: m.name }),
         run: async () => {
           const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
           const built = await buildEntityVisualGenRequest({
@@ -2512,7 +2560,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   io.to(`campaign:${campaignId}:dm`).emit('prep:batch_progress', {
     done,
     total: jobs.length,
-    currentLabel: 'Completato',
+    currentLabel: tr(language, 'prep.batchDone'),
     finished: true,
   });
 
@@ -2522,7 +2570,8 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
 // --- Speech-to-Text ---
 app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
-  const speakerName = String(req.body?.speakerName ?? 'Giocatore');
+  const language = getCampaignLanguage(campaignId);
+  const speakerName = String(req.body?.speakerName ?? tr(language, 'pc.defaultPlayer'));
   const senderRole: Role = req.body?.role === 'dm' ? 'dm' : 'player';
   const characterId = req.body?.characterId ? Number(req.body.characterId) : null;
   const deviceId = String(req.body?.deviceId ?? `${senderRole}-${speakerName}`);
@@ -2532,7 +2581,7 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
   const peakDb = Number(req.body?.peakDb ?? rmsDb);
 
   if (!req.file) {
-    res.status(400).json({ error: 'File audio mancante' });
+    res.status(400).json({ error: ht(req, 'err.audioFileMissing') });
     return;
   }
 
@@ -2543,7 +2592,7 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
         ok: true,
         text: '',
         suppressedByArbiter: true,
-        winnerSpeaker: 'Tavolo (DM)',
+        winnerSpeaker: tr(language, 'stt.tableDm'),
       });
       return;
     }
@@ -2572,9 +2621,15 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
     }
   }
 
-  const stt = await transcribeAudioBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
+  const stt = await transcribeAudioBuffer(
+    req.file.buffer,
+    req.file.originalname,
+    req.file.mimetype,
+    language,
+    reqLang(req)
+  );
   if (!stt.ok) {
-    res.status(503).json({ ok: false, error: stt.error ?? 'Whisper non disponibile' });
+    res.status(503).json({ ok: false, error: stt.error ?? ht(req, 'err.whisperUnavailable') });
     return;
   }
 
@@ -2613,7 +2668,7 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
   res.json({ ok: true, text: stt.text, message: msg });
 }));
 
-app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (res.headersSent) {
     console.error('[HTTP Error] (risposta già inviata)', err);
     next(err);
@@ -2621,19 +2676,19 @@ app.use((err: unknown, _req: express.Request, res: express.Response, next: expre
   }
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: 'File troppo grande (limite massimo: 200 MB per manuali).' });
+      res.status(413).json({ error: ht(req, 'err.fileTooLarge') });
       return;
     }
-    res.status(400).json({ error: `Errore upload: ${err.message}` });
+    res.status(400).json({ error: ht(req, 'err.upload', { message: err.message }) });
     return;
   }
   const status = Number((err as { status?: unknown } | null)?.status);
   if (status >= 400 && status < 500) {
-    res.status(status).json({ error: 'Richiesta non valida' });
+    res.status(status).json({ error: ht(req, 'err.badRequest') });
     return;
   }
   console.error('[HTTP Error]', err);
-  res.status(500).json({ error: 'Errore interno del server' });
+  res.status(500).json({ error: ht(req, 'err.internal') });
 });
 
 // --- Static SPA fallback in production ---
@@ -2684,7 +2739,7 @@ io.on('connection', (socket) => {
       presenceByCampaign.get(campaignId)!.set(socket.id, {
         displayName:
           payload.displayName ||
-          (role === 'dm' ? 'Dungeon Master' : role === 'tv' ? 'Schermo TV' : 'Giocatore'),
+          ct(campaignId, role === 'dm' ? 'presence.dm' : role === 'tv' ? 'presence.tv' : 'presence.player'),
         role,
         characterId: payload.characterId ?? null,
       });
@@ -2711,7 +2766,7 @@ io.on('connection', (socket) => {
       const content = String(payload.content ?? '').trim();
       if (!content) return;
 
-      const dice = parseDiceCommand(content);
+      const dice = parseDiceCommand(content, getCampaignLanguage(campaignId));
       if (dice) {
         const isSecretDm = dice.isSecret && payload.senderRole === 'dm';
         const msg = addMessage({
@@ -2752,7 +2807,7 @@ io.on('connection', (socket) => {
           targetToken === 'dm'
             ? null
             : snap?.characters.find((c) => c.name.toLowerCase().includes(targetToken)) ?? null;
-        const targetName = targetPc ? targetPc.name : 'Dungeon Master';
+        const targetName = targetPc ? targetPc.name : ct(campaignId, 'presence.dm');
 
         const msg = addMessage({
           campaignId,
@@ -2818,7 +2873,7 @@ io.on('connection', (socket) => {
           ambience: updated.currentAmbience,
           secondaryAmbience: updated.secondaryAmbience ?? 'none',
           sfx: payload.sfx,
-          reason: 'Regia DM',
+          reason: ct(payload.campaignId, 'audio.dmDirection'),
         });
       } else if (payload.sfx) {
         io.to(`campaign:${payload.campaignId}`).emit('audio:sfx', { sfx: payload.sfx });
@@ -2871,7 +2926,7 @@ io.on('connection', (socket) => {
     const lastUndo = lastTokenMoveUndoAt.get(tokenId) ?? 0;
     const pushedUndo = now - lastUndo > 900;
     if (pushedUndo) {
-      pushUndoSnapshot(payload.campaignId, 'Sposta token');
+      pushUndoSnapshot(payload.campaignId, ct(payload.campaignId, 'undo.tokenMove'));
       lastTokenMoveUndoAt.set(tokenId, now);
     }
     const moved = moveMapToken(tokenId, Number(payload.x), Number(payload.y));
@@ -2891,7 +2946,7 @@ io.on('connection', (socket) => {
     'map:fog_update',
     fogUpdateSchema,
     (payload) => {
-      pushUndoSnapshot(payload.campaignId, 'Nebbia di guerra');
+      pushUndoSnapshot(payload.campaignId, ct(payload.campaignId, 'undo.fog'));
       const loc = updateLocationMap(Number(payload.locationId), {
         fogEnabled: Boolean(payload.fogEnabled),
         fogRevealed: Array.isArray(payload.fogRevealed) ? payload.fogRevealed : [],
@@ -2917,7 +2972,7 @@ io.on('connection', (socket) => {
         x: payload.x,
         y: payload.y,
         color: payload.color ?? '#f59e0b',
-        senderName: payload.senderName ?? 'Tavolo',
+        senderName: payload.senderName ?? ct(payload.campaignId, 'map.pingSender'),
         ts: Date.now(),
       });
     }
@@ -2934,10 +2989,13 @@ io.on('connection', (socket) => {
     (payload) => {
       const msg = addMessage({
         campaignId: payload.campaignId,
-        senderName: 'AI Director',
+        senderName: ct(payload.campaignId, 'director.senderName'),
         senderRole: 'dm',
         source: 'director',
-        content: `✦ ${payload.title}: ${payload.description}`,
+        content: ct(payload.campaignId, 'director.whisperPlayed', {
+          title: payload.title,
+          description: payload.description,
+        }),
       });
       io.to(`campaign:${payload.campaignId}`).emit('chat:message', msg);
       if (payload.sfx) {
