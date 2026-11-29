@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.js';
+import { safePinEqual } from './pinGuard.js';
 import type {
   AudioAmbience,
   AudioMode,
@@ -976,7 +977,7 @@ export function verifyCampaignDmPin(campaignId: number, pin: string): boolean {
   const row = db.prepare('SELECT dm_pin FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
   const effectivePin = String(row?.dm_pin ?? '').trim() || config.dmPin;
   if (!effectivePin) return true;
-  return effectivePin === pin.trim();
+  return safePinEqual(pin.trim(), effectivePin);
 }
 
 export function getCampaignSnapshot(
