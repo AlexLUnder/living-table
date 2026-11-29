@@ -1,0 +1,327 @@
+import React, { useState } from 'react';
+import {
+  BookOpen,
+  Coffee,
+  Edit3,
+  Flame,
+  MessageSquare,
+  Minus,
+  Plus,
+  Shield,
+  Sparkles,
+  Star,
+  User,
+} from 'lucide-react';
+import type { CanonicalEvent, Character, ChatMessage, SpellSlotLevel } from '../types';
+
+interface PlayerDrawerProps {
+  character: Character | null;
+  events: CanonicalEvent[];
+  messages: ChatMessage[];
+  onAdjustHp: (characterId: number, nextHp: number) => void;
+  onEditCharacter: (character: Character) => void;
+  onRollExpression: (expr: string) => void;
+  onToggleInspiration: (characterId: number, inspiration: boolean) => void;
+  onUpdateSpellSlots: (characterId: number, spellSlots: Record<string, SpellSlotLevel>) => void;
+  onRest: (characterId: number, kind: 'short' | 'long') => void;
+}
+
+function abilityMod(score: number): string {
+  const m = Math.floor((score - 10) / 2);
+  return m >= 0 ? `+${m}` : `${m}`;
+}
+
+export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
+  character,
+  events,
+  messages,
+  onAdjustHp,
+  onEditCharacter,
+  onRollExpression,
+  onToggleInspiration,
+  onUpdateSpellSlots,
+  onRest,
+}) => {
+  const [tab, setTab] = useState<'sheet' | 'diary' | 'log'>('log');
+
+  return (
+    <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800">
+      <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
+        {[
+          { id: 'log', label: 'Tavolo', icon: MessageSquare },
+          { id: 'sheet', label: 'Scheda PG', icon: User },
+          { id: 'diary', label: 'Diario', icon: BookOpen },
+        ].map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id as typeof tab)}
+              className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
+                active
+                  ? 'border-sky-400 text-sky-300 bg-slate-950/50'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {tab === 'log' && (
+          <div className="space-y-2">
+            {messages.map((m) => {
+              const isWhisper = Boolean(m.metadata?.isWhisper);
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-xl border p-2.5 text-xs ${
+                    isWhisper
+                      ? 'border-violet-500/50 bg-violet-950/30'
+                      : m.source === 'director'
+                        ? 'border-rose-500/45 bg-rose-950/25'
+                        : m.source === 'dice'
+                          ? 'border-amber-500/35 bg-amber-950/20'
+                          : m.source === 'voice'
+                            ? 'border-emerald-500/25 bg-emerald-950/15'
+                            : 'border-slate-800 bg-slate-950/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+                    <span className="font-bold text-slate-200">
+                      {m.senderName}
+                      {isWhisper && (
+                        <span className="ml-1.5 text-violet-300">
+                          → {String(m.metadata?.whisperToName ?? 'Privato')}
+                        </span>
+                      )}
+                    </span>
+                    <span className="uppercase">{isWhisper ? 'SUSSURRO' : m.source}</span>
+                  </div>
+                  <div className="text-slate-200 leading-relaxed">{m.content}</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {tab === 'sheet' && character && (
+          <div className="space-y-4">
+            <div className="grimoire-card rounded-xl p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-bold text-slate-100 truncate">{character.name}</h3>
+                  <p className="text-xs text-slate-400">
+                    {character.race} • {character.charClass} Lv.{character.level}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => onEditCharacter(character)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-400 p-1.5 text-amber-300 cursor-pointer"
+                    title="Modifica Scheda PG"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-bold text-sky-300">
+                    <Shield className="h-3.5 w-3.5" /> CA {character.ac}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between rounded-lg bg-slate-900 px-3 py-2">
+                <span className="text-xs text-slate-300 font-semibold">Punti Ferita</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => onAdjustHp(character.id, character.hp - 1)}
+                    className="rounded bg-slate-800 p-1 text-rose-300 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="font-mono-num text-sm font-bold text-emerald-400 min-w-[54px] text-center">
+                    {character.hp}/{character.maxHp}
+                  </span>
+                  <button
+                    onClick={() => onAdjustHp(character.id, character.hp + 1)}
+                    className="rounded bg-slate-800 p-1 text-emerald-300 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-3 grid grid-cols-6 gap-1.5 text-center">
+                {Object.entries(character.stats).map(([k, v]) => {
+                  const mod = abilityMod(v);
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => onRollExpression(`/r 1d20${mod === '+0' ? '' : mod}`)}
+                      className="rounded-lg border border-slate-800 bg-slate-900 hover:border-amber-500/60 hover:bg-slate-800 py-1.5 transition cursor-pointer"
+                      title={`Clicca per tirare ${k.toUpperCase()} (${mod})`}
+                    >
+                      <div className="text-[9px] uppercase text-slate-400">{k}</div>
+                      <div className="font-mono-num text-xs font-bold text-slate-100">{v}</div>
+                      <div className="font-mono-num text-[10px] text-amber-300">{mod}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Ispirazione & Riposo */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/80 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onToggleInspiration(character.id, !character.inspiration)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-semibold cursor-pointer ${
+                    character.inspiration
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-800 bg-slate-900 text-slate-400'
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${character.inspiration ? 'fill-amber-400 text-amber-400' : ''}`} />
+                  Ispirazione
+                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onRest(character.id, 'short')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:border-emerald-500/50 px-2 py-1 text-slate-300 cursor-pointer"
+                    title="Riposo Breve (+25% HP)"
+                  >
+                    <Coffee className="h-3 w-3 text-emerald-400" /> Breve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRest(character.id, 'long')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:border-sky-500/50 px-2 py-1 text-slate-300 cursor-pointer"
+                    title="Riposo Lungo (HP max, reset slot)"
+                  >
+                    <Flame className="h-3 w-3 text-amber-400" /> Lungo
+                  </button>
+                </div>
+              </div>
+
+              {/* Slot Incantesimi Cliccabili */}
+              {Object.values(character.spellSlots ?? {}).some((s) => s.max > 0) && (
+                <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 space-y-1.5 text-[11px]">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Slot Incantesimi
+                  </div>
+                  {Object.entries(character.spellSlots)
+                    .filter(([, val]) => val.max > 0)
+                    .map(([lvl, val]) => (
+                      <div key={lvl} className="flex items-center justify-between">
+                        <span className="text-slate-300">Livello {lvl}</span>
+                        <div className="flex gap-1.5">
+                          {Array.from({ length: val.max }).map((_, i) => {
+                            const isUsed = i < val.used;
+                            return (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => {
+                                  const nextUsed = isUsed ? i : i + 1;
+                                  onUpdateSpellSlots(character.id, {
+                                    ...character.spellSlots,
+                                    [lvl]: { max: val.max, used: nextUsed },
+                                  });
+                                }}
+                                className={`h-3.5 w-3.5 rounded-full border transition cursor-pointer ${
+                                  isUsed
+                                    ? 'border-slate-700 bg-slate-900'
+                                    : 'border-sky-400 bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.5)]'
+                                }`}
+                                title={isUsed ? 'Ripristina slot' : 'Consuma slot'}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {character.conditions.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1">
+                  {character.conditions.map((c) => (
+                    <span
+                      key={c}
+                      className="rounded bg-purple-500/20 border border-purple-500/35 px-2 py-0.5 text-[10px] text-purple-200"
+                    >
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {character.spells.length > 0 && (
+              <div className="grimoire-card rounded-xl p-3.5 space-y-1.5">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" /> Incantesimi &amp; Capacità
+                </h4>
+                <div className="flex flex-wrap gap-1.5">
+                  {character.spells.map((sp, i) => (
+                    <span
+                      key={i}
+                      className="rounded-lg border border-sky-500/30 bg-sky-950/35 px-2 py-0.5 text-[11px] text-sky-200"
+                    >
+                      {sp}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5 space-y-2 text-xs">
+              <h4 className="font-bold uppercase tracking-wider text-amber-300 text-[11px]">
+                Profilo di Coerenza
+              </h4>
+              <p><strong className="text-slate-200">Tratti:</strong> <span className="text-slate-300">{character.traits}</span></p>
+              <p><strong className="text-slate-200">Ideali:</strong> <span className="text-slate-300">{character.ideals}</span></p>
+              <p><strong className="text-slate-200">Legami:</strong> <span className="text-slate-300">{character.bonds}</span></p>
+              <p><strong className="text-slate-200">Difetti:</strong> <span className="text-slate-300">{character.flaws}</span></p>
+              {character.oaths && (
+                <p><strong className="text-amber-300">Giuramenti:</strong> <span className="text-amber-100">{character.oaths}</span></p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Inventario</h4>
+              <ul className="space-y-1 text-xs text-slate-300">
+                {character.inventory.map((item, idx) => (
+                  <li key={idx} className="flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
+        {tab === 'diary' && (
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Diario della Campagna
+            </h3>
+            {events.map((ev) => (
+              <div
+                key={ev.id}
+                className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-200 leading-relaxed"
+              >
+                {ev.summary}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

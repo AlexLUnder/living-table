@@ -1,0 +1,38 @@
+services:
+  living-table:
+    build: .
+    container_name: living-table
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+    environment:
+      - PORT=3001
+      - DB_PATH=/app/data/living-table.db
+      - GENERATED_DIR=/app/data/generated
+      - AUDIO_DIR=/app/public/audio
+      - OLLAMA_FAST_URL=http://host.docker.internal:11434
+      - WHISPER_URL=http://faster-whisper:8000
+      - TTS_URL=${TTS_URL:-http://faster-whisper:8000}
+    volumes:
+      - ./data:/app/data
+      - ./audio:/app/public/audio
+    depends_on:
+      - faster-whisper
+
+  faster-whisper:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    container_name: living-table-whisper
+    restart: unless-stopped
+    environment:
+      - WHISPER__MODEL=Systran/faster-whisper-small
+      - WHISPER__INFERENCE_DEVICE=cpu
+      - WHISPER__COMPUTE_TYPE=int8
+    volumes:
+      - whisper-cache:/home/ubuntu/.cache/huggingface
+
+volumes:
+  whisper-cache:

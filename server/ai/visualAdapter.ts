@@ -1,0 +1,210 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { config } from '../config.js';
+import type { AudioMusic } from '../types.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface VisualGenRequest {
+  campaignTitle: string;
+  stylePrompt: string;
+  loraName: string;
+  prompt: string;
+  locationName: string;
+  mood: AudioMusic;
+  referencePaths?: string[];
+  kind: 'scene' | 'blind_drop' | 'portrait' | 'map';
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function moodPalette(mood: AudioMusic, kind: VisualGenRequest['kind']): [string, string, string] {
+  if (kind === 'blind_drop') return ['#2a080c', '#7f1d1d', '#f59e0b'];
+  switch (mood) {
+    case 'tavern':
+      return ['#1c1008', '#78350f', '#fbbf24'];
+    case 'combat':
+    case 'boss':
+      return ['#1f070a', '#991b1b', '#fb923c'];
+    case 'mystery':
+      return ['#09121e', '#1e3a5f', '#38bdf8'];
+    case 'tension':
+      return ['#180b1f', '#581c87', '#f43f5e'];
+    case 'sad':
+      return ['#0f172a', '#334155', '#94a3b8'];
+    default:
+      return ['#0c1916', '#115e59', '#34d399'];
+  }
+}
+
+function createAtmosphericSvg(req: VisualGenRequest): string {
+  const [c1, c2, accent] = moodPalette(req.mood, req.kind);
+  const title = escapeXml(req.locationName || req.campaignTitle);
+  const subtitle = escapeXml(req.prompt.slice(0, 115) + (req.prompt.length > 115 ? '...' : ''));
+  const badge = req.kind === 'blind_drop' ? 'EVENTO IMPREVISTO' : req.kind.toUpperCase();
+
+  if (req.kind === 'map') {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 768" width="1280" height="768">
+  <rect width="1280" height="768" fill="#181512" />
+  <rect x="70" y="60" width="1140" height="648" rx="14" fill="#29231d" stroke="#57483a" stroke-width="10" />
+  <rect x="420" y="60" width="440" height="260" fill="#322a23" stroke="#57483a" stroke-width="6" />
+  <rect x="110" y="390" width="380" height="270" fill="#231e19" stroke="#57483a" stroke-width="6" />
+  <rect x="790" y="360" width="360" height="300" fill="#24201b" stroke="#57483a" stroke-width="6" />
+  <circle cx="640" cy="490" r="56" fill="#3a2f26" stroke="${accent}" stroke-opacity="0.45" stroke-width="3" />
+  <rect x="520" y="130" width="240" height="65" rx="8" fill="#4b3624" />
+  <text x="640" y="42" text-anchor="middle" font-family="Georgia, serif" font-size="18" fill="${accent}">${title} (Mappa Tattica)</text>
+</svg>`;
+  }
+
+  if (req.kind === 'portrait') {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 768" width="768" height="768">
+  <defs>
+    <radialGradient id="pglow" cx="50%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="${c1}" />
+    </radialGradient>
+  </defs>
+  <rect width="768" height="768" fill="url(#pglow)" />
+  <circle cx="384" cy="295" r="115" fill="#1e293b" stroke="${accent}" stroke-width="4" />
+  <path d="M185,768 C195,510 573,510 583,768 Z" fill="#0f172a" stroke="${accent}" stroke-width="3" />
+  <text x="384" y="705" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="bold" fill="#f8fafc">${title}</text>
+</svg>`;
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${c1}" />
+      <stop offset="65%" stop-color="${c2}" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#07090d" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0" />
+    </radialGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="18" /></filter>
+  </defs>
+  <rect width="1280" height="720" fill="url(#sky)" />
+  <circle cx="640" cy="295" r="340" fill="url(#glow)" />
+  <circle cx="640" cy="240" r="74" fill="${accent}" opacity="0.16" filter="url(#blur)" />
+  <circle cx="640" cy="240" r="44" fill="${accent}" opacity="0.22" />
+  <path d="M0,560 L140,460 L260,515 L410,390 L530,490 L640,350 L780,470 L920,405 L1080,495 L1280,430 L1280,720 L0,720 Z" fill="#090b10" opacity="0.88" />
+  <path d="M0,610 Q320,565 640,605 T1280,585 L1280,720 L0,720 Z" fill="#050608" />
+  <g opacity="0.22" stroke="${accent}" stroke-width="1.2" fill="none">
+    <circle cx="640" cy="240" r="115" stroke-dasharray="6 10" />
+    <circle cx="640" cy="240" r="165" stroke-dasharray="2 14" />
+  </g>
+  <rect x="44" y="40" rx="6" width="190" height="28" fill="#090b10" fill-opacity="0.75" stroke="${accent}" stroke-opacity="0.45" />
+  <text x="139" y="59" text-anchor="middle" font-family="Georgia, serif" font-size="12" letter-spacing="2" fill="${accent}">${escapeXml(badge)}</text>
+  <text x="640" y="625" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="bold" fill="#f8fafc">${title}</text>
+  <text x="640" y="662" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15" fill="#cbd5e1" opacity="0.85">${subtitle}</text>
+</svg>`;
+}
+
+async function generateViaMock(req: VisualGenRequest, id: string): Promise<string> {
+  const filename = `${id}.svg`;
+  const target = path.join(config.generatedDir, filename);
+  fs.writeFileSync(target, createAtmosphericSvg(req), 'utf-8');
+  return `/generated/${filename}`;
+}
+
+async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  const fullPrompt =
+    req.kind === 'map'
+      ? `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion. ${req.prompt}`
+      : req.stylePrompt.trim()
+        ? `${req.stylePrompt.trim()}. ${req.prompt}`
+        : req.prompt;
+  try {
+    const res = await fetch(`${config.gpuNodeFluxHttpUrl}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: fullPrompt,
+        lora_name: req.loraName.trim() ? req.loraName.trim() : null,
+        reference_images: req.referencePaths ?? [],
+        width: req.kind === 'portrait' ? 768 : 1280,
+        height: req.kind === 'portrait' ? 768 : req.kind === 'map' ? 768 : 720,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`FLUX HTTP ${res.status}`);
+
+    const data = (await res.json()) as { image_base64?: string };
+    if (!data.image_base64) throw new Error('Missing image_base64 in FLUX HTTP response');
+
+    const filename = `${id}.png`;
+    fs.writeFileSync(path.join(config.generatedDir, filename), Buffer.from(data.image_base64, 'base64'));
+    return `/generated/${filename}`;
+  } catch (err) {
+    clearTimeout(timer);
+    console.warn('[VisualAdapter:http] Fallback su Mock SVG:', err instanceof Error ? err.message : err);
+    return generateViaMock(req, id);
+  }
+}
+
+async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string> {
+  const tmpDir = path.join(config.generatedDir, `job-${id}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const reqFile = path.join(tmpDir, 'richieste.json');
+  const remoteTarget = `${config.gpuNodeSshUser}@${config.gpuNodeSshHost}`;
+
+  const payload = {
+    job_id: id,
+    prompt: `${req.stylePrompt}. ${req.prompt}`,
+    lora_name: req.loraName,
+    width: req.kind === 'portrait' ? 768 : 1280,
+    height: req.kind === 'portrait' ? 768 : 720,
+    references: req.referencePaths ?? [],
+  };
+  fs.writeFileSync(reqFile, JSON.stringify(payload, null, 2), 'utf-8');
+
+  try {
+    const remoteDir = `${config.gpuNodeJobWorkdir}/${id}`;
+    await execFileAsync('ssh', [remoteTarget, `powershell -Command "New-Item -ItemType Directory -Force -Path '${remoteDir}'"`], {
+      timeout: 15000,
+    });
+    await execFileAsync('scp', [reqFile, `${remoteTarget}:${remoteDir}/richieste.json`], { timeout: 15000 });
+    await execFileAsync(
+      'ssh',
+      [remoteTarget, `powershell -Command "python '${config.gpuNodeJobScript}' --job-dir '${remoteDir}'"`],
+      { timeout: 120000 }
+    );
+    const localPng = path.join(config.generatedDir, `${id}.png`);
+    await execFileAsync('scp', [`${remoteTarget}:${remoteDir}/output.png`, localPng], { timeout: 20000 });
+    if (fs.existsSync(localPng)) {
+      return `/generated/${id}.png`;
+    }
+    throw new Error('output.png non trovato dopo run_job.py');
+  } catch (err) {
+    console.warn('[VisualAdapter:ssh] Fallback su Mock SVG:', err instanceof Error ? err.message : err);
+    return generateViaMock(req, id);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function generateSceneImage(req: VisualGenRequest): Promise<string> {
+  fs.mkdirSync(config.generatedDir, { recursive: true });
+  const id = `${req.kind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+  if (config.visualAdapter === 'http') {
+    return generateViaHttp(req, id);
+  }
+  if (config.visualAdapter === 'ssh') {
+    return generateViaSsh(req, id);
+  }
+  return generateViaMock(req, id);
+}

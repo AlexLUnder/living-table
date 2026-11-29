@@ -1,0 +1,426 @@
+export type Role = 'dm' | 'player';
+
+export type AudioMusic = 'calm' | 'tavern' | 'mystery' | 'tension' | 'combat' | 'boss' | 'sad';
+export type AudioAmbience = 'none' | 'rain' | 'fireplace' | 'forest_night' | 'dungeon_drips' | 'crowd' | 'wind';
+export type AudioSfx =
+  | 'sword_clash'
+  | 'thunder'
+  | 'door_creak'
+  | 'dice_crit'
+  | 'dice_fumble'
+  | 'heartbeat'
+  | 'magic_cast'
+  | 'blind_drop';
+
+export type AudioMode = 'auto' | 'suggest' | 'manual';
+export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'offline';
+export type StageMode = 'scene' | 'map';
+
+export interface AudioState {
+  mode: AudioMode;
+  music: AudioMusic;
+  ambience: AudioAmbience;
+  sfx?: AudioSfx;
+  reason?: string;
+}
+
+export interface Campaign {
+  id: number;
+  title: string;
+  setting: string;
+  stylePrompt: string;
+  loraName: string;
+  chaosLevel: number;
+  tension: number;
+  activeLocationId: number | null;
+  stageMode: StageMode;
+  audioMode: AudioMode;
+  currentMusic: AudioMusic;
+  currentAmbience: AudioAmbience;
+  currentSessionNumber: number;
+  combatActive: boolean;
+  combatRound: number;
+  combatTurnIndex: number;
+  hasDmPin: boolean;
+  dmNotes: string;
+}
+
+export interface SpellSlotLevel {
+  max: number;
+  used: number;
+}
+
+export interface Character {
+  id: number;
+  campaignId: number;
+  name: string;
+  playerName: string;
+  race: string;
+  charClass: string;
+  level: number;
+  hp: number;
+  maxHp: number;
+  ac: number;
+  inspiration: boolean;
+  stats: { str: number; dex: number; con: number; int: number; wis: number; cha: number };
+  inventory: string[];
+  spells: string[];
+  spellSlots: Record<string, SpellSlotLevel>;
+  conditions: string[];
+  traits: string;
+  ideals: string;
+  bonds: string;
+  flaws: string;
+  oaths: string;
+  secrets: string;
+  referenceImagePath: string | null;
+}
+
+export interface Npc {
+  id: number;
+  campaignId: number;
+  name: string;
+  role: string;
+  personality: string;
+  goals: string;
+  secrets?: string;
+  status: 'vivo' | 'ferito' | 'ostile' | 'morto' | 'disperso';
+  voiceId: string;
+  locationId: number | null;
+  attitudeByPc: Record<string, number>;
+  referenceImagePath: string | null;
+}
+
+export interface Location {
+  id: number;
+  campaignId: number;
+  name: string;
+  description: string;
+  mood: AudioMusic;
+  ambience: AudioAmbience;
+  imageUrl: string | null;
+  mapImageUrl: string | null;
+  gridCols: number;
+  gridRows: number;
+  fogEnabled: boolean;
+  fogRevealed: string[];
+}
+
+export interface MapToken {
+  id: number;
+  campaignId: number;
+  locationId: number;
+  entityType: 'pc' | 'npc' | 'monster';
+  entityId: number | null;
+  label: string;
+  x: number;
+  y: number;
+  sizeCells: number;
+  color: string;
+  hp: number;
+  maxHp: number;
+  ac: number;
+  imageUrl: string | null;
+  hiddenFromPlayers: boolean;
+}
+
+export interface MapAoeTemplate {
+  id: string;
+  locationId: number;
+  shape: 'circle' | 'cone' | 'line';
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  radiusCells: number;
+  color: string;
+  label: string;
+}
+
+export interface AudioLibrary {
+  music: Record<string, string>;
+  ambience: Record<string, string>;
+  sfx: Record<string, string>;
+}
+
+export interface PlotThread {
+  id: number;
+  campaignId: number;
+  title: string;
+  description: string;
+  urgency: number;
+  status: 'active' | 'dormant' | 'resolved';
+  linkedEntities: string[];
+}
+
+export interface CanonicalEvent {
+  id: number;
+  campaignId: number;
+  sessionNumber: number;
+  summary: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface SacredRail {
+  id: number;
+  campaignId: number;
+  ruleText: string;
+  enabled: boolean;
+}
+
+export interface PendingProposal {
+  id: number;
+  campaignId: number;
+  type: 'canonical_fact' | 'npc_attitude' | 'plot_thread' | 'pc_status';
+  title: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  campaignId: number;
+  senderName: string;
+  senderRole: Role;
+  characterId: number | null;
+  source: 'chat' | 'voice' | 'dice' | 'system' | 'director';
+  content: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface WhisperCard {
+  id: string;
+  category: 'Ambientale' | 'Sociale' | 'Ritorno dal Passato';
+  title: string;
+  description: string;
+  dmNote: string;
+  linkedThread?: string;
+  suggestedSfx?: AudioSfx;
+}
+
+export interface BlindDropPublic {
+  id: string;
+  title: string;
+  publicDescription: string;
+  sfx: AudioSfx;
+  musicMood: AudioMusic;
+  imageUrl: string | null;
+  imagePending: boolean;
+  createdAt: string;
+}
+
+export interface BlindDropDmAnchor {
+  id: string;
+  whyNow: string;
+  linkedThread: string;
+  exits: string[];
+}
+
+export interface CoherenceAlert {
+  id: string;
+  characterName: string;
+  traitOrOath: string;
+  note: string;
+  suggestion: string;
+  createdAt: string;
+}
+
+export interface NodeServiceHealth {
+  online: boolean;
+  label: string;
+  detail: string;
+}
+
+export interface CombatEntry {
+  id: number;
+  campaignId: number;
+  locationId: number;
+  tokenId: number | null;
+  name: string;
+  initiative: number;
+  hp: number;
+  maxHp: number;
+  ac: number;
+  conditions: string[];
+  isPlayer: boolean;
+  hiddenFromPlayers: boolean;
+}
+
+export interface ThreadUpdateProposal {
+  title: string;
+  action: 'update' | 'new' | 'resolve';
+  detail: string;
+}
+
+export interface SessionRecap {
+  id: number;
+  campaignId: number;
+  sessionNumber: number;
+  title: string;
+  narrativeRecap: string;
+  keyDecisions: string[];
+  threadUpdates: ThreadUpdateProposal[];
+  createdAt: string;
+}
+
+export interface TtsPlayEvent {
+  id: string;
+  speakerName: string;
+  text: string;
+  voiceId: string;
+  audioUrl: string | null;
+  mode: 'audio' | 'browser_speech';
+}
+
+export interface SourceDocument {
+  id: number;
+  campaignId: number;
+  title: string;
+  filename: string;
+  mimeType: string;
+  charCount: number;
+  chunkCount: number;
+  createdAt: string;
+}
+
+export interface SourceChunk {
+  id: number;
+  documentId: number;
+  campaignId: number;
+  chunkIndex: number;
+  chapterTitle: string;
+  content: string;
+}
+
+export interface CampaignMonster {
+  id: number;
+  campaignId: number;
+  name: string;
+  cr: string;
+  hp: number;
+  ac: number;
+  sizeCells: number;
+  color: string;
+  attacks: string;
+  abilities: string;
+  notes: string;
+  imageUrl: string | null;
+  sourceDocId: number | null;
+}
+
+export type CampaignItemType = 'arma' | 'armatura' | 'pozione' | 'oggetto_magico' | 'indizio' | 'tesoro';
+
+export interface CampaignItem {
+  id: number;
+  campaignId: number;
+  name: string;
+  itemType: CampaignItemType;
+  rarity: string;
+  description: string;
+  dmSecret?: string;
+  assignedCharacterId: number | null;
+  revealedToPlayers: boolean;
+  sourceDocId: number | null;
+}
+
+export type RelationType = 'alleato' | 'rivale' | 'segreto' | 'famiglia' | 'debito' | 'nemico' | 'fazione';
+
+export interface EntityRelation {
+  id: number;
+  campaignId: number;
+  sourceName: string;
+  targetName: string;
+  relationType: RelationType;
+  description: string;
+  secretDm?: boolean;
+}
+
+export interface SessionPlanBeat {
+  id: number;
+  campaignId: number;
+  sessionNumber: number;
+  orderIndex: number;
+  title: string;
+  summary: string;
+  locationId: number | null;
+  monsterNames: string[];
+  itemNames: string[];
+  status: 'planned' | 'active' | 'done';
+  dmNotes: string;
+}
+
+export interface PrepExtractionBundle {
+  locations: Array<{ name: string; description: string; mood: AudioMusic; ambience: AudioAmbience }>;
+  npcs: Array<{ name: string; role: string; personality: string; goals: string; secrets: string }>;
+  relations: Array<{
+    sourceName: string;
+    targetName: string;
+    relationType: RelationType;
+    description: string;
+    secretDm: boolean;
+  }>;
+  monsters: Array<{
+    name: string;
+    cr: string;
+    hp: number;
+    ac: number;
+    sizeCells: number;
+    attacks: string;
+    abilities: string;
+    notes: string;
+  }>;
+  items: Array<{
+    name: string;
+    itemType: CampaignItemType;
+    rarity: string;
+    description: string;
+    dmSecret: string;
+  }>;
+  plotThreads: Array<{ title: string; description: string; urgency: number }>;
+  sessionBeats: Array<{
+    title: string;
+    summary: string;
+    locationName?: string;
+    monsterNames: string[];
+    itemNames: string[];
+    dmNotes: string;
+  }>;
+}
+
+export interface NodeHealth {
+  localOllama: NodeServiceHealth;
+  gpuNodeOllama: NodeServiceHealth;
+  whisperStt: NodeServiceHealth;
+  gpuNodeFlux: NodeServiceHealth;
+  localTts: NodeServiceHealth;
+  gpuNodeStatus: GpuNodeStatus;
+}
+
+export interface CampaignSnapshot {
+  campaign: Campaign;
+  characters: Character[];
+  npcs: Npc[];
+  locations: Location[];
+  mapTokens: MapToken[];
+  combatEntries: CombatEntry[];
+  sessionRecaps: SessionRecap[];
+  sourceDocuments: SourceDocument[];
+  campaignMonsters: CampaignMonster[];
+  campaignItems: CampaignItem[];
+  entityRelations: EntityRelation[];
+  sessionPlanBeats: SessionPlanBeat[];
+  plotThreads: PlotThread[];
+  canonicalEvents: CanonicalEvent[];
+  sacredRails: SacredRail[];
+  pendingProposals: PendingProposal[];
+  messages: ChatMessage[];
+}
+
+export interface PresenceMember {
+  displayName: string;
+  role: Role;
+  characterId: number | null;
+}

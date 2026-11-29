@@ -1,0 +1,2499 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { config } from './config.js';
+import type {
+  AudioAmbience,
+  AudioMode,
+  AudioMusic,
+  Campaign,
+  CampaignItem,
+  CampaignItemType,
+  CampaignMonster,
+  CampaignSnapshot,
+  CanonicalEvent,
+  Character,
+  CharacterStats,
+  ChatMessage,
+  CombatEntry,
+  EntityRelation,
+  Location,
+  MapToken,
+  Npc,
+  PendingProposal,
+  PlotThread,
+  PrepExtractionBundle,
+  ProposalType,
+  RelationType,
+  Role,
+  SacredRail,
+  SessionPlanBeat,
+  SessionRecap,
+  SourceChunk,
+  SourceDocument,
+  SpellSlotLevel,
+  StageMode,
+  ThreadUpdateProposal,
+} from './types.js';
+
+fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
+fs.mkdirSync(config.generatedDir, { recursive: true });
+
+export const db = new DatabaseSync(config.dbPath);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS campaigns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    setting TEXT NOT NULL,
+    style_prompt TEXT NOT NULL,
+    lora_name TEXT NOT NULL DEFAULT '',
+    chaos_level INTEGER NOT NULL DEFAULT 3,
+    tension INTEGER NOT NULL DEFAULT 25,
+    active_location_id INTEGER,
+    stage_mode TEXT NOT NULL DEFAULT 'scene',
+    audio_mode TEXT NOT NULL DEFAULT 'auto',
+    current_music TEXT NOT NULL DEFAULT 'tavern',
+    current_ambience TEXT NOT NULL DEFAULT 'fireplace',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS locations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    mood TEXT NOT NULL DEFAULT 'tavern',
+    ambience TEXT NOT NULL DEFAULT 'fireplace',
+    image_url TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS characters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    player_name TEXT NOT NULL,
+    race TEXT NOT NULL,
+    char_class TEXT NOT NULL,
+    level INTEGER NOT NULL DEFAULT 3,
+    hp INTEGER NOT NULL,
+    max_hp INTEGER NOT NULL,
+    ac INTEGER NOT NULL,
+    stats_json TEXT NOT NULL,
+    inventory_json TEXT NOT NULL,
+    conditions_json TEXT NOT NULL DEFAULT '[]',
+    traits TEXT NOT NULL,
+    ideals TEXT NOT NULL,
+    bonds TEXT NOT NULL,
+    flaws TEXT NOT NULL,
+    oaths TEXT NOT NULL DEFAULT '',
+    secrets TEXT NOT NULL DEFAULT '',
+    reference_image_path TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS npcs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    personality TEXT NOT NULL,
+    goals TEXT NOT NULL,
+    secrets TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'vivo',
+    location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+    attitude_by_pc_json TEXT NOT NULL DEFAULT '{}',
+    reference_image_path TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS plot_threads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    urgency INTEGER NOT NULL DEFAULT 3,
+    status TEXT NOT NULL DEFAULT 'active',
+    linked_entities_json TEXT NOT NULL DEFAULT '[]'
+  );
+
+  CREATE TABLE IF NOT EXISTS canonical_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    session_number INTEGER NOT NULL DEFAULT 1,
+    summary TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    embedding_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS sacred_rails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    rule_text TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+  );
+
+  CREATE TABLE IF NOT EXISTS pending_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    sender_name TEXT NOT NULL,
+    sender_role TEXT NOT NULL,
+    character_id INTEGER,
+    source TEXT NOT NULL DEFAULT 'chat',
+    content TEXT NOT NULL,
+    metadata_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS map_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+    entity_type TEXT NOT NULL DEFAULT 'monster',
+    entity_id INTEGER,
+    label TEXT NOT NULL,
+    x INTEGER NOT NULL DEFAULT 5,
+    y INTEGER NOT NULL DEFAULT 5,
+    size_cells INTEGER NOT NULL DEFAULT 1,
+    color TEXT NOT NULL DEFAULT '#38bdf8',
+    hp INTEGER NOT NULL DEFAULT 20,
+    max_hp INTEGER NOT NULL DEFAULT 20,
+    image_url TEXT,
+    hidden_from_players INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS combat_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+    token_id INTEGER,
+    name TEXT NOT NULL,
+    initiative INTEGER NOT NULL DEFAULT 10,
+    hp INTEGER NOT NULL DEFAULT 20,
+    max_hp INTEGER NOT NULL DEFAULT 20,
+    ac INTEGER NOT NULL DEFAULT 14,
+    conditions_json TEXT NOT NULL DEFAULT '[]',
+    is_player INTEGER NOT NULL DEFAULT 0,
+    hidden_from_players INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS session_recaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    session_number INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL,
+    narrative_recap TEXT NOT NULL,
+    key_decisions_json TEXT NOT NULL DEFAULT '[]',
+    thread_updates_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS source_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS source_chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES source_documents(id) ON DELETE CASCADE,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL DEFAULT 0,
+    chapter_title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    embedding_json TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS campaign_monsters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    cr TEXT NOT NULL DEFAULT '1',
+    hp INTEGER NOT NULL DEFAULT 22,
+    ac INTEGER NOT NULL DEFAULT 13,
+    size_cells INTEGER NOT NULL DEFAULT 1,
+    color TEXT NOT NULL DEFAULT '#ef4444',
+    attacks TEXT NOT NULL DEFAULT '',
+    abilities TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    image_url TEXT,
+    source_doc_id INTEGER REFERENCES source_documents(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS campaign_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    item_type TEXT NOT NULL DEFAULT 'oggetto_magico',
+    rarity TEXT NOT NULL DEFAULT 'Comune',
+    description TEXT NOT NULL DEFAULT '',
+    dm_secret TEXT NOT NULL DEFAULT '',
+    assigned_character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+    revealed_to_players INTEGER NOT NULL DEFAULT 0,
+    source_doc_id INTEGER REFERENCES source_documents(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS entity_relations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    source_name TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    relation_type TEXT NOT NULL DEFAULT 'alleato',
+    description TEXT NOT NULL DEFAULT '',
+    secret_dm INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS session_plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    session_number INTEGER NOT NULL DEFAULT 1,
+    order_index INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+    monster_names_json TEXT NOT NULL DEFAULT '[]',
+    item_names_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'planned',
+    dm_notes TEXT NOT NULL DEFAULT ''
+  );
+`);
+
+function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('campaigns', 'current_session_number', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('campaigns', 'combat_active', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('campaigns', 'combat_round', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('campaigns', 'combat_turn_index', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('campaigns', 'dm_pin', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('campaigns', 'dm_notes', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('characters', 'spells_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('characters', 'inspiration', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn(
+  'characters',
+  'spell_slots_json',
+  'TEXT NOT NULL DEFAULT \'{"1":{"max":2,"used":0},"2":{"max":1,"used":0},"3":{"max":0,"used":0}}\''
+);
+ensureColumn('npcs', 'voice_id', "TEXT NOT NULL DEFAULT 'npc_neutral'");
+ensureColumn('locations', 'map_image_url', 'TEXT');
+ensureColumn('locations', 'grid_cols', 'INTEGER NOT NULL DEFAULT 22');
+ensureColumn('locations', 'grid_rows', 'INTEGER NOT NULL DEFAULT 14');
+ensureColumn('locations', 'fog_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('locations', 'fog_revealed_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('map_tokens', 'ac', 'INTEGER NOT NULL DEFAULT 13');
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+type Row = Record<string, unknown>;
+
+function mapCampaign(r: Row, includeSecrets = false): Campaign {
+  const effectivePin = String(r.dm_pin ?? '').trim() || config.dmPin;
+  return {
+    id: Number(r.id),
+    title: String(r.title),
+    setting: String(r.setting),
+    stylePrompt: String(r.style_prompt),
+    loraName: String(r.lora_name ?? ''),
+    chaosLevel: Number(r.chaos_level),
+    tension: Number(r.tension),
+    activeLocationId: r.active_location_id === null ? null : Number(r.active_location_id),
+    stageMode: (r.stage_mode as StageMode) ?? 'scene',
+    audioMode: (r.audio_mode as AudioMode) ?? 'auto',
+    currentMusic: (r.current_music as AudioMusic) ?? 'tavern',
+    currentAmbience: (r.current_ambience as AudioAmbience) ?? 'fireplace',
+    currentSessionNumber: Number(r.current_session_number ?? 1),
+    combatActive: Boolean(r.combat_active),
+    combatRound: Number(r.combat_round ?? 1),
+    combatTurnIndex: Number(r.combat_turn_index ?? 0),
+    hasDmPin: Boolean(effectivePin),
+    dmNotes: includeSecrets ? String(r.dm_notes ?? '') : '',
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapLocation(r: Row): Location {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    name: String(r.name),
+    description: String(r.description),
+    mood: (r.mood as AudioMusic) ?? 'tavern',
+    ambience: (r.ambience as AudioAmbience) ?? 'fireplace',
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    mapImageUrl: r.map_image_url ? String(r.map_image_url) : null,
+    gridCols: Number(r.grid_cols ?? 22),
+    gridRows: Number(r.grid_rows ?? 14),
+    fogEnabled: Boolean(r.fog_enabled),
+    fogRevealed: parseJson<string[]>(r.fog_revealed_json, []),
+  };
+}
+
+function mapToken(r: Row): MapToken {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    locationId: Number(r.location_id),
+    entityType: (r.entity_type as MapToken['entityType']) ?? 'monster',
+    entityId: r.entity_id === null ? null : Number(r.entity_id),
+    label: String(r.label),
+    x: Number(r.x),
+    y: Number(r.y),
+    sizeCells: Number(r.size_cells ?? 1),
+    color: String(r.color ?? '#38bdf8'),
+    hp: Number(r.hp ?? 20),
+    maxHp: Number(r.max_hp ?? 20),
+    ac: Number(r.ac ?? 13),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    hiddenFromPlayers: Boolean(r.hidden_from_players),
+  };
+}
+
+function mapCharacter(r: Row, includeSecrets: boolean): Character {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    name: String(r.name),
+    playerName: String(r.player_name),
+    race: String(r.race),
+    charClass: String(r.char_class),
+    level: Number(r.level),
+    hp: Number(r.hp),
+    maxHp: Number(r.max_hp),
+    ac: Number(r.ac),
+    inspiration: Boolean(r.inspiration),
+    stats: parseJson(r.stats_json, { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 }),
+    inventory: parseJson<string[]>(r.inventory_json, []),
+    spells: parseJson<string[]>(r.spells_json, []),
+    spellSlots: parseJson<Record<string, SpellSlotLevel>>(r.spell_slots_json, {
+      '1': { max: 2, used: 0 },
+      '2': { max: 1, used: 0 },
+      '3': { max: 0, used: 0 },
+    }),
+    conditions: parseJson<string[]>(r.conditions_json, []),
+    traits: String(r.traits),
+    ideals: String(r.ideals),
+    bonds: String(r.bonds),
+    flaws: String(r.flaws),
+    oaths: String(r.oaths ?? ''),
+    secrets: includeSecrets ? String(r.secrets ?? '') : '',
+    referenceImagePath: r.reference_image_path ? String(r.reference_image_path) : null,
+  };
+}
+
+function mapNpc(r: Row, includeSecrets: boolean): Npc {
+  const base: Npc = {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    name: String(r.name),
+    role: String(r.role),
+    personality: String(r.personality),
+    goals: String(r.goals),
+    status: (r.status as Npc['status']) ?? 'vivo',
+    voiceId: String(r.voice_id ?? 'npc_neutral'),
+    locationId: r.location_id === null ? null : Number(r.location_id),
+    attitudeByPc: parseJson<Record<string, number>>(r.attitude_by_pc_json, {}),
+    referenceImagePath: r.reference_image_path ? String(r.reference_image_path) : null,
+  };
+  if (includeSecrets) {
+    base.secrets = String(r.secrets ?? '');
+  }
+  return base;
+}
+
+function mapCombatEntry(r: Row): CombatEntry {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    locationId: Number(r.location_id),
+    tokenId: r.token_id === null ? null : Number(r.token_id),
+    name: String(r.name),
+    initiative: Number(r.initiative),
+    hp: Number(r.hp),
+    maxHp: Number(r.max_hp),
+    ac: Number(r.ac),
+    conditions: parseJson<string[]>(r.conditions_json, []),
+    isPlayer: Boolean(r.is_player),
+    hiddenFromPlayers: Boolean(r.hidden_from_players),
+  };
+}
+
+function mapSessionRecap(r: Row): SessionRecap {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    sessionNumber: Number(r.session_number),
+    title: String(r.title),
+    narrativeRecap: String(r.narrative_recap),
+    keyDecisions: parseJson<string[]>(r.key_decisions_json, []),
+    threadUpdates: parseJson<ThreadUpdateProposal[]>(r.thread_updates_json, []),
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapSourceDocument(r: Row): SourceDocument {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    title: String(r.title),
+    filename: String(r.filename),
+    mimeType: String(r.mime_type),
+    charCount: Number(r.char_count ?? 0),
+    chunkCount: Number(r.chunk_count ?? 0),
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapSourceChunk(r: Row): SourceChunk {
+  return {
+    id: Number(r.id),
+    documentId: Number(r.document_id),
+    campaignId: Number(r.campaign_id),
+    chunkIndex: Number(r.chunk_index ?? 0),
+    chapterTitle: String(r.chapter_title),
+    content: String(r.content),
+  };
+}
+
+function mapCampaignMonster(r: Row): CampaignMonster {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    name: String(r.name),
+    cr: String(r.cr ?? '1'),
+    hp: Number(r.hp ?? 22),
+    ac: Number(r.ac ?? 13),
+    sizeCells: Number(r.size_cells ?? 1),
+    color: String(r.color ?? '#ef4444'),
+    attacks: String(r.attacks ?? ''),
+    abilities: String(r.abilities ?? ''),
+    notes: String(r.notes ?? ''),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    sourceDocId: r.source_doc_id === null ? null : Number(r.source_doc_id),
+  };
+}
+
+function mapCampaignItem(r: Row, includeSecrets: boolean): CampaignItem {
+  const item: CampaignItem = {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    name: String(r.name),
+    itemType: (r.item_type as CampaignItemType) ?? 'oggetto_magico',
+    rarity: String(r.rarity ?? 'Comune'),
+    description: String(r.description ?? ''),
+    assignedCharacterId: r.assigned_character_id === null ? null : Number(r.assigned_character_id),
+    revealedToPlayers: Boolean(r.revealed_to_players),
+    sourceDocId: r.source_doc_id === null ? null : Number(r.source_doc_id),
+  };
+  if (includeSecrets) item.dmSecret = String(r.dm_secret ?? '');
+  return item;
+}
+
+function mapEntityRelation(r: Row): EntityRelation {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    sourceName: String(r.source_name),
+    targetName: String(r.target_name),
+    relationType: (r.relation_type as RelationType) ?? 'alleato',
+    description: String(r.description ?? ''),
+    secretDm: Boolean(r.secret_dm),
+  };
+}
+
+function mapSessionPlanBeat(r: Row): SessionPlanBeat {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    sessionNumber: Number(r.session_number ?? 1),
+    orderIndex: Number(r.order_index ?? 1),
+    title: String(r.title),
+    summary: String(r.summary ?? ''),
+    locationId: r.location_id === null ? null : Number(r.location_id),
+    monsterNames: parseJson<string[]>(r.monster_names_json, []),
+    itemNames: parseJson<string[]>(r.item_names_json, []),
+    status: (r.status as SessionPlanBeat['status']) ?? 'planned',
+    dmNotes: String(r.dm_notes ?? ''),
+  };
+}
+
+function mapPlotThread(r: Row): PlotThread {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    title: String(r.title),
+    description: String(r.description),
+    urgency: Number(r.urgency),
+    status: (r.status as PlotThread['status']) ?? 'active',
+    linkedEntities: parseJson<string[]>(r.linked_entities_json, []),
+  };
+}
+
+function mapCanonicalEvent(r: Row): CanonicalEvent {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    sessionNumber: Number(r.session_number),
+    summary: String(r.summary),
+    tags: parseJson<string[]>(r.tags_json, []),
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapSacredRail(r: Row): SacredRail {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    ruleText: String(r.rule_text),
+    enabled: Boolean(r.enabled),
+  };
+}
+
+function mapProposal(r: Row): PendingProposal {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    type: r.type as ProposalType,
+    title: String(r.title),
+    payload: parseJson<Record<string, unknown>>(r.payload_json, {}),
+    status: (r.status as PendingProposal['status']) ?? 'pending',
+    createdAt: String(r.created_at),
+  };
+}
+
+function mapMessage(r: Row): ChatMessage {
+  return {
+    id: Number(r.id),
+    campaignId: Number(r.campaign_id),
+    senderName: String(r.sender_name),
+    senderRole: (r.sender_role as Role) ?? 'player',
+    characterId: r.character_id === null ? null : Number(r.character_id),
+    source: (r.source as ChatMessage['source']) ?? 'chat',
+    content: String(r.content),
+    metadata: parseJson<Record<string, unknown> | null>(r.metadata_json, null),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function seedDefaultTokensIfEmpty(campaignId: number): void {
+  const existing = db.prepare('SELECT COUNT(*) as cnt FROM map_tokens WHERE campaign_id = ?').get(campaignId) as Row;
+  if (Number(existing.cnt) > 0) return;
+
+  const camp = getCampaign(campaignId);
+  const locs = db.prepare('SELECT id FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
+  const locId = camp?.activeLocationId ?? (locs[0] ? Number(locs[0].id) : null);
+  if (!locId) return;
+
+  const pcs = db.prepare('SELECT * FROM characters WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
+  const npcs = db.prepare('SELECT * FROM npcs WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
+  const pcColors = ['#38bdf8', '#a855f7', '#f59e0b', '#34d399'];
+
+  const ins = db.prepare(
+    `INSERT INTO map_tokens (campaign_id, location_id, entity_type, entity_id, label, x, y, size_cells, color, hp, max_hp, image_url, hidden_from_players)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
+  );
+
+  pcs.forEach((pc, idx) => {
+    ins.run(
+      campaignId,
+      locId,
+      'pc',
+      Number(pc.id),
+      String(pc.name).split(' ')[0],
+      4 + idx * 2,
+      7,
+      pcColors[idx % pcColors.length],
+      Number(pc.hp),
+      Number(pc.max_hp),
+      pc.reference_image_path ? String(pc.reference_image_path) : null,
+      0
+    );
+  });
+
+  if (npcs[0]) {
+    ins.run(
+      campaignId,
+      locId,
+      'npc',
+      Number(npcs[0].id),
+      String(npcs[0].name).split(' ')[0],
+      11,
+      5,
+      '#10b981',
+      24,
+      24,
+      npcs[0].reference_image_path ? String(npcs[0].reference_image_path) : null,
+      0
+    );
+  }
+}
+
+export function seedDefaultCampaignIfEmpty(): void {
+  const existing = db.prepare('SELECT COUNT(*) as cnt FROM campaigns').get() as Row;
+  if (Number(existing.cnt) > 0) {
+    const all = listCampaigns();
+    for (const c of all) {
+      seedDefaultTokensIfEmpty(c.id);
+      seedStarterPrepIfEmpty(c.id);
+    }
+    return;
+  }
+
+  const campRes = db
+    .prepare(
+      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience)
+       VALUES (?, ?, ?, ?, ?, ?, 'scene', 'auto', 'tavern', 'fireplace')`
+    )
+    .run(
+      'Le Ombre di Valdris',
+      'Dark fantasy gotico e investigativo nella città portuale di Valdris, dove la nebbia nasconde patti antichi e gilde in guerra.',
+      'dark fantasy oil painting, moody chiaroscuro candlelight, gritty medieval gothic atmosphere, rich textures, painterly',
+      '',
+      3,
+      30
+    );
+  const campaignId = Number(campRes.lastInsertRowid);
+
+  const loc1 = Number(
+    db
+      .prepare(
+        `INSERT INTO locations (campaign_id, name, description, mood, ambience)
+         VALUES (?, ?, ?, 'tavern', 'fireplace')`
+      )
+      .run(
+        campaignId,
+        'La Locanda del Corvo Cieco',
+        'Travi annerite dal fumo di torba, un camino che scoppietta contro la pioggia battente sui vetri piombati e tavoli segnati dai coltelli dei contrabbandieri.'
+      ).lastInsertRowid
+  );
+
+  db.prepare(
+    `INSERT INTO locations (campaign_id, name, description, mood, ambience)
+     VALUES (?, ?, ?, 'mystery', 'dungeon_drips')`
+  ).run(
+    campaignId,
+    'Le Catacombe Sotto la Piazza',
+    'Archivolti umidi ricoperti di salnitro, acqua nera alle caviglie e sigilli runici scalfiti di recente lungo i sarcofagi dimenticati.'
+  );
+
+  db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(loc1, campaignId);
+
+  const pcInsert = db.prepare(
+    `INSERT INTO characters (
+      campaign_id, name, player_name, race, char_class, level, hp, max_hp, ac,
+      stats_json, inventory_json, conditions_json, traits, ideals, bonds, flaws, oaths, secrets
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`
+  );
+
+  const lyraId = Number(
+    pcInsert.run(
+      campaignId,
+      'Lyra Valen',
+      'Giocatore 1',
+      'Umana',
+      'Paladina (Giuramento della Luce)',
+      4,
+      36,
+      36,
+      18,
+      JSON.stringify({ str: 16, dex: 10, con: 14, int: 10, wis: 12, cha: 16 }),
+      JSON.stringify(['Spada Lunga Benedetta', 'Scudo araldico spezzato', 'Simbolo sacro del Sole d’Ambra', '2 Pozioni di Guarigione']),
+      'Diretta, incorruttibile in apparenza, fatica a tollerare chi tratta con la malavita.',
+      'La verità deve emergere anche quando brucia chi la pronuncia.',
+      'Cerca suo fratello minore, scomparso durante la notte delle lanterne spente.',
+      'Quando qualcuno menziona l’Ordine della Cenere perde la lucidità.',
+      'Giuramento: non mentire mai sotto giuramento sacro e non abbandonare mai un innocente ferito.',
+      'Il suo scudo apparteneva a un inquisitore che ora sospetta essere un traditore.'
+    ).lastInsertRowid
+  );
+
+  const kaelId = Number(
+    pcInsert.run(
+      campaignId,
+      'Kael "Ombra" Corvus',
+      'Giocatore 2',
+      'Mezzelfo',
+      'Ladro (Mistificatore)',
+      4,
+      27,
+      27,
+      15,
+      JSON.stringify({ str: 9, dex: 18, con: 12, int: 14, wis: 11, cha: 14 }),
+      JSON.stringify(['Due pugnali d’argento', 'Attrezzi da scasso', 'Anello con sigillo contraffatto', 'Mantello logoro']),
+      'Parla con sarcasmo per tenere tutti a distanza; osserva sempre le vie di fuga.',
+      'Ogni serratura esiste solo per mettere alla prova chi ha abbastanza fegato.',
+      'Deve la vita (e un grosso debito) al ricettatore Vex.',
+      'Non riesce a resistere a un segreto chiuso a chiave o a una scommessa rischiosa.',
+      'Regola personale: mai uccidere a sangue freddo chi non impugna un’arma.',
+      'Ha ancora in tasca la chiave rubata al messaggero del Consiglio tre notti fa.'
+    ).lastInsertRowid
+  );
+
+  const thorekId = Number(
+    pcInsert.run(
+      campaignId,
+      'Thorek Pietraferro',
+      'Giocatore 3',
+      'Nano delle Montagne',
+      'Chierico della Forgia',
+      4,
+      34,
+      34,
+      17,
+      JSON.stringify({ str: 14, dex: 8, con: 16, int: 12, wis: 17, cha: 10 }),
+      JSON.stringify(['Martello da guerra runico', 'Diario di incisioni arcane', 'Kit da fabbro', 'Fiala di olio benedetto']),
+      'Pragmatico, borbottone, giudica le persone dalla qualità del loro lavoro.',
+      'Ciò che viene forgiato col fuoco dura; le promesse vuote si spezzano.',
+      'Vuole recuperare l’Incudine d’Ossidiana trafugata dal suo clan.',
+      'È convinto che tutta la magia arcana non disciplinata porti alla rovina.',
+      'Voto: non lasciare mai che una reliquia della Forgia cada in mano ai cultisti.',
+      'Sente un sussurro metallico provenire dal proprio martello vicino alle catacombe.'
+    ).lastInsertRowid
+  );
+
+  const npcInsert = db.prepare(
+    `INSERT INTO npcs (campaign_id, name, role, personality, goals, secrets, status, location_id, attitude_by_pc_json)
+     VALUES (?, ?, ?, ?, ?, ?, 'vivo', ?, ?)`
+  );
+
+  npcInsert.run(
+    campaignId,
+    'Mastro Brann',
+    'Locandiere del Corvo Cieco',
+    'Nervoso, asciuga sempre lo stesso boccale, abbassa la voce quando nomina le guardie.',
+    'Tenere la locanda fuori dai guai e proteggere sua figlia Marta.',
+    'Nasconde nello scantinato una cassa consegnata da un cultista ferito due notti fa per paura di ritorsioni.',
+    loc1,
+    JSON.stringify({ [lyraId]: 10, [kaelId]: -15, [thorekId]: 20 })
+  );
+
+  npcInsert.run(
+    campaignId,
+    'Lady Seraphina Thorne',
+    'Inviata del Consiglio di Valdris',
+    'Glaciale, elegante, sceglie ogni parola come una lama.',
+    'Recuperare la Reliquia del Patto prima che il culto la usi durante l’eclissi.',
+    'Sa che uno dei consiglieri finanzia segretamente l’Ordine della Cenere.',
+    loc1,
+    JSON.stringify({ [lyraId]: 25, [kaelId]: -30, [thorekId]: 5 })
+  );
+
+  npcInsert.run(
+    campaignId,
+    'Vex "Dita Leste"',
+    'Ricettatore e informatore dei bassifondi',
+    'Sorriso tagliente, cambia umore se non vede monete o favori sul tavolo.',
+    'Riscuotere il debito di Kael e vendere informazioni al miglior offerente.',
+    'Ha visto chi ha comprato i pugnali rituali usati nell’omicidio del porto.',
+    loc1,
+    JSON.stringify({ [lyraId]: -25, [kaelId]: 15, [thorekId]: -10 })
+  );
+
+  const threadInsert = db.prepare(
+    `INSERT INTO plot_threads (campaign_id, title, description, urgency, status, linked_entities_json)
+     VALUES (?, ?, ?, ?, 'active', ?)`
+  );
+  threadInsert.run(
+    campaignId,
+    'Il debito di Kael con Vex',
+    'Kael deve 150 monete d’oro (o un favore pericoloso) a Vex prima della luna nuova.',
+    4,
+    JSON.stringify(['Kael "Ombra" Corvus', 'Vex "Dita Leste"'])
+  );
+  threadInsert.run(
+    campaignId,
+    'La cassa sigillata nello scantinato',
+    'Un accolito dell’Ordine della Cenere è fuggito ferito lasciando una cassa runica al Corvo Cieco.',
+    5,
+    JSON.stringify(['Mastro Brann', 'Thorek Pietraferro', 'La Locanda del Corvo Cieco'])
+  );
+  threadInsert.run(
+    campaignId,
+    'La scomparsa del fratello di Lyra',
+    'Un testimone giura di aver visto un mantello dell’Ordine vicino alle catacombe sotto la piazza.',
+    4,
+    JSON.stringify(['Lyra Valen', 'Lady Seraphina Thorne'])
+  );
+
+  const railInsert = db.prepare(
+    `INSERT INTO sacred_rails (campaign_id, rule_text, enabled) VALUES (?, ?, 1)`
+  );
+  railInsert.run(campaignId, 'Lady Seraphina non può morire in questa sessione.');
+  railInsert.run(campaignId, 'Non rivelare subito l’identità del traditore nel Consiglio.');
+  railInsert.run(campaignId, 'Mantieni un tono dark fantasy investigativo e teso, niente comicità slapstick.');
+
+  const eventInsert = db.prepare(
+    `INSERT INTO canonical_events (campaign_id, session_number, summary, tags_json) VALUES (?, 1, ?, ?)`
+  );
+  eventInsert.run(
+    campaignId,
+    'Il gruppo si è ritrovato alla Locanda del Corvo Cieco durante un violento temporale serale.',
+    JSON.stringify(['Locanda del Corvo Cieco', 'Inizio'])
+  );
+  eventInsert.run(
+    campaignId,
+    'Lady Seraphina ha offerto 300 monete d’oro per indagare sulle sparizioni vicino alle catacombe.',
+    JSON.stringify(['Lady Seraphina', 'Catacombe'])
+  );
+  eventInsert.run(
+    campaignId,
+    'Kael ha notato due sicari in mantello grigio osservare la porta sul retro della locanda.',
+    JSON.stringify(['Kael', 'Ordine della Cenere'])
+  );
+
+  db.prepare(
+    `INSERT INTO messages (campaign_id, sender_name, sender_role, source, content)
+     VALUES (?, 'Sistema', 'dm', 'system', ?)`
+  ).run(
+    campaignId,
+    'Benvenuti a Valdris. La pioggia batte sui vetri del Corvo Cieco mentre Mastro Brann lancia occhiate nervose verso la cantina.'
+  );
+
+  seedDefaultTokensIfEmpty(campaignId);
+}
+
+export function listCampaigns(): Campaign[] {
+  const rows = db.prepare('SELECT * FROM campaigns ORDER BY id ASC').all() as Row[];
+  return rows.map((r) => mapCampaign(r, false));
+}
+
+export function getCampaign(campaignId: number, includeSecrets = false): Campaign | null {
+  const row = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  return row ? mapCampaign(row, includeSecrets) : null;
+}
+
+export function verifyCampaignDmPin(campaignId: number, pin: string): boolean {
+  const row = db.prepare('SELECT dm_pin FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  const effectivePin = String(row?.dm_pin ?? '').trim() || config.dmPin;
+  if (!effectivePin) return true;
+  return effectivePin === pin.trim();
+}
+
+export function getCampaignSnapshot(
+  campaignId: number,
+  role: Role,
+  viewerCharacterId: number | null = null
+): CampaignSnapshot | null {
+  const includeSecrets = role === 'dm';
+  const campaign = getCampaign(campaignId, includeSecrets);
+  if (!campaign) return null;
+
+  const characters = (
+    db.prepare('SELECT * FROM characters WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map((r) => mapCharacter(r, includeSecrets));
+
+  const npcs = (
+    db.prepare('SELECT * FROM npcs WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map((r) => mapNpc(r, includeSecrets));
+
+  const locations = (
+    db.prepare('SELECT * FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map(mapLocation);
+
+  const activeLocation = locations.find((l) => l.id === campaign.activeLocationId) ?? locations[0] ?? null;
+  const rawTokens = (
+    db.prepare('SELECT * FROM map_tokens WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map(mapToken);
+
+  const revealedSet = activeLocation ? new Set(activeLocation.fogRevealed) : null;
+  const mapTokens = includeSecrets
+    ? rawTokens
+    : rawTokens.filter((t) => {
+        if (t.hiddenFromPlayers) return false;
+        if (
+          activeLocation &&
+          t.locationId === activeLocation.id &&
+          activeLocation.fogEnabled &&
+          t.entityType !== 'pc' &&
+          revealedSet &&
+          !revealedSet.has(`${t.x},${t.y}`)
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+  const plotThreads = (
+    db.prepare('SELECT * FROM plot_threads WHERE campaign_id = ? ORDER BY urgency DESC, id ASC').all(campaignId) as Row[]
+  ).map(mapPlotThread);
+
+  const canonicalEvents = (
+    db.prepare('SELECT * FROM canonical_events WHERE campaign_id = ? ORDER BY id DESC LIMIT 40').all(campaignId) as Row[]
+  ).map(mapCanonicalEvent);
+
+  const sacredRails = (
+    db.prepare('SELECT * FROM sacred_rails WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map(mapSacredRail);
+
+  const pendingProposals = includeSecrets
+    ? (
+        db
+          .prepare(`SELECT * FROM pending_proposals WHERE campaign_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 20`)
+          .all(campaignId) as Row[]
+      ).map(mapProposal)
+    : [];
+
+  const rawMessages = (
+    db.prepare('SELECT * FROM messages WHERE campaign_id = ? ORDER BY id DESC LIMIT 80').all(campaignId) as Row[]
+  )
+    .reverse()
+    .map(mapMessage);
+
+  const messages = includeSecrets
+    ? rawMessages
+    : rawMessages.filter((m) => {
+        if (m.metadata?.secretDm) return false;
+        const targetCharId = m.metadata?.whisperToCharacterId;
+        if (m.metadata?.isWhisper) {
+          if (viewerCharacterId === null) return false;
+          return m.characterId === viewerCharacterId || Number(targetCharId) === viewerCharacterId;
+        }
+        return true;
+      });
+
+  const rawCombat = (
+    db
+      .prepare('SELECT * FROM combat_entries WHERE campaign_id = ? ORDER BY initiative DESC, id ASC')
+      .all(campaignId) as Row[]
+  ).map(mapCombatEntry);
+  const combatEntries = includeSecrets ? rawCombat : rawCombat.filter((c) => !c.hiddenFromPlayers);
+
+  const sessionRecaps = (
+    db
+      .prepare('SELECT * FROM session_recaps WHERE campaign_id = ? ORDER BY session_number DESC, id DESC LIMIT 20')
+      .all(campaignId) as Row[]
+  ).map(mapSessionRecap);
+
+  const sourceDocuments = includeSecrets
+    ? (
+        db.prepare('SELECT * FROM source_documents WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
+      ).map(mapSourceDocument)
+    : [];
+
+  const campaignMonsters = includeSecrets
+    ? (
+        db.prepare('SELECT * FROM campaign_monsters WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
+      ).map(mapCampaignMonster)
+    : [];
+
+  const allItems = (
+    db.prepare('SELECT * FROM campaign_items WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
+  ).map((r) => mapCampaignItem(r, includeSecrets));
+  const campaignItems = includeSecrets ? allItems : allItems.filter((it) => it.revealedToPlayers);
+
+  const allRelations = (
+    db.prepare('SELECT * FROM entity_relations WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
+  ).map(mapEntityRelation);
+  const entityRelations = includeSecrets ? allRelations : allRelations.filter((rel) => !rel.secretDm);
+
+  const sessionPlanBeats = includeSecrets
+    ? (
+        db
+          .prepare('SELECT * FROM session_plans WHERE campaign_id = ? ORDER BY session_number DESC, order_index ASC, id ASC')
+          .all(campaignId) as Row[]
+      ).map(mapSessionPlanBeat)
+    : [];
+
+  return {
+    campaign,
+    characters,
+    npcs,
+    locations,
+    mapTokens,
+    combatEntries,
+    sessionRecaps,
+    sourceDocuments,
+    campaignMonsters,
+    campaignItems,
+    entityRelations,
+    sessionPlanBeats,
+    plotThreads,
+    canonicalEvents,
+    sacredRails,
+    pendingProposals,
+    messages,
+  };
+}
+
+export function addMessage(params: {
+  campaignId: number;
+  senderName: string;
+  senderRole: Role;
+  characterId?: number | null;
+  source: ChatMessage['source'];
+  content: string;
+  metadata?: Record<string, unknown> | null;
+}): ChatMessage {
+  const res = db
+    .prepare(
+      `INSERT INTO messages (campaign_id, sender_name, sender_role, character_id, source, content, metadata_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      params.campaignId,
+      params.senderName,
+      params.senderRole,
+      params.characterId ?? null,
+      params.source,
+      params.content,
+      params.metadata ? JSON.stringify(params.metadata) : null
+    );
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapMessage(row);
+}
+
+export function updateTension(campaignId: number, value: number, isDelta = false): number {
+  const camp = getCampaign(campaignId);
+  if (!camp) return 0;
+  const next = Math.max(0, Math.min(100, isDelta ? camp.tension + value : value));
+  db.prepare('UPDATE campaigns SET tension = ? WHERE id = ?').run(next, campaignId);
+  return next;
+}
+
+export function updateCampaignAudio(
+  campaignId: number,
+  patch: { mode?: AudioMode; music?: AudioMusic; ambience?: AudioAmbience }
+): Campaign | null {
+  const camp = getCampaign(campaignId);
+  if (!camp) return null;
+  db.prepare(
+    `UPDATE campaigns
+     SET audio_mode = COALESCE(?, audio_mode),
+         current_music = COALESCE(?, current_music),
+         current_ambience = COALESCE(?, current_ambience)
+     WHERE id = ?`
+  ).run(patch.mode ?? null, patch.music ?? null, patch.ambience ?? null, campaignId);
+  return getCampaign(campaignId);
+}
+
+export function setStageMode(campaignId: number, stageMode: StageMode): Campaign | null {
+  db.prepare('UPDATE campaigns SET stage_mode = ? WHERE id = ?').run(stageMode, campaignId);
+  return getCampaign(campaignId);
+}
+
+export function setActiveLocation(campaignId: number, locationId: number): Location | null {
+  const loc = db
+    .prepare('SELECT * FROM locations WHERE id = ? AND campaign_id = ?')
+    .get(locationId, campaignId) as Row | undefined;
+  if (!loc) return null;
+  db.prepare('UPDATE campaigns SET active_location_id = ?, current_music = ?, current_ambience = ? WHERE id = ?').run(
+    locationId,
+    String(loc.mood),
+    String(loc.ambience),
+    campaignId
+  );
+  return mapLocation(loc);
+}
+
+export function setLocationImage(locationId: number, imageUrl: string): Location | null {
+  db.prepare('UPDATE locations SET image_url = ? WHERE id = ?').run(imageUrl, locationId);
+  const row = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row | undefined;
+  return row ? mapLocation(row) : null;
+}
+
+export function updateCharacter(
+  characterId: number,
+  patch: Partial<{
+    name: string;
+    race: string;
+    charClass: string;
+    level: number;
+    hp: number;
+    maxHp: number;
+    ac: number;
+    inspiration: boolean;
+    stats: CharacterStats;
+    conditions: string[];
+    inventory: string[];
+    spells: string[];
+    spellSlots: Record<string, SpellSlotLevel>;
+    traits: string;
+    ideals: string;
+    bonds: string;
+    flaws: string;
+    oaths: string;
+    secrets: string;
+  }>
+): Character | null {
+  const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  if (!row) return null;
+  const nextMaxHp = patch.maxHp !== undefined ? Math.max(1, patch.maxHp) : Number(row.max_hp);
+  const nextHp =
+    patch.hp !== undefined
+      ? Math.max(0, Math.min(nextMaxHp, patch.hp))
+      : Math.min(nextMaxHp, Number(row.hp));
+  db.prepare(
+    `UPDATE characters
+     SET name = COALESCE(?, name),
+         race = COALESCE(?, race),
+         char_class = COALESCE(?, char_class),
+         level = COALESCE(?, level),
+         hp = ?,
+         max_hp = ?,
+         ac = COALESCE(?, ac),
+         inspiration = COALESCE(?, inspiration),
+         stats_json = COALESCE(?, stats_json),
+         conditions_json = COALESCE(?, conditions_json),
+         inventory_json = COALESCE(?, inventory_json),
+         spells_json = COALESCE(?, spells_json),
+         spell_slots_json = COALESCE(?, spell_slots_json),
+         traits = COALESCE(?, traits),
+         ideals = COALESCE(?, ideals),
+         bonds = COALESCE(?, bonds),
+         flaws = COALESCE(?, flaws),
+         oaths = COALESCE(?, oaths),
+         secrets = COALESCE(?, secrets)
+     WHERE id = ?`
+  ).run(
+    patch.name ?? null,
+    patch.race ?? null,
+    patch.charClass ?? null,
+    patch.level ?? null,
+    nextHp,
+    nextMaxHp,
+    patch.ac ?? null,
+    patch.inspiration === undefined ? null : patch.inspiration ? 1 : 0,
+    patch.stats ? JSON.stringify(patch.stats) : null,
+    patch.conditions ? JSON.stringify(patch.conditions) : null,
+    patch.inventory ? JSON.stringify(patch.inventory) : null,
+    patch.spells ? JSON.stringify(patch.spells) : null,
+    patch.spellSlots ? JSON.stringify(patch.spellSlots) : null,
+    patch.traits ?? null,
+    patch.ideals ?? null,
+    patch.bonds ?? null,
+    patch.flaws ?? null,
+    patch.oaths ?? null,
+    patch.secrets ?? null,
+    characterId
+  );
+  db.prepare(`UPDATE map_tokens SET hp = ?, max_hp = ? WHERE entity_type = 'pc' AND entity_id = ?`).run(
+    nextHp,
+    nextMaxHp,
+    characterId
+  );
+  const updated = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row;
+  return mapCharacter(updated, true);
+}
+
+export function restCharacter(characterId: number, kind: 'short' | 'long'): Character | null {
+  const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  if (!row) return null;
+  const char = mapCharacter(row, true);
+  if (kind === 'short') {
+    const heal = Math.max(1, Math.ceil(char.maxHp * 0.25));
+    return updateCharacter(characterId, { hp: Math.min(char.maxHp, char.hp + heal) });
+  }
+  const resetSlots: Record<string, SpellSlotLevel> = {};
+  for (const [lvl, val] of Object.entries(char.spellSlots)) {
+    resetSlots[lvl] = { max: val.max, used: 0 };
+  }
+  return updateCharacter(characterId, {
+    hp: char.maxHp,
+    conditions: [],
+    spellSlots: resetSlots,
+  });
+}
+
+export function updateNpc(
+  npcId: number,
+  patch: Partial<{
+    name: string;
+    role: string;
+    personality: string;
+    goals: string;
+    status: Npc['status'];
+    voiceId: string;
+    locationId: number | null;
+    secrets: string;
+    attitudeByPc: Record<string, number>;
+  }>
+): Npc | null {
+  const row = db.prepare('SELECT * FROM npcs WHERE id = ?').get(npcId) as Row | undefined;
+  if (!row) return null;
+  db.prepare(
+    `UPDATE npcs
+     SET name = COALESCE(?, name),
+         role = COALESCE(?, role),
+         personality = COALESCE(?, personality),
+         goals = COALESCE(?, goals),
+         status = COALESCE(?, status),
+         voice_id = COALESCE(?, voice_id),
+         location_id = COALESCE(?, location_id),
+         secrets = COALESCE(?, secrets),
+         attitude_by_pc_json = COALESCE(?, attitude_by_pc_json)
+     WHERE id = ?`
+  ).run(
+    patch.name ?? null,
+    patch.role ?? null,
+    patch.personality ?? null,
+    patch.goals ?? null,
+    patch.status ?? null,
+    patch.voiceId ?? null,
+    patch.locationId === undefined ? null : patch.locationId,
+    patch.secrets ?? null,
+    patch.attitudeByPc ? JSON.stringify(patch.attitudeByPc) : null,
+    npcId
+  );
+  const updated = db.prepare('SELECT * FROM npcs WHERE id = ?').get(npcId) as Row;
+  return mapNpc(updated, true);
+}
+
+export function addSacredRail(campaignId: number, ruleText: string): SacredRail {
+  const res = db
+    .prepare('INSERT INTO sacred_rails (campaign_id, rule_text, enabled) VALUES (?, ?, 1)')
+    .run(campaignId, ruleText.trim());
+  const row = db.prepare('SELECT * FROM sacred_rails WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapSacredRail(row);
+}
+
+export function toggleSacredRail(railId: number, enabled: boolean): SacredRail | null {
+  db.prepare('UPDATE sacred_rails SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, railId);
+  const row = db.prepare('SELECT * FROM sacred_rails WHERE id = ?').get(railId) as Row | undefined;
+  return row ? mapSacredRail(row) : null;
+}
+
+export function deleteSacredRail(railId: number): boolean {
+  const res = db.prepare('DELETE FROM sacred_rails WHERE id = ?').run(railId);
+  return res.changes > 0;
+}
+
+export function addPlotThread(
+  campaignId: number,
+  data: { title: string; description: string; urgency?: number; linkedEntities?: string[] }
+): PlotThread {
+  const res = db
+    .prepare(
+      `INSERT INTO plot_threads (campaign_id, title, description, urgency, status, linked_entities_json)
+       VALUES (?, ?, ?, ?, 'active', ?)`
+    )
+    .run(
+      campaignId,
+      data.title.trim(),
+      data.description.trim(),
+      Math.max(1, Math.min(5, data.urgency ?? 3)),
+      JSON.stringify(data.linkedEntities ?? [])
+    );
+  const row = db.prepare('SELECT * FROM plot_threads WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapPlotThread(row);
+}
+
+export function updatePlotThreadStatus(threadId: number, status: PlotThread['status']): PlotThread | null {
+  db.prepare('UPDATE plot_threads SET status = ? WHERE id = ?').run(status, threadId);
+  const row = db.prepare('SELECT * FROM plot_threads WHERE id = ?').get(threadId) as Row | undefined;
+  return row ? mapPlotThread(row) : null;
+}
+
+export function addCanonicalEvent(
+  campaignId: number,
+  summary: string,
+  tags: string[] = [],
+  embedding: number[] | null = null,
+  sessionNumber = 1
+): CanonicalEvent {
+  const res = db
+    .prepare(
+      `INSERT INTO canonical_events (campaign_id, session_number, summary, tags_json, embedding_json)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(
+      campaignId,
+      sessionNumber,
+      summary.trim(),
+      JSON.stringify(tags),
+      embedding ? JSON.stringify(embedding) : null
+    );
+  const row = db.prepare('SELECT * FROM canonical_events WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapCanonicalEvent(row);
+}
+
+export function getCanonicalEventsWithEmbeddings(
+  campaignId: number
+): Array<CanonicalEvent & { embedding: number[] | null }> {
+  const rows = db
+    .prepare('SELECT * FROM canonical_events WHERE campaign_id = ? ORDER BY id DESC LIMIT 100')
+    .all(campaignId) as Row[];
+  return rows.map((r) => ({
+    ...mapCanonicalEvent(r),
+    embedding: parseJson<number[] | null>(r.embedding_json, null),
+  }));
+}
+
+export function createProposal(
+  campaignId: number,
+  type: ProposalType,
+  title: string,
+  payload: Record<string, unknown>
+): PendingProposal | null {
+  // Evita duplicati identici pendenti
+  const dup = db
+    .prepare(
+      `SELECT id FROM pending_proposals WHERE campaign_id = ? AND status = 'pending' AND title = ? LIMIT 1`
+    )
+    .get(campaignId, title) as Row | undefined;
+  if (dup) return null;
+
+  const res = db
+    .prepare(
+      `INSERT INTO pending_proposals (campaign_id, type, title, payload_json, status)
+       VALUES (?, ?, ?, ?, 'pending')`
+    )
+    .run(campaignId, type, title, JSON.stringify(payload));
+  const row = db.prepare('SELECT * FROM pending_proposals WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapProposal(row);
+}
+
+export function resolveProposal(
+  proposalId: number,
+  action: 'accept' | 'reject',
+  embeddingForFact: number[] | null = null
+): { proposal: PendingProposal; appliedEvent?: CanonicalEvent } | null {
+  const row = db.prepare('SELECT * FROM pending_proposals WHERE id = ?').get(proposalId) as Row | undefined;
+  if (!row) return null;
+  const proposal = mapProposal(row);
+  const nextStatus = action === 'accept' ? 'accepted' : 'rejected';
+  db.prepare('UPDATE pending_proposals SET status = ? WHERE id = ?').run(nextStatus, proposalId);
+  proposal.status = nextStatus;
+
+  if (action !== 'accept') {
+    return { proposal };
+  }
+
+  let appliedEvent: CanonicalEvent | undefined;
+  const p = proposal.payload;
+
+  if (proposal.type === 'canonical_fact') {
+    const summary = typeof p.summary === 'string' && p.summary ? p.summary : proposal.title;
+    const tags = Array.isArray(p.tags) ? p.tags.map(String) : [];
+    appliedEvent = addCanonicalEvent(proposal.campaignId, summary, tags, embeddingForFact);
+  } else if (proposal.type === 'npc_attitude') {
+    const npcName = String(p.npcName ?? '');
+    const pcName = String(p.pcName ?? '');
+    const delta = Number(p.delta ?? 0);
+    const npcs = db.prepare('SELECT * FROM npcs WHERE campaign_id = ?').all(proposal.campaignId) as Row[];
+    const pcs = db.prepare('SELECT * FROM characters WHERE campaign_id = ?').all(proposal.campaignId) as Row[];
+    const npc = npcs.find((n) => String(n.name).toLowerCase().includes(npcName.toLowerCase()));
+    const pc = pcs.find((c) => String(c.name).toLowerCase().includes(pcName.toLowerCase()));
+    if (npc && pc) {
+      const attitudes = parseJson<Record<string, number>>(npc.attitude_by_pc_json, {});
+      const key = String(pc.id);
+      attitudes[key] = Math.max(-100, Math.min(100, (attitudes[key] ?? 0) + delta));
+      db.prepare('UPDATE npcs SET attitude_by_pc_json = ? WHERE id = ?').run(
+        JSON.stringify(attitudes),
+        Number(npc.id)
+      );
+    }
+    appliedEvent = addCanonicalEvent(
+      proposal.campaignId,
+      `${proposal.title}${p.reason ? ` (${String(p.reason)})` : ''}`,
+      [npcName, pcName].filter(Boolean),
+      embeddingForFact
+    );
+  } else if (proposal.type === 'plot_thread') {
+    addPlotThread(proposal.campaignId, {
+      title: String(p.title ?? proposal.title),
+      description: String(p.description ?? proposal.title),
+      urgency: Number(p.urgency ?? 3),
+      linkedEntities: Array.isArray(p.linkedEntities) ? p.linkedEntities.map(String) : [],
+    });
+  } else if (proposal.type === 'pc_status') {
+    const pcName = String(p.pcName ?? '');
+    const hpDelta = Number(p.hpDelta ?? 0);
+    const pcs = db.prepare('SELECT * FROM characters WHERE campaign_id = ?').all(proposal.campaignId) as Row[];
+    const pc = pcs.find((c) => String(c.name).toLowerCase().includes(pcName.toLowerCase()));
+    if (pc && hpDelta !== 0) {
+      updateCharacter(Number(pc.id), { hp: Number(pc.hp) + hpDelta });
+    }
+    appliedEvent = addCanonicalEvent(proposal.campaignId, proposal.title, [pcName].filter(Boolean), embeddingForFact);
+  }
+
+  return { proposal, appliedEvent };
+}
+
+// --- Sprint 3 CRUD: Campaigns, Locations, PCs, NPCs, Portraits & Tactical Map ---
+
+export function createCampaign(data: {
+  title: string;
+  setting: string;
+  stylePrompt?: string;
+  loraName?: string;
+  chaosLevel?: number;
+}): Campaign {
+  const res = db
+    .prepare(
+      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience)
+       VALUES (?, ?, ?, ?, ?, 20, 'scene', 'auto', 'calm', 'none')`
+    )
+    .run(
+      data.title.trim(),
+      data.setting.trim() || 'Campagna D&D 5e personalizzata.',
+      (data.stylePrompt ?? 'high fantasy digital illustration, warm sunlight, vivid colors, rich detail').trim(),
+      (data.loraName ?? '').trim(),
+      Math.max(1, Math.min(5, data.chaosLevel ?? 3))
+    );
+  const campaignId = Number(res.lastInsertRowid);
+  const locRes = db
+    .prepare(
+      `INSERT INTO locations (campaign_id, name, description, mood, ambience)
+       VALUES (?, 'Punto di Partenza', 'La scena iniziale della nuova avventura.', 'calm', 'none')`
+    )
+    .run(campaignId);
+  db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(Number(locRes.lastInsertRowid), campaignId);
+  db.prepare(
+    `INSERT INTO messages (campaign_id, sender_name, sender_role, source, content)
+     VALUES (?, 'Sistema', 'dm', 'system', ?)`
+  ).run(campaignId, `Nuova campagna "${data.title.trim()}" avviata.`);
+  return getCampaign(campaignId)!;
+}
+
+export function updateCampaign(
+  campaignId: number,
+  patch: Partial<{
+    title: string;
+    setting: string;
+    stylePrompt: string;
+    loraName: string;
+    chaosLevel: number;
+    dmPin: string;
+    dmNotes: string;
+  }>
+): Campaign | null {
+  const camp = getCampaign(campaignId, true);
+  if (!camp) return null;
+  db.prepare(
+    `UPDATE campaigns
+     SET title = COALESCE(?, title),
+         setting = COALESCE(?, setting),
+         style_prompt = COALESCE(?, style_prompt),
+         lora_name = COALESCE(?, lora_name),
+         chaos_level = COALESCE(?, chaos_level),
+         dm_pin = COALESCE(?, dm_pin),
+         dm_notes = COALESCE(?, dm_notes)
+     WHERE id = ?`
+  ).run(
+    patch.title ?? null,
+    patch.setting ?? null,
+    patch.stylePrompt ?? null,
+    patch.loraName ?? null,
+    patch.chaosLevel ?? null,
+    patch.dmPin ?? null,
+    patch.dmNotes ?? null,
+    campaignId
+  );
+  return getCampaign(campaignId, true);
+}
+
+export function createLocation(
+  campaignId: number,
+  data: { name: string; description: string; mood?: AudioMusic; ambience?: AudioAmbience }
+): Location {
+  const res = db
+    .prepare(
+      `INSERT INTO locations (campaign_id, name, description, mood, ambience)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(
+      campaignId,
+      data.name.trim(),
+      data.description.trim() || data.name.trim(),
+      data.mood ?? 'mystery',
+      data.ambience ?? 'none'
+    );
+  const row = db.prepare('SELECT * FROM locations WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapLocation(row);
+}
+
+export function updateLocationMap(
+  locationId: number,
+  patch: Partial<{
+    mapImageUrl: string | null;
+    gridCols: number;
+    gridRows: number;
+    fogEnabled: boolean;
+    fogRevealed: string[];
+  }>
+): Location | null {
+  const row = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row | undefined;
+  if (!row) return null;
+  db.prepare(
+    `UPDATE locations
+     SET map_image_url = COALESCE(?, map_image_url),
+         grid_cols = COALESCE(?, grid_cols),
+         grid_rows = COALESCE(?, grid_rows),
+         fog_enabled = COALESCE(?, fog_enabled),
+         fog_revealed_json = COALESCE(?, fog_revealed_json)
+     WHERE id = ?`
+  ).run(
+    patch.mapImageUrl === undefined ? null : patch.mapImageUrl,
+    patch.gridCols ? Math.max(8, Math.min(40, patch.gridCols)) : null,
+    patch.gridRows ? Math.max(6, Math.min(30, patch.gridRows)) : null,
+    patch.fogEnabled === undefined ? null : patch.fogEnabled ? 1 : 0,
+    patch.fogRevealed ? JSON.stringify(patch.fogRevealed) : null,
+    locationId
+  );
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row;
+  return mapLocation(updated);
+}
+
+export function createCharacter(
+  campaignId: number,
+  data: {
+    name: string;
+    playerName?: string;
+    race: string;
+    charClass: string;
+    level?: number;
+    maxHp?: number;
+    ac?: number;
+    traits?: string;
+    ideals?: string;
+    bonds?: string;
+    flaws?: string;
+    oaths?: string;
+  }
+): Character {
+  const hp = Math.max(1, data.maxHp ?? 24);
+  const res = db
+    .prepare(
+      `INSERT INTO characters (
+        campaign_id, name, player_name, race, char_class, level, hp, max_hp, ac,
+        stats_json, inventory_json, conditions_json, traits, ideals, bonds, flaws, oaths, secrets
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?, ?, '')`
+    )
+    .run(
+      campaignId,
+      data.name.trim(),
+      (data.playerName ?? 'Giocatore').trim(),
+      data.race.trim() || 'Umano',
+      data.charClass.trim() || 'Guerriero',
+      Math.max(1, data.level ?? 3),
+      hp,
+      hp,
+      Math.max(8, data.ac ?? 15),
+      JSON.stringify({ str: 14, dex: 12, con: 14, int: 10, wis: 12, cha: 10 }),
+      data.traits?.trim() || 'Coraggioso e curioso.',
+      data.ideals?.trim() || 'Proteggere i compagni.',
+      data.bonds?.trim() || 'Legato al gruppo da un patto antico.',
+      data.flaws?.trim() || 'Troppo impulsivo davanti alle sfide.',
+      data.oaths?.trim() || ''
+    );
+  const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapCharacter(row, true);
+}
+
+export function deleteCharacter(characterId: number): boolean {
+  db.prepare(`DELETE FROM map_tokens WHERE entity_type = 'pc' AND entity_id = ?`).run(characterId);
+  const res = db.prepare('DELETE FROM characters WHERE id = ?').run(characterId);
+  return res.changes > 0;
+}
+
+export function setCharacterPortrait(characterId: number, imageUrl: string): Character | null {
+  db.prepare('UPDATE characters SET reference_image_path = ? WHERE id = ?').run(imageUrl, characterId);
+  db.prepare(`UPDATE map_tokens SET image_url = ? WHERE entity_type = 'pc' AND entity_id = ?`).run(
+    imageUrl,
+    characterId
+  );
+  const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  return row ? mapCharacter(row, true) : null;
+}
+
+export function createNpc(
+  campaignId: number,
+  data: {
+    name: string;
+    role: string;
+    personality?: string;
+    goals?: string;
+    secrets?: string;
+    locationId?: number | null;
+  }
+): Npc {
+  const res = db
+    .prepare(
+      `INSERT INTO npcs (campaign_id, name, role, personality, goals, secrets, status, location_id, attitude_by_pc_json)
+       VALUES (?, ?, ?, ?, ?, ?, 'vivo', ?, '{}')`
+    )
+    .run(
+      campaignId,
+      data.name.trim(),
+      data.role.trim() || 'Cittadino',
+      data.personality?.trim() || 'Prudente, osserva prima di parlare.',
+      data.goals?.trim() || 'Sopravvivere e proteggere i propri affari.',
+      data.secrets?.trim() || '',
+      data.locationId ?? null
+    );
+  const row = db.prepare('SELECT * FROM npcs WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapNpc(row, true);
+}
+
+export function deleteNpc(npcId: number): boolean {
+  db.prepare(`DELETE FROM map_tokens WHERE entity_type = 'npc' AND entity_id = ?`).run(npcId);
+  const res = db.prepare('DELETE FROM npcs WHERE id = ?').run(npcId);
+  return res.changes > 0;
+}
+
+export function setNpcPortrait(npcId: number, imageUrl: string): Npc | null {
+  db.prepare('UPDATE npcs SET reference_image_path = ? WHERE id = ?').run(imageUrl, npcId);
+  db.prepare(`UPDATE map_tokens SET image_url = ? WHERE entity_type = 'npc' AND entity_id = ?`).run(
+    imageUrl,
+    npcId
+  );
+  const row = db.prepare('SELECT * FROM npcs WHERE id = ?').get(npcId) as Row | undefined;
+  return row ? mapNpc(row, true) : null;
+}
+
+export function getMapToken(tokenId: number): MapToken | null {
+  const row = db.prepare('SELECT * FROM map_tokens WHERE id = ?').get(tokenId) as Row | undefined;
+  return row ? mapToken(row) : null;
+}
+
+export function createMapToken(data: {
+  campaignId: number;
+  locationId: number;
+  entityType: MapToken['entityType'];
+  entityId?: number | null;
+  label: string;
+  x?: number;
+  y?: number;
+  sizeCells?: number;
+  color?: string;
+  hp?: number;
+  maxHp?: number;
+  ac?: number;
+  imageUrl?: string | null;
+  hiddenFromPlayers?: boolean;
+}): MapToken {
+  const hp = Math.max(1, data.hp ?? 20);
+  const maxHp = Math.max(hp, data.maxHp ?? hp);
+  const res = db
+    .prepare(
+      `INSERT INTO map_tokens (campaign_id, location_id, entity_type, entity_id, label, x, y, size_cells, color, hp, max_hp, ac, image_url, hidden_from_players)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      data.campaignId,
+      data.locationId,
+      data.entityType,
+      data.entityId ?? null,
+      data.label.trim(),
+      data.x ?? 6,
+      data.y ?? 6,
+      Math.max(1, Math.min(4, data.sizeCells ?? 1)),
+      data.color ?? '#ef4444',
+      hp,
+      maxHp,
+      Math.max(5, data.ac ?? 13),
+      data.imageUrl ?? null,
+      data.hiddenFromPlayers ? 1 : 0
+    );
+  const row = db.prepare('SELECT * FROM map_tokens WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapToken(row);
+}
+
+export function bringPartyToLocation(campaignId: number, locationId: number): MapToken[] {
+  const pcs = (
+    db.prepare('SELECT * FROM characters WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
+  ).map((r) => mapCharacter(r, true));
+  const pcColors = ['#38bdf8', '#a855f7', '#f59e0b', '#34d399'];
+  const result: MapToken[] = [];
+
+  pcs.forEach((pc, idx) => {
+    const existing = db
+      .prepare(`SELECT * FROM map_tokens WHERE campaign_id = ? AND entity_type = 'pc' AND entity_id = ? LIMIT 1`)
+      .get(campaignId, pc.id) as Row | undefined;
+    const tx = 3 + idx * 2;
+    const ty = 5;
+    if (existing) {
+      db.prepare('UPDATE map_tokens SET location_id = ?, x = ?, y = ?, hp = ?, max_hp = ?, ac = ?, image_url = ? WHERE id = ?').run(
+        locationId,
+        tx,
+        ty,
+        pc.hp,
+        pc.maxHp,
+        pc.ac,
+        pc.referenceImagePath,
+        Number(existing.id)
+      );
+      const updated = getMapToken(Number(existing.id));
+      if (updated) result.push(updated);
+    } else {
+      result.push(
+        createMapToken({
+          campaignId,
+          locationId,
+          entityType: 'pc',
+          entityId: pc.id,
+          label: pc.name.split(' ')[0],
+          x: tx,
+          y: ty,
+          sizeCells: 1,
+          color: pcColors[idx % pcColors.length],
+          hp: pc.hp,
+          maxHp: pc.maxHp,
+          ac: pc.ac,
+          imageUrl: pc.referenceImagePath,
+          hiddenFromPlayers: false,
+        })
+      );
+    }
+  });
+  return result;
+}
+
+export function moveMapToken(tokenId: number, x: number, y: number): MapToken | null {
+  db.prepare('UPDATE map_tokens SET x = ?, y = ? WHERE id = ?').run(Math.max(0, x), Math.max(0, y), tokenId);
+  return getMapToken(tokenId);
+}
+
+export function updateMapToken(
+  tokenId: number,
+  patch: Partial<{ hp: number; hiddenFromPlayers: boolean; label: string; sizeCells: number; color: string }>
+): MapToken | null {
+  const existing = getMapToken(tokenId);
+  if (!existing) return null;
+  const nextHp = patch.hp !== undefined ? Math.max(0, Math.min(existing.maxHp, patch.hp)) : existing.hp;
+  db.prepare(
+    `UPDATE map_tokens
+     SET hp = ?,
+         hidden_from_players = COALESCE(?, hidden_from_players),
+         label = COALESCE(?, label),
+         size_cells = COALESCE(?, size_cells),
+         color = COALESCE(?, color)
+     WHERE id = ?`
+  ).run(
+    nextHp,
+    patch.hiddenFromPlayers === undefined ? null : patch.hiddenFromPlayers ? 1 : 0,
+    patch.label ?? null,
+    patch.sizeCells ?? null,
+    patch.color ?? null,
+    tokenId
+  );
+  return getMapToken(tokenId);
+}
+
+export function deleteMapToken(tokenId: number): boolean {
+  db.prepare('DELETE FROM combat_entries WHERE token_id = ?').run(tokenId);
+  const res = db.prepare('DELETE FROM map_tokens WHERE id = ?').run(tokenId);
+  return res.changes > 0;
+}
+
+// --- Sprint 4: Combat Initiative Tracker & Session Recaps ---
+
+export function startCombat(campaignId: number): CombatEntry[] {
+  const camp = getCampaign(campaignId);
+  if (!camp) return [];
+  const locs = db.prepare('SELECT id FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
+  const locId = camp.activeLocationId ?? (locs[0] ? Number(locs[0].id) : 1);
+
+  db.prepare('DELETE FROM combat_entries WHERE campaign_id = ?').run(campaignId);
+
+  const tokens = (
+    db.prepare('SELECT * FROM map_tokens WHERE campaign_id = ? AND location_id = ? ORDER BY id ASC').all(campaignId, locId) as Row[]
+  ).map(mapToken);
+  const pcs = (db.prepare('SELECT * FROM characters WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+    mapCharacter(r, true)
+  );
+
+  const ins = db.prepare(
+    `INSERT INTO combat_entries (campaign_id, location_id, token_id, name, initiative, hp, max_hp, ac, conditions_json, is_player, hidden_from_players)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const d20 = () => Math.floor(Math.random() * 20) + 1;
+
+  for (const tok of tokens) {
+    const pc = tok.entityType === 'pc' && tok.entityId ? pcs.find((c) => c.id === tok.entityId) : null;
+    const dexMod = pc ? Math.floor((pc.stats.dex - 10) / 2) : 1;
+    ins.run(
+      campaignId,
+      locId,
+      tok.id,
+      pc ? pc.name : tok.label,
+      d20() + dexMod,
+      pc ? pc.hp : tok.hp,
+      pc ? pc.maxHp : tok.maxHp,
+      pc ? pc.ac : tok.ac,
+      JSON.stringify(pc ? pc.conditions : []),
+      pc ? 1 : 0,
+      tok.hiddenFromPlayers ? 1 : 0
+    );
+  }
+
+  db.prepare('UPDATE campaigns SET combat_active = 1, combat_round = 1, combat_turn_index = 0 WHERE id = ?').run(
+    campaignId
+  );
+  return (
+    db
+      .prepare('SELECT * FROM combat_entries WHERE campaign_id = ? ORDER BY initiative DESC, id ASC')
+      .all(campaignId) as Row[]
+  ).map(mapCombatEntry);
+}
+
+export function advanceCombatTurn(campaignId: number): Campaign | null {
+  const camp = getCampaign(campaignId);
+  if (!camp) return null;
+  const countRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM combat_entries WHERE campaign_id = ?')
+    .get(campaignId) as Row;
+  const total = Number(countRow.cnt);
+  if (total === 0) return camp;
+
+  let nextIdx = camp.combatTurnIndex + 1;
+  let nextRound = camp.combatRound;
+  if (nextIdx >= total) {
+    nextIdx = 0;
+    nextRound += 1;
+  }
+  db.prepare('UPDATE campaigns SET combat_round = ?, combat_turn_index = ? WHERE id = ?').run(
+    nextRound,
+    nextIdx,
+    campaignId
+  );
+  return getCampaign(campaignId);
+}
+
+export function endCombat(campaignId: number): Campaign | null {
+  db.prepare('UPDATE campaigns SET combat_active = 0, combat_round = 1, combat_turn_index = 0 WHERE id = ?').run(
+    campaignId
+  );
+  return getCampaign(campaignId);
+}
+
+export function updateCombatEntry(
+  entryId: number,
+  patch: Partial<{ initiative: number; hp: number; conditions: string[]; hiddenFromPlayers: boolean }>
+): CombatEntry | null {
+  const row = db.prepare('SELECT * FROM combat_entries WHERE id = ?').get(entryId) as Row | undefined;
+  if (!row) return null;
+  const entry = mapCombatEntry(row);
+  const nextHp = patch.hp !== undefined ? Math.max(0, Math.min(entry.maxHp, patch.hp)) : entry.hp;
+
+  db.prepare(
+    `UPDATE combat_entries
+     SET initiative = COALESCE(?, initiative),
+         hp = ?,
+         conditions_json = COALESCE(?, conditions_json),
+         hidden_from_players = COALESCE(?, hidden_from_players)
+     WHERE id = ?`
+  ).run(
+    patch.initiative ?? null,
+    nextHp,
+    patch.conditions ? JSON.stringify(patch.conditions) : null,
+    patch.hiddenFromPlayers === undefined ? null : patch.hiddenFromPlayers ? 1 : 0,
+    entryId
+  );
+
+  if (entry.tokenId) {
+    updateMapToken(entry.tokenId, { hp: nextHp, hiddenFromPlayers: patch.hiddenFromPlayers });
+    const tok = getMapToken(entry.tokenId);
+    if (tok && tok.entityType === 'pc' && tok.entityId) {
+      updateCharacter(tok.entityId, {
+        hp: nextHp,
+        conditions: patch.conditions,
+      });
+    }
+  }
+
+  const updated = db.prepare('SELECT * FROM combat_entries WHERE id = ?').get(entryId) as Row;
+  return mapCombatEntry(updated);
+}
+
+export function saveSessionRecap(data: {
+  campaignId: number;
+  sessionNumber: number;
+  title: string;
+  narrativeRecap: string;
+  keyDecisions: string[];
+  threadUpdates: ThreadUpdateProposal[];
+}): SessionRecap {
+  const res = db
+    .prepare(
+      `INSERT INTO session_recaps (campaign_id, session_number, title, narrative_recap, key_decisions_json, thread_updates_json)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      data.campaignId,
+      data.sessionNumber,
+      data.title.trim(),
+      data.narrativeRecap.trim(),
+      JSON.stringify(data.keyDecisions),
+      JSON.stringify(data.threadUpdates)
+    );
+  const row = db.prepare('SELECT * FROM session_recaps WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapSessionRecap(row);
+}
+
+export function advanceSessionNumber(campaignId: number): Campaign | null {
+  const camp = getCampaign(campaignId);
+  if (!camp) return null;
+  const nextNum = camp.currentSessionNumber + 1;
+  db.prepare('UPDATE campaigns SET current_session_number = ? WHERE id = ?').run(nextNum, campaignId);
+  return getCampaign(campaignId);
+}
+
+export function addCombatEntryFromToken(tok: MapToken, initiativeOverride?: number): CombatEntry {
+  const init =
+    initiativeOverride !== undefined ? initiativeOverride : Math.floor(Math.random() * 20) + 2;
+  const res = db
+    .prepare(
+      `INSERT INTO combat_entries (campaign_id, location_id, token_id, name, initiative, hp, max_hp, ac, conditions_json, is_player, hidden_from_players)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+    )
+    .run(
+      tok.campaignId,
+      tok.locationId,
+      tok.id,
+      tok.label,
+      init,
+      tok.hp,
+      tok.maxHp,
+      tok.ac,
+      tok.entityType === 'pc' ? 1 : 0,
+      tok.hiddenFromPlayers ? 1 : 0
+    );
+  const row = db.prepare('SELECT * FROM combat_entries WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapCombatEntry(row);
+}
+
+export function addCombatReinforcement(
+  campaignId: number,
+  data: {
+    name: string;
+    hp?: number;
+    ac?: number;
+    initiative?: number;
+    sizeCells?: number;
+    color?: string;
+    hiddenFromPlayers?: boolean;
+  }
+): CombatEntry {
+  const camp = getCampaign(campaignId);
+  const locs = db.prepare('SELECT id FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
+  const locId = camp?.activeLocationId ?? (locs[0] ? Number(locs[0].id) : 1);
+  const tok = createMapToken({
+    campaignId,
+    locationId: locId,
+    entityType: 'monster',
+    label: data.name.trim(),
+    x: 12,
+    y: 6,
+    sizeCells: data.sizeCells ?? 1,
+    color: data.color ?? '#ef4444',
+    hp: data.hp ?? 24,
+    maxHp: data.hp ?? 24,
+    ac: data.ac ?? 14,
+    hiddenFromPlayers: Boolean(data.hiddenFromPlayers),
+  });
+  return addCombatEntryFromToken(tok, data.initiative);
+}
+
+export function exportCampaignBundle(campaignId: number): Record<string, unknown> | null {
+  const snap = getCampaignSnapshot(campaignId, 'dm');
+  if (!snap) return null;
+  return {
+    exportedAt: new Date().toISOString(),
+    version: '1.0',
+    ...snap,
+  };
+}
+
+// --- Sprint 6: DM Prep Studio CRUD & Sourcebook Ingestion ---
+
+export function seedStarterPrepIfEmpty(campaignId: number): void {
+  const mCnt = Number(
+    (db.prepare('SELECT COUNT(*) as cnt FROM campaign_monsters WHERE campaign_id = ?').get(campaignId) as Row).cnt
+  );
+  if (mCnt === 0) {
+    createCampaignMonster(campaignId, {
+      name: 'Accolito della Cenere',
+      cr: '1',
+      hp: 22,
+      ac: 13,
+      sizeCells: 1,
+      color: '#a855f7',
+      attacks: 'Pugnale Rituale +4 (1d4+2 perforanti + 1d4 necrotici)',
+      abilities: 'Fiamma Sacra (CD 12), Visione Oscura 18m',
+      notes: 'Porta un medaglione inciso con tre ceneri.',
+    });
+    createCampaignMonster(campaignId, {
+      name: 'Sicario delle Ombre',
+      cr: '3',
+      hp: 45,
+      ac: 15,
+      sizeCells: 1,
+      color: '#e11d48',
+      attacks: '2x Spada Corta +6 (1d6+4) + Attacco Furtivo 2d6',
+      abilities: 'Passo d’Ombra (teletrasporto 9m in luce fioca)',
+      notes: 'Agisce in coppia fuori dalle locande.',
+    });
+  }
+
+  const iCnt = Number(
+    (db.prepare('SELECT COUNT(*) as cnt FROM campaign_items WHERE campaign_id = ?').get(campaignId) as Row).cnt
+  );
+  if (iCnt === 0) {
+    createCampaignItem(campaignId, {
+      name: 'Chiave d’Argento Runica',
+      itemType: 'indizio',
+      rarity: 'Unica',
+      description: 'Chiave fredda al tatto con il sigillo del Consiglio di Valdris.',
+      dmSecret: 'Apre il reliquiario nascosto sotto le Catacombe della Piazza.',
+      revealedToPlayers: false,
+    });
+    createCampaignItem(campaignId, {
+      name: 'Fiala di Fuoco dell’Alchimista',
+      itemType: 'pozione',
+      rarity: 'Comune',
+      description: 'Liquido ambrato instabile: 1d4 danni da fuoco a contatto.',
+      dmSecret: '',
+      revealedToPlayers: true,
+    });
+  }
+
+  const rCnt = Number(
+    (db.prepare('SELECT COUNT(*) as cnt FROM entity_relations WHERE campaign_id = ?').get(campaignId) as Row).cnt
+  );
+  if (rCnt === 0) {
+    createEntityRelation(campaignId, {
+      sourceName: 'Kael',
+      targetName: 'Vex',
+      relationType: 'debito',
+      description: 'Kael deve 150 mo o un favore pericoloso a Vex entro la luna nuova.',
+      secretDm: false,
+    });
+    createEntityRelation(campaignId, {
+      sourceName: 'Mastro Brann',
+      targetName: 'Lady Seraphina',
+      relationType: 'segreto',
+      description: 'Brann nasconde la cassa dell’Ordine temendo l’inquisizione di Seraphina.',
+      secretDm: true,
+    });
+  }
+}
+
+export function createSourceDocument(
+  campaignId: number,
+  meta: { title: string; filename: string; mimeType: string; charCount: number },
+  chunks: Array<{ chapterTitle: string; content: string; embedding?: number[] | null }>
+): { document: SourceDocument; chunks: SourceChunk[] } {
+  const res = db
+    .prepare(
+      `INSERT INTO source_documents (campaign_id, title, filename, mime_type, char_count, chunk_count)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(campaignId, meta.title.trim(), meta.filename, meta.mimeType, meta.charCount, chunks.length);
+  const docId = Number(res.lastInsertRowid);
+
+  const ins = db.prepare(
+    `INSERT INTO source_chunks (document_id, campaign_id, chunk_index, chapter_title, content, embedding_json)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  chunks.forEach((c, idx) => {
+    ins.run(
+      docId,
+      campaignId,
+      idx,
+      c.chapterTitle.slice(0, 140),
+      c.content,
+      c.embedding ? JSON.stringify(c.embedding) : null
+    );
+  });
+
+  const docRow = db.prepare('SELECT * FROM source_documents WHERE id = ?').get(docId) as Row;
+  return {
+    document: mapSourceDocument(docRow),
+    chunks: getSourceChunks(docId),
+  };
+}
+
+export function getSourceChunks(documentId: number): SourceChunk[] {
+  const rows = db
+    .prepare('SELECT * FROM source_chunks WHERE document_id = ? ORDER BY chunk_index ASC')
+    .all(documentId) as Row[];
+  return rows.map(mapSourceChunk);
+}
+
+export function getSourceChunkById(chunkId: number): SourceChunk | null {
+  const row = db.prepare('SELECT * FROM source_chunks WHERE id = ?').get(chunkId) as Row | undefined;
+  return row ? mapSourceChunk(row) : null;
+}
+
+export function getSourceChunksWithEmbeddings(
+  campaignId: number
+): Array<SourceChunk & { embedding: number[] | null }> {
+  const rows = db
+    .prepare('SELECT * FROM source_chunks WHERE campaign_id = ? ORDER BY id DESC LIMIT 120')
+    .all(campaignId) as Row[];
+  return rows.map((r) => ({
+    ...mapSourceChunk(r),
+    embedding: parseJson<number[] | null>(r.embedding_json, null),
+  }));
+}
+
+export function updateSourceChunkEmbedding(chunkId: number, embedding: number[]): void {
+  db.prepare('UPDATE source_chunks SET embedding_json = ? WHERE id = ?').run(
+    JSON.stringify(embedding),
+    chunkId
+  );
+}
+
+export function deleteSourceDocument(docId: number): boolean {
+  const res = db.prepare('DELETE FROM source_documents WHERE id = ?').run(docId);
+  return res.changes > 0;
+}
+
+export function createCampaignMonster(
+  campaignId: number,
+  data: {
+    name: string;
+    cr?: string;
+    hp?: number;
+    ac?: number;
+    sizeCells?: number;
+    color?: string;
+    attacks?: string;
+    abilities?: string;
+    notes?: string;
+    imageUrl?: string | null;
+    sourceDocId?: number | null;
+  }
+): CampaignMonster {
+  const res = db
+    .prepare(
+      `INSERT INTO campaign_monsters (campaign_id, name, cr, hp, ac, size_cells, color, attacks, abilities, notes, image_url, source_doc_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      campaignId,
+      data.name.trim(),
+      data.cr ?? '1',
+      Math.max(1, data.hp ?? 22),
+      Math.max(5, data.ac ?? 13),
+      Math.max(1, Math.min(4, data.sizeCells ?? 1)),
+      data.color ?? '#ef4444',
+      data.attacks ?? '',
+      data.abilities ?? '',
+      data.notes ?? '',
+      data.imageUrl ?? null,
+      data.sourceDocId ?? null
+    );
+  const row = db.prepare('SELECT * FROM campaign_monsters WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapCampaignMonster(row);
+}
+
+export function getCampaignMonster(monsterId: number): CampaignMonster | null {
+  const row = db.prepare('SELECT * FROM campaign_monsters WHERE id = ?').get(monsterId) as Row | undefined;
+  return row ? mapCampaignMonster(row) : null;
+}
+
+export function setCampaignMonsterImage(monsterId: number, imageUrl: string): void {
+  db.prepare('UPDATE campaign_monsters SET image_url = ? WHERE id = ?').run(imageUrl, monsterId);
+}
+
+export function deleteCampaignMonster(monsterId: number): boolean {
+  const res = db.prepare('DELETE FROM campaign_monsters WHERE id = ?').run(monsterId);
+  return res.changes > 0;
+}
+
+export function createCampaignItem(
+  campaignId: number,
+  data: {
+    name: string;
+    itemType?: CampaignItemType;
+    rarity?: string;
+    description?: string;
+    dmSecret?: string;
+    revealedToPlayers?: boolean;
+    sourceDocId?: number | null;
+  }
+): CampaignItem {
+  const res = db
+    .prepare(
+      `INSERT INTO campaign_items (campaign_id, name, item_type, rarity, description, dm_secret, revealed_to_players, source_doc_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      campaignId,
+      data.name.trim(),
+      data.itemType ?? 'oggetto_magico',
+      data.rarity ?? 'Comune',
+      data.description ?? '',
+      data.dmSecret ?? '',
+      data.revealedToPlayers ? 1 : 0,
+      data.sourceDocId ?? null
+    );
+  const row = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapCampaignItem(row, true);
+}
+
+export function assignCampaignItem(itemId: number, characterId: number): CampaignItem | null {
+  const row = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(itemId) as Row | undefined;
+  const charRow = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  if (!row || !charRow) return null;
+
+  const inv = parseJson<string[]>(charRow.inventory_json, []);
+  const itemName = String(row.name);
+  if (!inv.includes(itemName)) {
+    inv.push(itemName);
+    db.prepare('UPDATE characters SET inventory_json = ? WHERE id = ?').run(JSON.stringify(inv), characterId);
+  }
+  db.prepare('UPDATE campaign_items SET assigned_character_id = ?, revealed_to_players = 1 WHERE id = ?').run(
+    characterId,
+    itemId
+  );
+  const updated = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(itemId) as Row;
+  return mapCampaignItem(updated, true);
+}
+
+export function revealCampaignItem(itemId: number): CampaignItem | null {
+  db.prepare('UPDATE campaign_items SET revealed_to_players = 1 WHERE id = ?').run(itemId);
+  const row = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(itemId) as Row | undefined;
+  return row ? mapCampaignItem(row, true) : null;
+}
+
+export function deleteCampaignItem(itemId: number): boolean {
+  const res = db.prepare('DELETE FROM campaign_items WHERE id = ?').run(itemId);
+  return res.changes > 0;
+}
+
+export function createEntityRelation(
+  campaignId: number,
+  data: {
+    sourceName: string;
+    targetName: string;
+    relationType?: RelationType;
+    description?: string;
+    secretDm?: boolean;
+  }
+): EntityRelation {
+  const res = db
+    .prepare(
+      `INSERT INTO entity_relations (campaign_id, source_name, target_name, relation_type, description, secret_dm)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      campaignId,
+      data.sourceName.trim(),
+      data.targetName.trim(),
+      data.relationType ?? 'alleato',
+      data.description ?? '',
+      data.secretDm ? 1 : 0
+    );
+  const row = db.prepare('SELECT * FROM entity_relations WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapEntityRelation(row);
+}
+
+export function deleteEntityRelation(relationId: number): boolean {
+  const res = db.prepare('DELETE FROM entity_relations WHERE id = ?').run(relationId);
+  return res.changes > 0;
+}
+
+export function createSessionBeat(
+  campaignId: number,
+  data: {
+    sessionNumber?: number;
+    title: string;
+    summary?: string;
+    locationId?: number | null;
+    monsterNames?: string[];
+    itemNames?: string[];
+    dmNotes?: string;
+  }
+): SessionPlanBeat {
+  const camp = getCampaign(campaignId);
+  const sesNum = data.sessionNumber ?? camp?.currentSessionNumber ?? 1;
+  const maxOrder = Number(
+    (
+      db
+        .prepare('SELECT COALESCE(MAX(order_index), 0) as mx FROM session_plans WHERE campaign_id = ? AND session_number = ?')
+        .get(campaignId, sesNum) as Row
+    ).mx
+  );
+
+  const res = db
+    .prepare(
+      `INSERT INTO session_plans (campaign_id, session_number, order_index, title, summary, location_id, monster_names_json, item_names_json, status, dm_notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?)`
+    )
+    .run(
+      campaignId,
+      sesNum,
+      maxOrder + 1,
+      data.title.trim(),
+      data.summary ?? '',
+      data.locationId ?? null,
+      JSON.stringify(data.monsterNames ?? []),
+      JSON.stringify(data.itemNames ?? []),
+      data.dmNotes ?? ''
+    );
+  const row = db.prepare('SELECT * FROM session_plans WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
+  return mapSessionPlanBeat(row);
+}
+
+export function updateSessionBeatStatus(beatId: number, status: SessionPlanBeat['status']): SessionPlanBeat | null {
+  db.prepare('UPDATE session_plans SET status = ? WHERE id = ?').run(status, beatId);
+  const row = db.prepare('SELECT * FROM session_plans WHERE id = ?').get(beatId) as Row | undefined;
+  return row ? mapSessionPlanBeat(row) : null;
+}
+
+export function deleteSessionBeat(beatId: number): boolean {
+  const res = db.prepare('DELETE FROM session_plans WHERE id = ?').run(beatId);
+  return res.changes > 0;
+}
+
+export function activateSessionBeat(campaignId: number, beatId: number): SessionPlanBeat | null {
+  const row = db.prepare('SELECT * FROM session_plans WHERE id = ? AND campaign_id = ?').get(beatId, campaignId) as
+    | Row
+    | undefined;
+  if (!row) return null;
+  const beat = mapSessionPlanBeat(row);
+
+  db.prepare(`UPDATE session_plans SET status = 'done' WHERE campaign_id = ? AND status = 'active'`).run(campaignId);
+  db.prepare(`UPDATE session_plans SET status = 'active' WHERE id = ?`).run(beatId);
+
+  const camp = getCampaign(campaignId);
+  const targetLocId = beat.locationId ?? camp?.activeLocationId ?? null;
+  if (targetLocId) {
+    setActiveLocation(campaignId, targetLocId);
+    bringPartyToLocation(campaignId, targetLocId);
+
+    const monsters = (
+      db.prepare('SELECT * FROM campaign_monsters WHERE campaign_id = ?').all(campaignId) as Row[]
+    ).map(mapCampaignMonster);
+    beat.monsterNames.forEach((mName, idx) => {
+      const m = monsters.find((x) => x.name.toLowerCase().includes(mName.toLowerCase()));
+      createMapToken({
+        campaignId,
+        locationId: targetLocId,
+        entityType: 'monster',
+        label: m ? m.name : mName,
+        x: 11 + (idx % 4),
+        y: 4 + Math.floor(idx / 4) * 2,
+        sizeCells: m?.sizeCells ?? 1,
+        color: m?.color ?? '#ef4444',
+        hp: m?.hp ?? 22,
+        maxHp: m?.hp ?? 22,
+        ac: m?.ac ?? 13,
+        imageUrl: m?.imageUrl ?? null,
+        hiddenFromPlayers: true,
+      });
+    });
+  }
+
+  return mapSessionPlanBeat(db.prepare('SELECT * FROM session_plans WHERE id = ?').get(beatId) as Row);
+}
+
+export function commitPrepBundle(
+  campaignId: number,
+  bundle: PrepExtractionBundle,
+  sourceDocId: number | null = null
+): { createdCounts: Record<string, number> } {
+  const counts: Record<string, number> = {
+    locations: 0,
+    npcs: 0,
+    relations: 0,
+    monsters: 0,
+    items: 0,
+    plotThreads: 0,
+    sessionBeats: 0,
+  };
+
+  const locNameMap = new Map<string, number>();
+  const existingLocs = db.prepare('SELECT id, name FROM locations WHERE campaign_id = ?').all(campaignId) as Row[];
+  for (const el of existingLocs) {
+    locNameMap.set(String(el.name).toLowerCase(), Number(el.id));
+  }
+
+  for (const loc of bundle.locations ?? []) {
+    if (!loc.name?.trim()) continue;
+    const created = createLocation(campaignId, {
+      name: loc.name,
+      description: loc.description || loc.name,
+      mood: loc.mood ?? 'mystery',
+      ambience: loc.ambience ?? 'none',
+    });
+    locNameMap.set(created.name.toLowerCase(), created.id);
+    counts.locations += 1;
+  }
+
+  for (const npc of bundle.npcs ?? []) {
+    if (!npc.name?.trim()) continue;
+    createNpc(campaignId, {
+      name: npc.name,
+      role: npc.role || 'Personaggio',
+      personality: npc.personality,
+      goals: npc.goals,
+      secrets: npc.secrets,
+    });
+    counts.npcs += 1;
+  }
+
+  for (const rel of bundle.relations ?? []) {
+    if (!rel.sourceName?.trim() || !rel.targetName?.trim()) continue;
+    createEntityRelation(campaignId, rel);
+    counts.relations += 1;
+  }
+
+  for (const m of bundle.monsters ?? []) {
+    if (!m.name?.trim()) continue;
+    createCampaignMonster(campaignId, { ...m, sourceDocId });
+    counts.monsters += 1;
+  }
+
+  for (const it of bundle.items ?? []) {
+    if (!it.name?.trim()) continue;
+    createCampaignItem(campaignId, { ...it, sourceDocId });
+    counts.items += 1;
+  }
+
+  for (const th of bundle.plotThreads ?? []) {
+    if (!th.title?.trim()) continue;
+    addPlotThread(campaignId, {
+      title: th.title,
+      description: th.description || th.title,
+      urgency: th.urgency ?? 3,
+    });
+    counts.plotThreads += 1;
+  }
+
+  for (const b of bundle.sessionBeats ?? []) {
+    if (!b.title?.trim()) continue;
+    const locId = b.locationName ? locNameMap.get(b.locationName.toLowerCase()) ?? null : null;
+    createSessionBeat(campaignId, {
+      title: b.title,
+      summary: b.summary,
+      locationId: locId,
+      monsterNames: b.monsterNames ?? [],
+      itemNames: b.itemNames ?? [],
+      dmNotes: b.dmNotes ?? '',
+    });
+    counts.sessionBeats += 1;
+  }
+
+  return { createdCounts: counts };
+}

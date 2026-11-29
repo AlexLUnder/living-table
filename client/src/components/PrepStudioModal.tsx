@@ -1,0 +1,873 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  Eye,
+  FileText,
+  Flame,
+  Gift,
+  Layers,
+  Loader2,
+  Play,
+  Plus,
+  Skull,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
+import type {
+  CampaignItemType,
+  CampaignSnapshot,
+  PrepExtractionBundle,
+  SourceChunk,
+} from '../types';
+
+interface PrepStudioModalProps {
+  snapshot: CampaignSnapshot;
+  batchProgress: { done: number; total: number; currentLabel: string; finished: boolean } | null;
+  onClose: () => void;
+  onRefreshState: () => void;
+}
+
+export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
+  snapshot,
+  batchProgress,
+  onClose,
+  onRefreshState,
+}) => {
+  const [tab, setTab] = useState<'book' | 'beats' | 'bestiary' | 'items' | 'batch'>('book');
+  const campaignId = snapshot.campaign.id;
+
+  // Book & AI extraction
+  const [selectedDocId, setSelectedDocId] = useState<number | null>(
+    snapshot.sourceDocuments[0]?.id ?? null
+  );
+  const [chunks, setChunks] = useState<SourceChunk[]>([]);
+  const [selectedChunkId, setSelectedChunkId] = useState<number | null>(null);
+  const [pasteTitle, setPasteTitle] = useState('');
+  const [pasteText, setPasteText] = useState('');
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [bundle, setBundle] = useState<PrepExtractionBundle | null>(null);
+  const [committing, setCommitting] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Beat creator
+  const [beatTitle, setBeatTitle] = useState('');
+  const [beatSummary, setBeatSummary] = useState('');
+  const [beatLocId, setBeatLocId] = useState<string>('');
+  const [beatMonsters, setBeatMonsters] = useState('');
+
+  // Monster creator
+  const [mName, setMName] = useState('');
+  const [mCr, setMCr] = useState('1');
+  const [mHp, setMHp] = useState(26);
+  const [mAc, setMAc] = useState(14);
+  const [mAttacks, setMAttacks] = useState('');
+
+  // Item creator
+  const [iName, setIName] = useState('');
+  const [iType, setIType] = useState<CampaignItemType>('oggetto_magico');
+  const [iRarity, setIRarity] = useState('Non Comune');
+  const [iDesc, setIDesc] = useState('');
+  const [iSecret, setISecret] = useState('');
+  const [assignPcByItem, setAssignPcByItem] = useState<Record<number, number>>({});
+
+  // Batch FLUX
+  const [incScenes, setIncScenes] = useState(true);
+  const [incMaps, setIncMaps] = useState(true);
+  const [incPortraits, setIncPortraits] = useState(true);
+  const [runningBatch, setRunningBatch] = useState(false);
+
+  useEffect(() => {
+    if (!selectedDocId && snapshot.sourceDocuments[0]) {
+      setSelectedDocId(snapshot.sourceDocuments[0].id);
+    }
+  }, [snapshot.sourceDocuments, selectedDocId]);
+
+  useEffect(() => {
+    if (!selectedDocId) {
+      setChunks([]);
+      setSelectedChunkId(null);
+      return;
+    }
+    void (async () => {
+      const res = await fetch(`/api/prep/documents/${selectedDocId}/chunks`);
+      if (res.ok) {
+        const data = (await res.json()) as { chunks: SourceChunk[] };
+        setChunks(data.chunks);
+        setSelectedChunkId(data.chunks[0]?.id ?? null);
+      }
+    })();
+  }, [selectedDocId]);
+
+  const handleUploadFile = async (file: File) => {
+    setUploadingDoc(true);
+    setStatusMsg(null);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/documents`, {
+        method: 'POST',
+        body: form,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { document: { id: number; title: string; chunkCount: number } };
+        setSelectedDocId(data.document.id);
+        setStatusMsg(`Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni).`);
+        onRefreshState();
+      } else {
+        setStatusMsg('Errore nel caricamento del file.');
+      }
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleIngestPaste = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pasteText.trim()) return;
+    setUploadingDoc(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/documents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: pasteTitle.trim() || 'Appunti Capitolo',
+          text: pasteText.trim(),
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { document: { id: number; title: string; chunkCount: number } };
+        setSelectedDocId(data.document.id);
+        setPasteTitle('');
+        setPasteText('');
+        setStatusMsg(`Indicizzato "${data.document.title}" (${data.document.chunkCount} sezioni).`);
+        onRefreshState();
+      }
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleExtract = async () => {
+    if (!selectedChunkId) return;
+    setExtracting(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chunkId: selectedChunkId }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { bundle: PrepExtractionBundle };
+        setBundle(data.bundle);
+      } else {
+        setStatusMsg('Errore durante analisi AI del capitolo.');
+      }
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleCommitBundle = async () => {
+    if (!bundle) return;
+    setCommitting(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle, sourceDocId: selectedDocId }),
+      });
+      if (res.ok) {
+        const out = (await res.json()) as { createdCounts: Record<string, number> };
+        const c = out.createdCounts;
+        setStatusMsg(
+          `Importati: ${c.locations} luoghi, ${c.npcs} NPC, ${c.relations} correlazioni, ${c.monsters} mostri, ${c.items} oggetti, ${c.sessionBeats} scene scaletta.`
+        );
+        setBundle(null);
+        onRefreshState();
+      }
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const missingScenes = snapshot.locations.filter((l) => !l.imageUrl).length;
+  const missingMaps = snapshot.locations.filter((l) => !l.mapImageUrl).length;
+  const missingPortraits =
+    snapshot.characters.filter((c) => !c.referenceImagePath).length +
+    snapshot.npcs.filter((n) => !n.referenceImagePath).length;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+      <div className="grimoire-panel w-full max-w-6xl h-[90vh] flex flex-col rounded-2xl border border-amber-500/35 shadow-2xl overflow-hidden animate-fade-slide">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <Wand2 className="h-5 w-5 text-amber-400" />
+            <div>
+              <h2 className="font-display text-base font-bold text-amber-200">
+                DM Prep Studio — Preparazione Campagna &amp; Serata
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Carica libri PDF/Markdown, estrai mappe/NPC/mostri/oggetti con Qwen 27B e pre-genera le immagini su GPU node 4090.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="grid grid-cols-5 border-b border-slate-800 text-xs font-semibold bg-slate-950/60">
+          {[
+            { id: 'book', label: 'Libro & AI', icon: BookOpen },
+            { id: 'beats', label: `Scaletta (${snapshot.sessionPlanBeats.length})`, icon: Layers },
+            { id: 'bestiary', label: `Bestiario (${snapshot.campaignMonsters.length})`, icon: Skull },
+            { id: 'items', label: `Oggetti (${snapshot.campaignItems.length})`, icon: Gift },
+            { id: 'batch', label: 'Pre-Genera FLUX', icon: Flame },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id as typeof tab)}
+                className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
+                  active
+                    ? 'border-amber-400 text-amber-300 bg-slate-900/70'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span className="truncate">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {statusMsg && (
+          <div className="border-b border-emerald-500/30 bg-emerald-950/30 px-5 py-2 text-xs text-emerald-200 flex items-center justify-between">
+            <span>{statusMsg}</span>
+            <button onClick={() => setStatusMsg(null)} className="text-emerald-400 hover:text-white cursor-pointer">
+              ×
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto p-5">
+          {/* TAB 1: LIBRO & ESTRAZIONE AI */}
+          {tab === 'book' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-5 space-y-4">
+                <div className="grimoire-card rounded-xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                      1. Carica Libro / Appunti (PDF, MD, TXT)
+                    </h3>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer">
+                      {uploadingDoc ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                      Carica File
+                      <input
+                        type="file"
+                        accept=".pdf,.md,.txt,application/pdf,text/markdown,text/plain"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleUploadFile(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <form onSubmit={(e) => void handleIngestPaste(e)} className="space-y-2 pt-2 border-t border-slate-800/80 text-xs">
+                    <input
+                      value={pasteTitle}
+                      onChange={(e) => setPasteTitle(e.target.value)}
+                      placeholder="Oppure titolo estratto / appunti..."
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                    <textarea
+                      rows={3}
+                      value={pasteText}
+                      onChange={(e) => setPasteText(e.target.value)}
+                      placeholder="Incolla testo di un capitolo o note Obsidian..."
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      disabled={uploadingDoc || !pasteText.trim()}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/50 py-1.5 font-semibold text-slate-200 cursor-pointer disabled:opacity-50"
+                    >
+                      Indicizza Testo Incollato
+                    </button>
+                  </form>
+                </div>
+
+                {/* Libreria Documenti & Capitoli */}
+                <div className="grimoire-card rounded-xl p-4 space-y-3 text-xs">
+                  <h3 className="font-bold uppercase tracking-wider text-slate-300">
+                    2. Scegli Capitolo ({snapshot.sourceDocuments.length} sorgenti)
+                  </h3>
+                  <div className="space-y-1.5">
+                    {snapshot.sourceDocuments.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
+                          selectedDocId === doc.id
+                            ? 'border-amber-500/60 bg-amber-500/10'
+                            : 'border-slate-800 bg-slate-950/70'
+                        }`}
+                      >
+                        <button
+                          onClick={() => setSelectedDocId(doc.id)}
+                          className="flex-1 text-left flex items-center gap-2 cursor-pointer min-w-0"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          <span className="truncate font-semibold text-slate-100">{doc.title}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">{doc.chunkCount} sez.</span>
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await fetch(`/api/prep/documents/${doc.id}`, { method: 'DELETE' });
+                            if (selectedDocId === doc.id) setSelectedDocId(null);
+                            onRefreshState();
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {chunks.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-800">
+                      <select
+                        value={selectedChunkId ?? ''}
+                        onChange={(e) => setSelectedChunkId(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
+                      >
+                        {chunks.map((ch) => (
+                          <option key={ch.id} value={ch.id}>
+                            {ch.chapterTitle} ({ch.content.length} car.)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        onClick={() => void handleExtract()}
+                        disabled={extracting || !selectedChunkId}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 py-2.5 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+                      >
+                        {extracting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                        Analizza Capitolo con Qwen 27B
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Anteprima Estrazione */}
+              <div className="lg:col-span-7">
+                {bundle ? (
+                  <div className="grimoire-card rounded-xl p-4 space-y-4 text-xs">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-amber-300">
+                        Anteprima Estrazione AI (Modifica o Importa)
+                      </h3>
+                      <button
+                        onClick={() => void handleCommitBundle()}
+                        disabled={committing}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 font-bold text-white cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="h-4 w-4" />
+                        {committing ? 'Importazione...' : 'Importa Tutto nel World Graph'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-sky-300">Luoghi ({bundle.locations.length})</div>
+                        {bundle.locations.map((l, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• <strong>{l.name}</strong>: {l.description.slice(0, 70)}</span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, locations: bundle.locations.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-emerald-300">NPC ({bundle.npcs.length})</div>
+                        {bundle.npcs.map((n, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• <strong>{n.name}</strong> ({n.role})</span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, npcs: bundle.npcs.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-rose-300">Mostri ({bundle.monsters.length})</div>
+                        {bundle.monsters.map((m, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• <strong>{m.name}</strong> (CR {m.cr}, HP {m.hp}, CA {m.ac})</span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, monsters: bundle.monsters.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-amber-300">Oggetti &amp; Indizi ({bundle.items.length})</div>
+                        {bundle.items.map((it, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• <strong>{it.name}</strong> [{it.itemType}]</span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, items: bundle.items.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-purple-300">Correlazioni ({bundle.relations.length})</div>
+                        {bundle.relations.map((r, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• {r.sourceName} ↔ {r.targetName} ({r.relationType})</span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, relations: bundle.relations.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                        <div className="font-bold text-amber-200">Scaletta Scene ({bundle.sessionBeats.length})</div>
+                        {bundle.sessionBeats.map((b, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
+                            <span>• <strong>{b.title}</strong></span>
+                            <button
+                              onClick={() => setBundle({ ...bundle, sessionBeats: bundle.sessionBeats.filter((_, x) => x !== i) })}
+                              className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                            >×</button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grimoire-card rounded-xl p-10 text-center text-xs text-slate-400 space-y-2">
+                    <BookOpen className="h-8 w-8 text-amber-400/70 mx-auto" />
+                    <div className="font-semibold text-slate-200">Nessuna estrazione attiva</div>
+                    <p>Carica un PDF o testo Markdown a sinistra, seleziona un capitolo e clicca "Analizza Capitolo con Qwen 27B".</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: SCALETTA SERATA */}
+          {tab === 'beats' && (
+            <div className="space-y-4 text-xs">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!beatTitle.trim()) return;
+                  await fetch(`/api/campaigns/${campaignId}/prep/beats`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      title: beatTitle.trim(),
+                      summary: beatSummary.trim(),
+                      locationId: beatLocId ? Number(beatLocId) : null,
+                      monsterNames: beatMonsters.split(',').map((s) => s.trim()).filter(Boolean),
+                    }),
+                  });
+                  setBeatTitle('');
+                  setBeatSummary('');
+                  setBeatMonsters('');
+                  onRefreshState();
+                }}
+                className="grimoire-card rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-2.5"
+              >
+                <input
+                  value={beatTitle}
+                  onChange={(e) => setBeatTitle(e.target.value)}
+                  placeholder="Titolo scena (es. Agguato al Ponte)..."
+                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
+                />
+                <input
+                  value={beatSummary}
+                  onChange={(e) => setBeatSummary(e.target.value)}
+                  placeholder="Cosa accade / note DM..."
+                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
+                />
+                <select
+                  value={beatLocId}
+                  onChange={(e) => setBeatLocId(e.target.value)}
+                  className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
+                >
+                  <option value="">Luogo collegato (opz.)...</option>
+                  {snapshot.locations.map((l) => (
+                    <option key={l.id} value={l.id}>{l.name}</option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <input
+                    value={beatMonsters}
+                    onChange={(e) => setBeatMonsters(e.target.value)}
+                    placeholder="Mostri (virgola)..."
+                    className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 font-bold text-slate-950 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {snapshot.sessionPlanBeats.map((b, idx) => (
+                  <div
+                    key={b.id}
+                    className={`grimoire-card rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                      b.status === 'active' ? 'border-amber-400/70 bg-amber-950/20' : ''
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-[240px] flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-num text-[11px] text-amber-400">#{idx + 1}</span>
+                        <span className="font-bold text-slate-100">{b.title}</span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
+                          {b.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">{b.summary}</p>
+                      {b.monsterNames.length > 0 && (
+                        <div className="text-[10px] text-rose-300">Mostri pronti: {b.monsterNames.join(', ')}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={async () => {
+                          await fetch(`/api/campaigns/${campaignId}/prep/beats/${b.id}/activate`, {
+                            method: 'POST',
+                          });
+                          setStatusMsg(`Scena "${b.title}" attivata al tavolo con party e mostri.`);
+                          onRefreshState();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        <Play className="h-3.5 w-3.5" /> Attiva al Tavolo
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await fetch(`/api/prep/beats/${b.id}`, { method: 'DELETE' });
+                          onRefreshState();
+                        }}
+                        className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: BESTIARIO */}
+          {tab === 'bestiary' && (
+            <div className="space-y-4 text-xs">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!mName.trim()) return;
+                  await fetch(`/api/campaigns/${campaignId}/prep/monsters`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      name: mName.trim(),
+                      cr: mCr,
+                      hp: mHp,
+                      ac: mAc,
+                      attacks: mAttacks,
+                    }),
+                  });
+                  setMName('');
+                  setMAttacks('');
+                  onRefreshState();
+                }}
+                className="grimoire-card rounded-xl p-4 flex flex-wrap items-center gap-2"
+              >
+                <input value={mName} onChange={(e) => setMName(e.target.value)} placeholder="Nome creatura..." className="w-40 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={mCr} onChange={(e) => setMCr(e.target.value)} placeholder="GS" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                <input type="number" value={mHp} onChange={(e) => setMHp(Number(e.target.value))} placeholder="HP" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                <input type="number" value={mAc} onChange={(e) => setMAc(Number(e.target.value))} placeholder="CA" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                <input value={mAttacks} onChange={(e) => setMAttacks(e.target.value)} placeholder="Attacchi e danni..." className="flex-1 min-w-[180px] rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <button type="submit" className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 font-semibold text-white cursor-pointer">
+                  + Aggiungi Mostro
+                </button>
+              </form>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {snapshot.campaignMonsters.map((m) => (
+                  <div key={m.id} className="grimoire-card rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-bold text-slate-100">{m.name}</div>
+                        <div className="text-[11px] text-rose-300">GS {m.cr} • HP {m.hp} • CA {m.ac}</div>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await fetch(`/api/prep/monsters/${m.id}`, { method: 'DELETE' });
+                          onRefreshState();
+                        }}
+                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {m.attacks && <p className="text-[11px] text-slate-300"><strong>Attacchi:</strong> {m.attacks}</p>}
+                    {m.abilities && <p className="text-[11px] text-slate-400">{m.abilities}</p>}
+                    <button
+                      onClick={async () => {
+                        await fetch(`/api/campaigns/${campaignId}/prep/monsters/${m.id}/spawn`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ hiddenFromPlayers: true }),
+                        });
+                        setStatusMsg(`"${m.name}" inserito sulla mappa attiva (nascosto ai giocatori).`);
+                        onRefreshState();
+                      }}
+                      className="w-full rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 py-1.5 font-semibold text-rose-200 cursor-pointer"
+                    >
+                      Spawna su Mappa (Nascosto)
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: OGGETTI & LOOT */}
+          {tab === 'items' && (
+            <div className="space-y-4 text-xs">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!iName.trim()) return;
+                  await fetch(`/api/campaigns/${campaignId}/prep/items`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      name: iName.trim(),
+                      itemType: iType,
+                      rarity: iRarity,
+                      description: iDesc,
+                      dmSecret: iSecret,
+                    }),
+                  });
+                  setIName('');
+                  setIDesc('');
+                  setISecret('');
+                  onRefreshState();
+                }}
+                className="grimoire-card rounded-xl p-4 grid grid-cols-1 md:grid-cols-5 gap-2"
+              >
+                <input value={iName} onChange={(e) => setIName(e.target.value)} placeholder="Nome oggetto/indizio..." className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <select value={iType} onChange={(e) => setIType(e.target.value as CampaignItemType)} className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100">
+                  <option value="oggetto_magico">Oggetto Magico</option>
+                  <option value="indizio">Indizio</option>
+                  <option value="arma">Arma</option>
+                  <option value="pozione">Pozione</option>
+                  <option value="tesoro">Tesoro</option>
+                </select>
+                <input value={iRarity} onChange={(e) => setIRarity(e.target.value)} placeholder="Rarità" className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={iDesc} onChange={(e) => setIDesc(e.target.value)} placeholder="Descrizione pubblica..." className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <div className="flex gap-1.5">
+                  <input value={iSecret} onChange={(e) => setISecret(e.target.value)} placeholder="Segreto DM..." className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                  <button type="submit" className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 font-bold text-slate-950 cursor-pointer">
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              </form>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {snapshot.campaignItems.map((it) => {
+                  const targetPcId = assignPcByItem[it.id] ?? snapshot.characters[0]?.id;
+                  return (
+                    <div key={it.id} className="grimoire-card rounded-xl p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="font-bold text-slate-100">{it.name}</div>
+                          <div className="text-[10px] text-amber-300 uppercase">
+                            {it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
+                          </div>
+                        </div>
+                        <button
+                          onClick={async () => {
+                            await fetch(`/api/prep/items/${it.id}`, { method: 'DELETE' });
+                            onRefreshState();
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-300">{it.description}</p>
+                      {it.dmSecret && (
+                        <div className="rounded bg-amber-950/30 border border-amber-500/25 px-2 py-1 text-[10px] text-amber-200">
+                          <strong>Segreto DM:</strong> {it.dmSecret}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <select
+                          value={targetPcId ?? ''}
+                          onChange={(e) =>
+                            setAssignPcByItem((p) => ({ ...p, [it.id]: Number(e.target.value) }))
+                          }
+                          className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          {snapshot.characters.map((pc) => (
+                            <option key={pc.id} value={pc.id}>{pc.name}</option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={async () => {
+                            if (!targetPcId) return;
+                            await fetch(`/api/prep/items/${it.id}/assign`, {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ characterId: targetPcId }),
+                            });
+                            onRefreshState();
+                          }}
+                          className="rounded-lg bg-sky-600 hover:bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                        >
+                          Assegna
+                        </button>
+                        {!it.revealedToPlayers && (
+                          <button
+                            onClick={async () => {
+                              await fetch(`/api/prep/items/${it.id}/reveal`, { method: 'POST' });
+                              onRefreshState();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-amber-200 cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" /> Rivela
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: PRE-GENERAZIONE FLUX */}
+          {tab === 'batch' && (
+            <div className="max-w-xl mx-auto grimoire-card rounded-2xl p-6 space-y-4 text-xs">
+              <h3 className="font-display text-base font-bold text-amber-200">
+                Pre-Generazione Visiva su GPU node RTX 4090
+              </h3>
+              <p className="text-slate-300 leading-relaxed">
+                Genera in sequenza tutti gli asset mancanti prima che inizi la sessione, così durante il gioco le scene, le mappe e i ritratti compaiono istantaneamente.
+              </p>
+
+              <div className="space-y-2">
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incScenes} onChange={(e) => setIncScenes(e.target.checked)} className="accent-amber-500" />
+                    Scenari mancanti
+                  </span>
+                  <span className="font-mono-num text-amber-300">{missingScenes}</span>
+                </label>
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incMaps} onChange={(e) => setIncMaps(e.target.checked)} className="accent-amber-500" />
+                    Mappe Tattiche 2D mancanti
+                  </span>
+                  <span className="font-mono-num text-sky-300">{missingMaps}</span>
+                </label>
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incPortraits} onChange={(e) => setIncPortraits(e.target.checked)} className="accent-amber-500" />
+                    Ritratti PG &amp; NPC mancanti
+                  </span>
+                  <span className="font-mono-num text-emerald-300">{missingPortraits}</span>
+                </label>
+              </div>
+
+              {batchProgress && batchProgress.total > 0 && (
+                <div className="space-y-1.5 pt-2">
+                  <div className="flex justify-between text-[11px] text-amber-300">
+                    <span>{batchProgress.currentLabel}</span>
+                    <span className="font-mono-num">{batchProgress.done}/{batchProgress.total}</span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-500 transition-all"
+                      style={{ width: `${Math.round((batchProgress.done / batchProgress.total) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <button
+                onClick={async () => {
+                  setRunningBatch(true);
+                  try {
+                    const res = await fetch(`/api/campaigns/${campaignId}/prep/batch-visuals`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        includeScenes: incScenes,
+                        includeMaps: incMaps,
+                        includePortraits: incPortraits,
+                      }),
+                    });
+                    if (res.ok) {
+                      const out = (await res.json()) as { generated: number };
+                      setStatusMsg(`Batch FLUX completato: ${out.generated} asset generati.`);
+                      onRefreshState();
+                    }
+                  } finally {
+                    setRunningBatch(false);
+                  }
+                }}
+                disabled={runningBatch}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 hover:from-amber-500 hover:to-rose-500 py-3 font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {runningBatch ? <Loader2 className="h-4 w-4 animate-spin" /> : <Flame className="h-4 w-4" />}
+                {runningBatch ? 'Generazione Batch in corso...' : 'Avvia Batch su GPU node 4090'}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

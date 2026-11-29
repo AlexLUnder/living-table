@@ -1,0 +1,304 @@
+import React, { useState } from 'react';
+import { Crown, Cpu, HardDrive, Lock, Mic, Palette, Plus, Shield, Sparkles } from 'lucide-react';
+import type { Campaign, Character, NodeHealth, Role } from '../types';
+
+interface LobbyProps {
+  campaigns: Campaign[];
+  selectedCampaignId: number;
+  characters: Character[];
+  health: NodeHealth | null;
+  onSelectCampaign: (id: number) => void;
+  onCreateCampaign: (data: { title: string; setting: string; stylePrompt: string }) => Promise<void>;
+  onVerifyDmPin: (campaignId: number, pin: string) => Promise<boolean>;
+  onJoin: (role: Role, character: Character | null) => void;
+}
+
+function HealthPill({ online, label, detail }: { online: boolean; label: string; detail: string }) {
+  return (
+    <div
+      title={detail}
+      className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs"
+    >
+      <span className={`h-2.5 w-2.5 rounded-full ${online ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-amber-400/80'}`} />
+      <div>
+        <div className="font-medium text-slate-200">{label}</div>
+        <div className="text-[11px] text-slate-400">{detail}</div>
+      </div>
+    </div>
+  );
+}
+
+export const Lobby: React.FC<LobbyProps> = ({
+  campaigns,
+  selectedCampaignId,
+  characters,
+  health,
+  onSelectCampaign,
+  onCreateCampaign,
+  onVerifyDmPin,
+  onJoin,
+}) => {
+  const campaign = campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0];
+  const [creating, setCreating] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newSetting, setNewSetting] = useState('');
+  const [newStyle, setNewStyle] = useState(
+    'high fantasy digital painting, warm daylight, vivid colors, crisp brushwork'
+  );
+
+  const [askingPin, setAskingPin] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    await onCreateCampaign({
+      title: newTitle.trim(),
+      setting: newSetting.trim(),
+      stylePrompt: newStyle.trim(),
+    });
+    setNewTitle('');
+    setNewSetting('');
+    setCreating(false);
+  };
+
+  const handleDmClick = () => {
+    if (campaign?.hasDmPin) {
+      setAskingPin(true);
+      setPinError('');
+      return;
+    }
+    onJoin('dm', null);
+  };
+
+  const submitPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!campaign) return;
+    const ok = await onVerifyDmPin(campaign.id, pinInput);
+    if (ok) {
+      setAskingPin(false);
+      setPinInput('');
+      setPinError('');
+      onJoin('dm', null);
+    } else {
+      setPinError('PIN errato');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.09),_#07090f_60%)] text-slate-100 flex flex-col items-center justify-center p-6">
+      <div className="w-full max-w-5xl space-y-6">
+        <div className="grimoire-panel rounded-2xl border border-amber-500/25 p-6 md:p-8 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                Living Table — AI Co-DM Studio
+              </div>
+              <h1 className="font-display mt-3 text-3xl md:text-4xl font-bold tracking-tight text-slate-50">
+                {campaign?.title ?? 'Le Ombre di Valdris'}
+              </h1>
+              <p className="mt-2 max-w-2xl text-sm text-slate-300 leading-relaxed">
+                {campaign?.setting ??
+                  'Tavolo standalone con World Graph deterministico, AI Director per imprevisti live, regia audio e mappa tattica 2D.'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3 text-right">
+              <div className="text-xs uppercase tracking-wider text-slate-400">Architettura</div>
+              <div className="mt-1 flex items-center gap-2 text-sm font-medium text-amber-300">
+                <HardDrive className="h-4 w-4" /> local server + GPU node 4090
+              </div>
+            </div>
+          </div>
+
+          {/* Selettore Campagna + Nuova Campagna */}
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            {campaigns.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => {
+                  setAskingPin(false);
+                  onSelectCampaign(c.id);
+                }}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  c.id === campaign?.id
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {c.title}
+              </button>
+            ))}
+            <button
+              onClick={() => setCreating((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Nuova Campagna
+            </button>
+          </div>
+
+          {creating && (
+            <form
+              onSubmit={(e) => void handleCreate(e)}
+              className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs"
+            >
+              <input
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="Titolo campagna..."
+                className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
+              />
+              <input
+                value={newSetting}
+                onChange={(e) => setNewSetting(e.target.value)}
+                placeholder="Ambientazione breve..."
+                className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
+              />
+              <div className="flex gap-2">
+                <input
+                  value={newStyle}
+                  onChange={(e) => setNewStyle(e.target.value)}
+                  placeholder="Style prompt FLUX..."
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer"
+                >
+                  Crea
+                </button>
+              </div>
+            </form>
+          )}
+
+          {health && (
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <HealthPill {...health.localOllama} />
+              <HealthPill {...health.gpuNodeOllama} />
+              <HealthPill {...health.whisperStt} />
+              <HealthPill {...health.gpuNodeFlux} />
+              <HealthPill {...health.localTts} />
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Card DM */}
+          <div className="flex flex-col justify-between rounded-2xl border border-amber-500/40 bg-gradient-to-b from-amber-950/30 to-slate-900 p-6 text-left">
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+                  <Crown className="h-6 w-6" />
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-300">
+                  {campaign?.hasDmPin && <Lock className="h-3 w-3" />}
+                  Cabina di Regia
+                </span>
+              </div>
+              <h2 className="mt-4 text-xl font-bold text-slate-50">Entra come Dungeon Master</h2>
+              <p className="mt-2 text-sm text-slate-300 leading-relaxed">
+                Controlla scena, mappa tattica 2D, Fog of War, Sacred Rails, Whisper Cards, Blind Drop live e stile FLUX.
+              </p>
+            </div>
+
+            {askingPin ? (
+              <form onSubmit={(e) => void submitPin(e)} className="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs">
+                <div className="text-amber-200 font-semibold">Inserisci PIN Dungeon Master:</div>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="PIN DM..."
+                    className="flex-1 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer"
+                  >
+                    Entra
+                  </button>
+                </div>
+                {pinError && <div className="text-rose-400 font-semibold">{pinError}</div>}
+              </form>
+            ) : (
+              <button
+                onClick={handleDmClick}
+                className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
+              >
+                <span>Apri Regia DM</span>
+                <span>→</span>
+              </button>
+            )}
+          </div>
+
+          {/* Cards Giocatori */}
+          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">Scegli il tuo Personaggio</h2>
+                <p className="text-xs text-slate-400">Ogni browser parla dal proprio microfono ed è associato al PG.</p>
+              </div>
+              <div className="flex items-center gap-3 text-xs text-slate-400">
+                <span className="inline-flex items-center gap-1"><Mic className="h-3.5 w-3.5 text-emerald-400" /> Voce</span>
+                <span className="inline-flex items-center gap-1"><Palette className="h-3.5 w-3.5 text-sky-400" /> Mappa &amp; Scene</span>
+                <span className="inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-amber-400" /> Co-DM</span>
+              </div>
+            </div>
+
+            {characters.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+                Nessun PG ancora in questa campagna. Entra come DM per crearli dalla sidebar "Scena".
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {characters.map((pc) => (
+                  <button
+                    key={pc.id}
+                    onClick={() => onJoin('player', pc)}
+                    className="group flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-left transition hover:border-sky-400/60 hover:bg-slate-900 cursor-pointer"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between">
+                        {pc.referenceImagePath ? (
+                          <img
+                            src={pc.referenceImagePath}
+                            alt={pc.name}
+                            className="h-10 w-10 rounded-lg object-cover border border-slate-700"
+                          />
+                        ) : (
+                          <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/15 font-bold text-sky-300">
+                            {pc.name.slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                          <Shield className="h-3.5 w-3.5 text-slate-400" /> CA {pc.ac}
+                        </span>
+                      </div>
+                      <h3 className="mt-3 font-bold text-slate-100 group-hover:text-sky-200">{pc.name}</h3>
+                      <p className="text-xs text-slate-400">
+                        {pc.race} • {pc.charClass} Lv.{pc.level}
+                      </p>
+                      <p className="mt-2 line-clamp-2 text-[11px] text-slate-400 italic">"{pc.traits}"</p>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
+                      <span className="text-emerald-400 font-medium">
+                        HP {pc.hp}/{pc.maxHp}
+                      </span>
+                      <span className="text-sky-300 font-semibold group-hover:translate-x-0.5 transition-transform">
+                        Gioca →
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
