@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Dices, Loader2, Plus, Shield, Sparkles, UserPlus, Wand2, X } from 'lucide-react';
 import type { SpellSlotLevel } from '../types';
+import { translate, useI18n, type Lang, type TKey } from '../i18n';
 
 export interface CreateCharacterPayload {
   name: string;
@@ -24,6 +25,11 @@ export interface CreateCharacterPayload {
 
 interface CharacterCreatorModalProps {
   campaignTitle: string;
+  /**
+   * Campaign language (`campaign.language ?? 'it'`): presets and default values
+   * of the new character are written in it. Falls back to the UI language.
+   */
+  campaignLanguage?: Lang;
   role: 'lobby' | 'dm';
   onCreate: (
     data: CreateCharacterPayload,
@@ -32,16 +38,46 @@ interface CharacterCreatorModalProps {
   onClose: () => void;
 }
 
-interface ClassPreset {
-  label: string;
-  race: string;
+type ClassId = 'fighter' | 'wizard' | 'rogue' | 'cleric' | 'paladin' | 'ranger' | 'bard' | 'barbarian';
+type RaceId =
+  | 'Human'
+  | 'HighElf'
+  | 'WoodElf'
+  | 'Dwarf'
+  | 'Halfling'
+  | 'Dragonborn'
+  | 'Tiefling'
+  | 'HalfElf'
+  | 'HalfOrc'
+  | 'Gnome';
+
+const CLASS_LABEL_KEYS: Record<ClassId, TKey> = {
+  fighter: 'characterCreator.classFighter',
+  wizard: 'characterCreator.classWizard',
+  rogue: 'characterCreator.classRogue',
+  cleric: 'characterCreator.classCleric',
+  paladin: 'characterCreator.classPaladin',
+  ranger: 'characterCreator.classRanger',
+  bard: 'characterCreator.classBard',
+  barbarian: 'characterCreator.classBarbarian',
+};
+
+interface ClassPresetData {
+  id: ClassId;
+  race: RaceId;
   hpPerLevel: number;
   hitDieFirst: number;
   ac: number;
   stats: { str: number; dex: number; con: number; int: number; wis: number; cha: number };
+  spellSlots: Record<string, SpellSlotLevel>;
+}
+
+/** A class preset with its texts resolved in the campaign language. */
+interface ClassPreset extends Omit<ClassPresetData, 'race'> {
+  label: string;
+  race: string;
   inventory: string[];
   spells: string[];
-  spellSlots: Record<string, SpellSlotLevel>;
   traits: string;
   ideals: string;
   bonds: string;
@@ -49,138 +85,110 @@ interface ClassPreset {
   oaths: string;
 }
 
-const CLASS_PRESETS: ClassPreset[] = [
+const CLASS_PRESET_DATA: ClassPresetData[] = [
   {
-    label: 'Guerriero',
-    race: 'Umano',
+    id: 'fighter',
+    race: 'Human',
     hitDieFirst: 10,
     hpPerLevel: 6,
     ac: 16,
     stats: { str: 16, dex: 13, con: 15, int: 10, wis: 12, cha: 10 },
-    inventory: ['Spada Lunga', 'Scudo di Acciaio', 'Cotta di Maglia', 'Zaino da Esploratore'],
-    spells: ['Recuperare Energie (1/riposo)', 'Azione Impetuosa'],
     spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Risoluto in prima linea, osserva il campo prima di caricare.',
-    ideals: 'Onore: proteggere chi non può difendersi.',
-    bonds: 'Compagni d’arme sopra ogni ricchezza.',
-    flaws: 'Difficilmente accetta una ritirata.',
-    oaths: '',
   },
   {
-    label: 'Mago',
-    race: 'Elfo Alto',
+    id: 'wizard',
+    race: 'HighElf',
     hitDieFirst: 6,
     hpPerLevel: 4,
     ac: 12,
     stats: { str: 8, dex: 14, con: 13, int: 16, wis: 12, cha: 10 },
-    inventory: ['Libro degli Incantesimi', 'Bastone Arcano', 'Borsa dei Componenti', 'Mantello da Viaggio'],
-    spells: ['Dardo Incantato', 'Armatura Magica', 'Scudo', 'Passo Velato', 'Palla di Fuoco'],
     spellSlots: { '1': { max: 4, used: 0 }, '2': { max: 2, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Analitico e curioso davanti a qualunque runa o reliquia antica.',
-    ideals: 'Conoscenza: la verità arcana libera il mondo dall’ignoranza.',
-    bonds: 'Custode di un frammento di pergamena del proprio maestro.',
-    flaws: 'Sottovaluta i rischi fisici quando intravede un mistero.',
-    oaths: '',
   },
   {
-    label: 'Ladro',
+    id: 'rogue',
     race: 'Halfling',
     hitDieFirst: 8,
     hpPerLevel: 5,
     ac: 15,
     stats: { str: 10, dex: 16, con: 13, int: 13, wis: 12, cha: 14 },
-    inventory: ['Stocco', 'Due Pugnali', 'Armatura di Cuoio Borchiato', 'Arnesi da Scasso'],
-    spells: ['Attacco Furtivo (+2d6)', 'Azione Scaltra'],
     spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Ha sempre un piano di fuga e una battuta pronta.',
-    ideals: 'Libertà: nessuna catena o cassaforte deve restare chiusa.',
-    bonds: 'Deve un favore a un vecchio informatore di città.',
-    flaws: 'Non resiste a un forziere incustodito.',
-    oaths: '',
   },
   {
-    label: 'Chierico',
-    race: 'Nano',
+    id: 'cleric',
+    race: 'Dwarf',
     hitDieFirst: 8,
     hpPerLevel: 5,
     ac: 16,
     stats: { str: 14, dex: 10, con: 14, int: 10, wis: 16, cha: 12 },
-    inventory: ['Mazza Ferrata', 'Scudo con Simbolo Sacro', 'Corazza a Scaglie', 'Pozione di Guarigione'],
-    spells: ['Parola Guaritrice', 'Benedizione', 'Fiamma Sacra', 'Arma Spirituale'],
     spellSlots: { '1': { max: 4, used: 0 }, '2': { max: 2, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Voce calma nei momenti di panico, fermo nella fede.',
-    ideals: 'Compassion: alleviare le sofferenze del gruppo.',
-    bonds: 'Il proprio tempio di origine conta sul suo ritorno.',
-    flaws: 'Intransigente verso necromanti e profanatori.',
-    oaths: 'Mai abbandonare un ferito sul campo.',
   },
   {
-    label: 'Paladino',
-    race: 'Dragonide',
+    id: 'paladin',
+    race: 'Dragonborn',
     hitDieFirst: 10,
     hpPerLevel: 6,
     ac: 17,
     stats: { str: 16, dex: 10, con: 14, int: 9, wis: 12, cha: 15 },
-    inventory: ['Spadone', 'Scudo Araldico', 'Cotta di Maglia', 'Simbolo del Giuramento'],
-    spells: ['Punizione Divina', 'Imposizione delle Mani', 'Scudo della Fede'],
     spellSlots: { '1': { max: 3, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Postura fiera, parla con chiarezza e rispetta la parola data.',
-    ideals: 'Giustizia: la luce vince solo attraverso scelte coraggiose.',
-    bonds: 'Votato alla difesa degli innocenti.',
-    flaws: 'Troppo rigido davanti ai compromessi grigi.',
-    oaths: 'Giuramento di Devozione: non mentire mai ai propri alleati.',
   },
   {
-    label: 'Ranger',
-    race: 'Elfo dei Boschi',
+    id: 'ranger',
+    race: 'WoodElf',
     hitDieFirst: 10,
     hpPerLevel: 6,
     ac: 15,
     stats: { str: 12, dex: 16, con: 14, int: 10, wis: 15, cha: 9 },
-    inventory: ['Arco Lungo (20 Frecce)', 'Spada Corta', 'Armatura di Cuoio', 'Mantello Mimetico'],
-    spells: ['Marchio del Cacciatore', 'Passare Senza Tracce', 'Bacche Benefiche'],
     spellSlots: { '1': { max: 3, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Silenzioso tra gli alberi, legge piste che nessuno nota.',
-    ideals: 'Equilibrio: rispettare le leggi della natura selvaggia.',
-    bonds: 'Conosce i sentieri segreti di questa regione.',
-    flaws: 'Diffida delle grandi città e dei nobili.',
-    oaths: '',
   },
   {
-    label: 'Bardo',
-    race: 'Mezzelfo',
+    id: 'bard',
+    race: 'HalfElf',
     hitDieFirst: 8,
     hpPerLevel: 5,
     ac: 14,
     stats: { str: 8, dex: 15, con: 13, int: 12, wis: 10, cha: 16 },
-    inventory: ['Liuto Intarsiato', 'Stocco', 'Armatura di Cuoio', 'Abito da Scena'],
-    spells: ['Ispirazione Bardica', 'Parola Guaritrice', 'Beffa Crudele', 'Invisibilità'],
     spellSlots: { '1': { max: 4, used: 0 }, '2': { max: 2, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Fascinatore nato, trasforma ogni impresa in ballata.',
-    ideals: 'Storie: le leggende meritano di essere vissute e cantate.',
-    bonds: 'Colleziona antichi canti dimenticati.',
-    flaws: 'Cerca sempre l’attenzione anche quando serve discrezione.',
-    oaths: '',
   },
   {
-    label: 'Barbaro',
-    race: 'Mezzorco',
+    id: 'barbarian',
+    race: 'HalfOrc',
     hitDieFirst: 12,
     hpPerLevel: 7,
     ac: 15,
     stats: { str: 17, dex: 14, con: 16, int: 8, wis: 11, cha: 10 },
-    inventory: ['Ascia Bipenne', 'Due Asce da Lancio', 'Zaino da Viaggio', 'Talismano Tribale'],
-    spells: ['Ira (2/riposo)', 'Attacco Irruento'],
     spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-    traits: 'Diretto, leale verso il branco, impetuoso in battaglia.',
-    ideals: 'Forza: proteggere il proprio clan contro ogni tempesta.',
-    bonds: 'Porta l’insegna della tribù dispersa.',
-    flaws: 'La collera prende il sopravvento quando qualcuno minaccia gli amici.',
-    oaths: '',
   },
 ];
 
-const RACES = ['Umano', 'Elfo Alto', 'Elfo dei Boschi', 'Nano', 'Halfling', 'Dragonide', 'Tiefling', 'Mezzelfo', 'Mezzorco', 'Gnomo'];
+const RACE_IDS: RaceId[] = ['Human', 'HighElf', 'WoodElf', 'Dwarf', 'Halfling', 'Dragonborn', 'Tiefling', 'HalfElf', 'HalfOrc', 'Gnome'];
+
+function raceLabel(lang: Lang, race: RaceId): string {
+  return translate(lang, `characterCreator.race${race}`);
+}
+
+function classLabel(lang: Lang, id: ClassId): string {
+  return translate(lang, CLASS_LABEL_KEYS[id]);
+}
+
+function splitList(text: string): string[] {
+  return text ? text.split('|') : [];
+}
+
+/** Resolves the preset texts (labels, gear, spells, personality) in the given language. */
+function buildClassPresets(lang: Lang): ClassPreset[] {
+  return CLASS_PRESET_DATA.map((p) => ({
+    ...p,
+    label: classLabel(lang, p.id),
+    race: raceLabel(lang, p.race),
+    inventory: splitList(translate(lang, `characterCreator.${p.id}Inventory`)),
+    spells: splitList(translate(lang, `characterCreator.${p.id}Spells`)),
+    traits: translate(lang, `characterCreator.${p.id}Traits`),
+    ideals: translate(lang, `characterCreator.${p.id}Ideals`),
+    bonds: translate(lang, `characterCreator.${p.id}Bonds`),
+    flaws: translate(lang, `characterCreator.${p.id}Flaws`),
+    oaths: translate(lang, `characterCreator.${p.id}Oaths`),
+  }));
+}
 
 function modStr(score: number): string {
   const m = Math.floor((score - 10) / 2);
@@ -199,11 +207,16 @@ function roll4d6DropLowest(): number {
 
 export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
   campaignTitle,
+  campaignLanguage,
   role,
   onCreate,
   onClose,
 }) => {
-  const defaultPreset = CLASS_PRESETS[0];
+  const { t, lang } = useI18n();
+  const contentLang: Lang = campaignLanguage ?? lang;
+  const classPresets = useMemo(() => buildClassPresets(contentLang), [contentLang]);
+  const raceOptions = useMemo(() => RACE_IDS.map((r) => raceLabel(contentLang, r)), [contentLang]);
+  const defaultPreset = classPresets[0];
   const [name, setName] = useState('');
   const [playerName, setPlayerName] = useState('');
   const [race, setRace] = useState(defaultPreset.race);
@@ -245,7 +258,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
 
   const handleSubmit = async (joinAfter: boolean) => {
     if (!name.trim()) {
-      setError('Inserisci il nome del personaggio.');
+      setError(t('characterCreator.nameRequired'));
       return;
     }
     setError('');
@@ -254,9 +267,9 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
       await onCreate(
         {
           name: name.trim(),
-          playerName: playerName.trim() || 'Giocatore',
-          race: race.trim() || 'Umano',
-          charClass: charClass.trim() || 'Guerriero',
+          playerName: playerName.trim() || translate(contentLang, 'characterCreator.defaultPlayerName'),
+          race: race.trim() || raceLabel(contentLang, 'Human'),
+          charClass: charClass.trim() || classLabel(contentLang, 'fighter'),
           level,
           maxHp,
           ac,
@@ -275,7 +288,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Errore creazione personaggio');
+      setError(err instanceof Error ? err.message : t('characterCreator.createError'));
     } finally {
       setSaving(false);
     }
@@ -294,7 +307,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <UserPlus className="h-4 w-4 text-sky-400 shrink-0" />
             <h2 className="font-display text-base font-bold text-slate-100 truncate">
-              Nuovo Personaggio — {campaignTitle}
+              {t('characterCreator.title', { campaignTitle })}
             </h2>
           </div>
           <button
@@ -310,12 +323,12 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           {/* Archetipi 5e rapidi */}
           <div className="space-y-1.5">
             <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5" /> Archetipo Rapido D&amp;D 5e
+              <Sparkles className="h-3.5 w-3.5" /> {t('characterCreator.quickArchetype')}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {CLASS_PRESETS.map((p) => (
+              {classPresets.map((p) => (
                 <button
-                  key={p.label}
+                  key={p.id}
                   type="button"
                   onClick={() => applyPreset(p)}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
@@ -339,26 +352,26 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           {/* Identità & Statistiche Combat */}
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
             <label className="col-span-2 sm:col-span-3 space-y-1">
-              <span className="text-slate-400 font-semibold">Nome Personaggio *</span>
+              <span className="text-slate-400 font-semibold">{t('characterCreator.characterName')}</span>
               <input
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Es. Kaelen Cuordiferro..."
+                placeholder={t('characterCreator.characterNamePlaceholder')}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 focus:border-sky-400 focus:outline-none"
               />
             </label>
             <label className="col-span-2 sm:col-span-3 space-y-1">
-              <span className="text-slate-400">Giocatore</span>
+              <span className="text-slate-400">{t('characterCreator.player')}</span>
               <input
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
-                placeholder="Nome giocatore (opzionale)"
+                placeholder={t('characterCreator.playerNamePlaceholder')}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100"
               />
             </label>
             <label className="col-span-1 sm:col-span-2 space-y-1">
-              <span className="text-slate-400">Razza</span>
+              <span className="text-slate-400">{t('characterCreator.race')}</span>
               <input
                 list="lt-race-list"
                 value={race}
@@ -366,13 +379,13 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100"
               />
               <datalist id="lt-race-list">
-                {RACES.map((r) => (
+                {raceOptions.map((r) => (
                   <option key={r} value={r} />
                 ))}
               </datalist>
             </label>
             <label className="col-span-1 sm:col-span-2 space-y-1">
-              <span className="text-slate-400">Classe</span>
+              <span className="text-slate-400">{t('characterCreator.charClass')}</span>
               <input
                 value={charClass}
                 onChange={(e) => setCharClass(e.target.value)}
@@ -380,7 +393,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-slate-400">Livello</span>
+              <span className="text-slate-400">{t('characterCreator.level')}</span>
               <input
                 type="number"
                 min={1}
@@ -389,7 +402,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                 onChange={(e) => {
                   const nextLvl = Math.max(1, Math.min(20, Number(e.target.value) || 1));
                   setLevel(nextLvl);
-                  const matched = CLASS_PRESETS.find((p) => p.label === charClass);
+                  const matched = classPresets.find((p) => p.label === charClass);
                   if (matched) setMaxHp(calcRecommendedHp(matched, nextLvl, stats.con));
                 }}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100 font-mono-num"
@@ -397,7 +410,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
             </label>
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-1">
-                <span className="text-slate-400">HP</span>
+                <span className="text-slate-400">{t('characterCreator.hp')}</span>
                 <input
                   type="number"
                   min={1}
@@ -407,7 +420,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-400 flex items-center gap-0.5"><Shield className="h-2.5 w-2.5" />CA</span>
+                <span className="text-slate-400 flex items-center gap-0.5"><Shield className="h-2.5 w-2.5" />{t('characterCreator.ac')}</span>
                 <input
                   type="number"
                   min={8}
@@ -424,7 +437,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Caratteristiche 5e
+                {t('characterCreator.abilityScores')}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -432,7 +445,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                   onClick={() => setStats({ str: 15, dex: 14, con: 13, int: 12, wis: 10, cha: 8 })}
                   className="rounded-lg border border-slate-800 bg-slate-900 hover:border-slate-600 px-2 py-0.5 text-[10px] text-slate-300 cursor-pointer"
                 >
-                  Array Standard
+                  {t('characterCreator.standardArray')}
                 </button>
                 <button
                   type="button"
@@ -448,7 +461,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                   }
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 text-[10px] font-semibold text-amber-200 cursor-pointer"
                 >
-                  <Dices className="h-3 w-3" /> Tira 4d6
+                  <Dices className="h-3 w-3" /> {t('characterCreator.roll4d6')}
                 </button>
               </div>
             </div>
@@ -480,7 +493,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           {/* Inventario & Incantesimi */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="grimoire-card rounded-xl p-3 space-y-2">
-              <div className="font-semibold text-slate-200">Equipaggiamento iniziale</div>
+              <div className="font-semibold text-slate-200">{t('characterCreator.startingEquipment')}</div>
               <div className="flex flex-wrap gap-1.5">
                 {inventory.map((it, i) => (
                   <span
@@ -510,7 +523,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                       setNewItem('');
                     }
                   }}
-                  placeholder="Aggiungi oggetto..."
+                  placeholder={t('characterCreator.addItemPlaceholder')}
                   className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-100"
                 />
                 <button
@@ -528,7 +541,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
             </div>
 
             <div className="grimoire-card rounded-xl p-3 space-y-2">
-              <div className="font-semibold text-sky-200">Incantesimi &amp; Capacità</div>
+              <div className="font-semibold text-sky-200">{t('characterCreator.spellsAndFeatures')}</div>
               <div className="flex flex-wrap gap-1.5">
                 {spells.map((sp, i) => (
                   <span
@@ -558,7 +571,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                       setNewSpell('');
                     }
                   }}
-                  placeholder="Aggiungi incantesimo o capacità..."
+                  placeholder={t('characterCreator.addSpellPlaceholder')}
                   className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-100"
                 />
                 <button
@@ -579,7 +592,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           {/* Profilo Narrativo */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <label className="space-y-1">
-              <span className="text-slate-400">Tratti</span>
+              <span className="text-slate-400">{t('characterCreator.traits')}</span>
               <input
                 value={traits}
                 onChange={(e) => setTraits(e.target.value)}
@@ -587,7 +600,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-slate-400">Ideali</span>
+              <span className="text-slate-400">{t('characterCreator.ideals')}</span>
               <input
                 value={ideals}
                 onChange={(e) => setIdeals(e.target.value)}
@@ -595,7 +608,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-slate-400">Legami</span>
+              <span className="text-slate-400">{t('characterCreator.bonds')}</span>
               <input
                 value={bonds}
                 onChange={(e) => setBonds(e.target.value)}
@@ -603,7 +616,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-slate-400">Difetti</span>
+              <span className="text-slate-400">{t('characterCreator.flaws')}</span>
               <input
                 value={flaws}
                 onChange={(e) => setFlaws(e.target.value)}
@@ -611,21 +624,21 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               />
             </label>
             <label className="sm:col-span-2 space-y-1">
-              <span className="text-amber-300">Giuramenti / Patto</span>
+              <span className="text-amber-300">{t('characterCreator.oaths')}</span>
               <input
                 value={oaths}
                 onChange={(e) => setOaths(e.target.value)}
-                placeholder="Opzionale..."
+                placeholder={t('characterCreator.optionalPlaceholder')}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100"
               />
             </label>
             {role === 'dm' && (
               <label className="sm:col-span-2 space-y-1">
-                <span className="text-amber-300">Segreto PG (Solo DM)</span>
+                <span className="text-amber-300">{t('characterCreator.pcSecret')}</span>
                 <input
                   value={secrets}
                   onChange={(e) => setSecrets(e.target.value)}
-                  placeholder="Segreto nascosto ai giocatori..."
+                  placeholder={t('characterCreator.pcSecretPlaceholder')}
                   className="w-full rounded-lg border border-amber-500/30 bg-amber-950/20 px-2.5 py-1.5 text-amber-100"
                 />
               </label>
@@ -643,7 +656,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               className="accent-amber-500"
             />
             <Wand2 className="h-3.5 w-3.5 text-amber-300" />
-            <span>Genera subito Ritratto FLUX (GPU node)</span>
+            <span>{t('characterCreator.generatePortrait')}</span>
           </label>
 
           <div className="flex items-center gap-2">
@@ -652,7 +665,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               onClick={onClose}
               className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 font-semibold text-slate-300 hover:text-white cursor-pointer"
             >
-              Annulla
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -661,7 +674,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
             >
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-              Crea Personaggio
+              {t('characterCreator.createCharacter')}
             </button>
             {role === 'lobby' && (
               <button
@@ -671,7 +684,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Crea e Gioca Subito
+                {t('characterCreator.createAndPlay')}
               </button>
             )}
           </div>
