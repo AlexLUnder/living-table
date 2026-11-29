@@ -443,6 +443,8 @@ export interface PrepAutoProgress {
   currentLabel: string;
   chaptersProcessed: number;
   chaptersTotal: number;
+  totalDocumentChunks: number;
+  fallbackChapters: number;
   totals: {
     locations: number;
     npcs: number;

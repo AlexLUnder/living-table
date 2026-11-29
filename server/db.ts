@@ -2445,6 +2445,66 @@ export function activateSessionBeat(campaignId: number, beatId: number): Session
   return mapSessionPlanBeat(db.prepare('SELECT * FROM session_plans WHERE id = ?').get(beatId) as Row);
 }
 
+const PREP_STOPWORDS = new Set([
+  'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una',
+  'di', 'del', 'dello', 'della', 'dei', 'degli', 'delle', 'd',
+  'the', 'a', 'an', 'of',
+]);
+
+function normalizeEntityKey(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`\-_/.,:;!?()[\]{}"]/g, ' ')
+    .replace(/\b(saint|sant|santa|san)\b/g, 'san')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const tokens = cleaned.split(' ').filter((t) => t && !PREP_STOPWORDS.has(t));
+  return (tokens.length > 0 ? tokens : cleaned.split(' ')).join(' ');
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function findFuzzyMatch(normKey: string, existingNormKeys: Iterable<string>): string | null {
+  if (!normKey) return null;
+  for (const cand of existingNormKeys) {
+    if (cand === normKey) return cand;
+  }
+  if (normKey.length < 10) return null;
+  for (const cand of existingNormKeys) {
+    if (cand.length < 10) continue;
+    if (Math.abs(normKey.length - cand.length) <= 2 && levenshtein(normKey, cand) <= 2) {
+      return cand;
+    }
+    const maxLen = Math.max(normKey.length, cand.length);
+    const minLen = Math.min(normKey.length, cand.length);
+    let prefix = 0;
+    while (prefix < minLen && normKey[prefix] === cand[prefix]) prefix += 1;
+    if (prefix / maxLen >= 0.85) return cand;
+  }
+  return null;
+}
+
 export function commitPrepBundle(
   campaignId: number,
   bundle: PrepExtractionBundle,
@@ -2462,16 +2522,22 @@ export function commitPrepBundle(
   const createdLocationIds: number[] = [];
 
   const locNameMap = new Map<string, number>();
+  const locNormMap = new Map<string, number>();
   const existingLocs = db.prepare('SELECT id, name FROM locations WHERE campaign_id = ?').all(campaignId) as Row[];
   for (const el of existingLocs) {
-    locNameMap.set(String(el.name).trim().toLowerCase(), Number(el.id));
+    const id = Number(el.id);
+    const rawName = String(el.name).trim();
+    locNameMap.set(rawName.toLowerCase(), id);
+    const nk = normalizeEntityKey(rawName);
+    if (nk) locNormMap.set(nk, id);
   }
 
   for (const loc of bundle.locations ?? []) {
     const cleanName = loc.name?.trim();
     if (!cleanName) continue;
     const key = cleanName.toLowerCase();
-    if (locNameMap.has(key)) continue;
+    const normKey = normalizeEntityKey(cleanName);
+    if (locNameMap.has(key) || (normKey && findFuzzyMatch(normKey, locNormMap.keys()))) continue;
     const created = createLocation(campaignId, {
       name: cleanName,
       description: loc.description || cleanName,
@@ -2479,21 +2545,22 @@ export function commitPrepBundle(
       ambience: loc.ambience ?? 'none',
     });
     locNameMap.set(key, created.id);
+    if (normKey) locNormMap.set(normKey, created.id);
     createdLocationIds.push(created.id);
     counts.locations += 1;
   }
 
   const existingNpcs = new Set(
-    (db.prepare('SELECT name FROM npcs WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
-      String(r.name).trim().toLowerCase()
-    )
+    (db.prepare('SELECT name FROM npcs WHERE campaign_id = ?').all(campaignId) as Row[])
+      .map((r) => normalizeEntityKey(String(r.name)))
+      .filter(Boolean)
   );
   for (const npc of bundle.npcs ?? []) {
     const cleanName = npc.name?.trim();
     if (!cleanName) continue;
-    const key = cleanName.toLowerCase();
-    if (existingNpcs.has(key)) continue;
-    existingNpcs.add(key);
+    const normKey = normalizeEntityKey(cleanName) || cleanName.toLowerCase();
+    if (findFuzzyMatch(normKey, existingNpcs)) continue;
+    existingNpcs.add(normKey);
     createNpc(campaignId, {
       name: cleanName,
       role: npc.role || 'Personaggio',
@@ -2511,7 +2578,7 @@ export function commitPrepBundle(
         .all(campaignId) as Row[]
     ).map(
       (r) =>
-        `${String(r.source_name).trim().toLowerCase()}|${String(r.target_name).trim().toLowerCase()}|${String(
+        `${normalizeEntityKey(String(r.source_name))}|${normalizeEntityKey(String(r.target_name))}|${String(
           r.relation_type
         )
           .trim()
@@ -2523,7 +2590,7 @@ export function commitPrepBundle(
     const tgt = rel.targetName?.trim();
     if (!src || !tgt) continue;
     const rType = (rel.relationType ?? 'alleato').toLowerCase();
-    const key = `${src.toLowerCase()}|${tgt.toLowerCase()}|${rType}`;
+    const key = `${normalizeEntityKey(src)}|${normalizeEntityKey(tgt)}|${rType}`;
     if (existingRels.has(key)) continue;
     existingRels.add(key);
     createEntityRelation(campaignId, { ...rel, sourceName: src, targetName: tgt });
@@ -2531,46 +2598,46 @@ export function commitPrepBundle(
   }
 
   const existingMonsters = new Set(
-    (db.prepare('SELECT name FROM campaign_monsters WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
-      String(r.name).trim().toLowerCase()
-    )
+    (db.prepare('SELECT name FROM campaign_monsters WHERE campaign_id = ?').all(campaignId) as Row[])
+      .map((r) => normalizeEntityKey(String(r.name)))
+      .filter(Boolean)
   );
   for (const m of bundle.monsters ?? []) {
     const cleanName = m.name?.trim();
     if (!cleanName) continue;
-    const key = cleanName.toLowerCase();
-    if (existingMonsters.has(key)) continue;
-    existingMonsters.add(key);
+    const normKey = normalizeEntityKey(cleanName) || cleanName.toLowerCase();
+    if (findFuzzyMatch(normKey, existingMonsters)) continue;
+    existingMonsters.add(normKey);
     createCampaignMonster(campaignId, { ...m, name: cleanName, sourceDocId });
     counts.monsters += 1;
   }
 
   const existingItems = new Set(
-    (db.prepare('SELECT name FROM campaign_items WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
-      String(r.name).trim().toLowerCase()
-    )
+    (db.prepare('SELECT name FROM campaign_items WHERE campaign_id = ?').all(campaignId) as Row[])
+      .map((r) => normalizeEntityKey(String(r.name)))
+      .filter(Boolean)
   );
   for (const it of bundle.items ?? []) {
     const cleanName = it.name?.trim();
     if (!cleanName) continue;
-    const key = cleanName.toLowerCase();
-    if (existingItems.has(key)) continue;
-    existingItems.add(key);
+    const normKey = normalizeEntityKey(cleanName) || cleanName.toLowerCase();
+    if (findFuzzyMatch(normKey, existingItems)) continue;
+    existingItems.add(normKey);
     createCampaignItem(campaignId, { ...it, name: cleanName, sourceDocId });
     counts.items += 1;
   }
 
   const existingThreads = new Set(
-    (db.prepare('SELECT title FROM plot_threads WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
-      String(r.title).trim().toLowerCase()
-    )
+    (db.prepare('SELECT title FROM plot_threads WHERE campaign_id = ?').all(campaignId) as Row[])
+      .map((r) => normalizeEntityKey(String(r.title)))
+      .filter(Boolean)
   );
   for (const th of bundle.plotThreads ?? []) {
     const cleanTitle = th.title?.trim();
     if (!cleanTitle) continue;
-    const key = cleanTitle.toLowerCase();
-    if (existingThreads.has(key)) continue;
-    existingThreads.add(key);
+    const normKey = normalizeEntityKey(cleanTitle) || cleanTitle.toLowerCase();
+    if (findFuzzyMatch(normKey, existingThreads)) continue;
+    existingThreads.add(normKey);
     addPlotThread(campaignId, {
       title: cleanTitle,
       description: th.description || cleanTitle,
@@ -2580,17 +2647,25 @@ export function commitPrepBundle(
   }
 
   const existingBeats = new Set(
-    (db.prepare('SELECT title FROM session_plans WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
-      String(r.title).trim().toLowerCase()
-    )
+    (db.prepare('SELECT title FROM session_plans WHERE campaign_id = ?').all(campaignId) as Row[])
+      .map((r) => normalizeEntityKey(String(r.title)))
+      .filter(Boolean)
   );
   for (const b of bundle.sessionBeats ?? []) {
     const cleanTitle = b.title?.trim();
     if (!cleanTitle) continue;
-    const key = cleanTitle.toLowerCase();
-    if (existingBeats.has(key)) continue;
-    existingBeats.add(key);
-    const locId = b.locationName ? locNameMap.get(b.locationName.trim().toLowerCase()) ?? null : null;
+    const normKey = normalizeEntityKey(cleanTitle) || cleanTitle.toLowerCase();
+    if (findFuzzyMatch(normKey, existingBeats)) continue;
+    existingBeats.add(normKey);
+    let locId: number | null = null;
+    if (b.locationName) {
+      const bLower = b.locationName.trim().toLowerCase();
+      const bNorm = normalizeEntityKey(b.locationName);
+      const matchedNorm = bNorm ? findFuzzyMatch(bNorm, locNormMap.keys()) : null;
+      locId =
+        locNameMap.get(bLower) ??
+        (matchedNorm ? locNormMap.get(matchedNorm) ?? null : null);
+    }
     createSessionBeat(campaignId, {
       title: cleanTitle,
       summary: b.summary,

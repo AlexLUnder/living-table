@@ -131,12 +131,16 @@ async function callOllamaChat(
 export async function chatJson<T>(
   tier: 'fast' | 'heavy',
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  options?: { heavyTimeoutMs?: number; fastTimeoutMs?: number }
 ): Promise<{ data: T; usedTier: 'fast' | 'heavy' }> {
   const attempt = async (t: 'fast' | 'heavy') => {
     const url = t === 'heavy' ? config.ollamaHeavyUrl : config.ollamaFastUrl;
     const model = t === 'heavy' ? config.ollamaHeavyModel : config.ollamaFastModel;
-    const timeout = t === 'heavy' ? 35000 : 14000;
+    const timeout =
+      t === 'heavy'
+        ? (options?.heavyTimeoutMs ?? 35000)
+        : (options?.fastTimeoutMs ?? 14000);
     const content = await callOllamaChat(url, model, systemPrompt, userPrompt, timeout);
     const cleaned = stripMarkdownFences(content);
     return JSON.parse(cleaned) as T;

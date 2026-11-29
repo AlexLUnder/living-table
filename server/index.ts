@@ -915,8 +915,13 @@ app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
   }
 
   try {
-    const bundle = await extractPrepBundle(campaignId, title, text, targetLanguage);
-    res.json({ bundle });
+    const { bundle, usedFallback, usedTier } = await extractPrepBundle(
+      campaignId,
+      title,
+      text,
+      targetLanguage
+    );
+    res.json({ bundle, usedFallback, usedTier });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore estrazione AI' });
   }
@@ -1014,7 +1019,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
   const documentId = Number(req.body?.documentId);
   const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
   const autoGenerateVisuals = req.body?.autoGenerateVisuals !== false;
-  const maxChapters = Math.max(1, Math.min(8, Number(req.body?.maxChapters ?? 5) || 5));
+  const analyzeAll = req.body?.analyzeAll === true || req.body?.maxChapters === 'all';
 
   const doc = getSourceDocumentById(documentId);
   if (!doc || doc.campaignId !== campaignId) {
@@ -1029,11 +1034,14 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
   const useful = allChunks.filter((c) => c.content.trim().length >= 80);
   const pool = useful.length > 0 ? useful : allChunks;
+  const limit = analyzeAll
+    ? pool.length
+    : Math.max(1, Math.min(pool.length, Number(req.body?.maxChapters ?? 5) || 5));
   const selected =
-    pool.length <= maxChapters
+    pool.length <= limit
       ? pool
-      : Array.from({ length: maxChapters }, (_, idx) => {
-          const pick = Math.floor((idx * pool.length) / maxChapters);
+      : Array.from({ length: limit }, (_, idx) => {
+          const pick = Math.floor((idx * pool.length) / limit);
           return pool[pick];
         });
 
@@ -1042,9 +1050,11 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
     documentTitle: doc.title,
     step: 'extracting',
     percent: 5,
-    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'}...`,
+    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'} (su ${pool.length} del manuale)...`,
     chaptersProcessed: 0,
     chaptersTotal: selected.length,
+    totalDocumentChunks: pool.length,
+    fallbackChapters: 0,
     totals: {
       locations: 0,
       npcs: 0,
@@ -1072,13 +1082,18 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
         state.currentLabel = `Analisi e traduzione: ${ch.chapterTitle} (${i + 1}/${selected.length})`;
         emitAutoProgress(campaignId, state);
 
-        const bundle = await extractPrepBundle(
+        const extracted = await extractPrepBundle(
           campaignId,
           ch.chapterTitle,
           ch.translatedContent || ch.content,
           targetLanguage
         );
-        const committed = commitPrepBundle(campaignId, bundle, documentId);
+        if (extracted.usedFallback) {
+          state.fallbackChapters += 1;
+          state.currentLabel = `Qwen non disponibile su "${ch.chapterTitle}": usata bozza generica (${i + 1}/${selected.length})`;
+        }
+
+        const committed = commitPrepBundle(campaignId, extracted.bundle, documentId);
         state.totals.locations += committed.createdCounts.locations ?? 0;
         state.totals.npcs += committed.createdCounts.npcs ?? 0;
         state.totals.relations += committed.createdCounts.relations ?? 0;
@@ -1178,7 +1193,16 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       state.step = 'done';
       state.percent = 100;
       state.finished = true;
-      state.currentLabel = 'Preparazione completata!';
+      if (state.fallbackChapters === state.chaptersTotal) {
+        state.currentLabel =
+          'Qwen non disponibile: creata bozza generica (controlla Ollama su GPU node e rilancia)';
+      } else if (state.fallbackChapters > 0) {
+        state.currentLabel = `Completato con avvisi: ${state.fallbackChapters}/${state.chaptersTotal} capitoli elaborati come bozza generica (Qwen non disponibile)`;
+      } else if (state.chaptersTotal < state.totalDocumentChunks) {
+        state.currentLabel = `Preparazione completata (${state.chaptersTotal} capitoli analizzati su ${state.totalDocumentChunks} del manuale)`;
+      } else {
+        state.currentLabel = `Preparazione completata (tutti i ${state.chaptersTotal} capitoli analizzati)`;
+      }
       emitAutoProgress(campaignId, state);
       io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     } catch (err) {

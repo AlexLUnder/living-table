@@ -62,6 +62,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [autoPrepare, setAutoPrepare] = useState(true);
   const [autoGenVisuals, setAutoGenVisuals] = useState(true);
+  const [chapterCoverage, setChapterCoverage] = useState<'5' | '12' | 'all'>('5');
   const [dragActive, setDragActive] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [localAutoProgress, setLocalAutoProgress] = useState<PrepAutoProgress | null>(null);
@@ -156,7 +157,11 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
     return () => clearInterval(id);
   }, [campaignId, activeProgress, onRefreshState]);
 
-  const startAutoSetup = async (documentId: number) => {
+  const startAutoSetup = async (
+    documentId: number,
+    overrideCoverage?: '5' | '12' | 'all'
+  ) => {
+    const cov = overrideCoverage ?? chapterCoverage;
     onClearAutoProgress();
     const res = await fetch(`/api/campaigns/${campaignId}/prep/auto-setup`, {
       method: 'POST',
@@ -165,6 +170,8 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         documentId,
         targetLanguage,
         autoGenerateVisuals: autoGenVisuals,
+        analyzeAll: cov === 'all',
+        maxChapters: cov === 'all' ? 'all' : Number(cov),
       }),
     });
     if (res.ok) {
@@ -269,8 +276,16 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         body: JSON.stringify({ chunkId: selectedChunkId, targetLanguage }),
       });
       if (res.ok) {
-        const data = (await res.json()) as { bundle: PrepExtractionBundle };
+        const data = (await res.json()) as {
+          bundle: PrepExtractionBundle;
+          usedFallback?: boolean;
+        };
         setBundle(data.bundle);
+        if (data.usedFallback) {
+          setStatusMsg(
+            'Attenzione: Qwen non disponibile — mostrata una bozza generica estratta localmente.'
+          );
+        }
       } else {
         setStatusMsg('Errore durante analisi AI del capitolo.');
       }
@@ -503,6 +518,19 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     </select>
                   </label>
 
+                  <label className="flex items-center gap-2 text-slate-300">
+                    <span className="text-slate-400">Copertura:</span>
+                    <select
+                      value={chapterCoverage}
+                      onChange={(e) => setChapterCoverage(e.target.value as '5' | '12' | 'all')}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
+                    >
+                      <option value="5">Veloce (5 capitoli campione)</option>
+                      <option value="12">Estesa (12 capitoli)</option>
+                      <option value="all">Tutto il manuale</option>
+                    </select>
+                  </label>
+
                   <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
@@ -531,15 +559,19 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   className={`grimoire-card rounded-2xl p-4 space-y-3 text-xs border ${
                     activeProgress?.step === 'error'
                       ? 'border-rose-500/45 bg-rose-950/25'
-                      : activeProgress?.step === 'done'
-                        ? 'border-emerald-500/45 bg-emerald-950/20'
-                        : 'border-amber-500/35'
+                      : activeProgress?.step === 'done' && (activeProgress.fallbackChapters ?? 0) > 0
+                        ? 'border-amber-500/50 bg-amber-950/25'
+                        : activeProgress?.step === 'done'
+                          ? 'border-emerald-500/45 bg-emerald-950/20'
+                          : 'border-amber-500/35'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       {uploadingDoc || (activeProgress && !activeProgress.finished) ? (
                         <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                      ) : activeProgress?.step === 'done' && (activeProgress.fallbackChapters ?? 0) > 0 ? (
+                        <Sparkles className="h-4 w-4 text-amber-400" />
                       ) : activeProgress?.step === 'done' ? (
                         <Check className="h-4 w-4 text-emerald-400" />
                       ) : (
@@ -548,16 +580,25 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       <span className="font-display text-sm font-bold text-slate-100">
                         {uploadingDoc
                           ? 'Lettura file ed estrazione capitoli/mappe PDF...'
-                          : activeProgress?.step === 'done'
-                            ? `Campagna pronta dal manuale: ${activeProgress.documentTitle}`
-                            : activeProgress?.step === 'error'
-                              ? 'Preparazione automatica interrotta'
-                              : `${activeProgress?.documentTitle}`}
+                          : activeProgress?.step === 'done' &&
+                              activeProgress.fallbackChapters >= activeProgress.chaptersTotal
+                            ? `Qwen non disponibile: bozza generica (${activeProgress.documentTitle})`
+                            : activeProgress?.step === 'done' && (activeProgress.fallbackChapters ?? 0) > 0
+                              ? `Preparazione parziale con bozza generica (${activeProgress.fallbackChapters}/${activeProgress.chaptersTotal} capitoli)`
+                              : activeProgress?.step === 'done'
+                                ? `Campagna pronta dal manuale: ${activeProgress.documentTitle}`
+                                : activeProgress?.step === 'error'
+                                  ? 'Preparazione automatica interrotta'
+                                  : `${activeProgress?.documentTitle}`}
                       </span>
                     </div>
                     {activeProgress && (
                       <span className="text-[11px] font-semibold text-amber-300">
-                        Capitoli {activeProgress.chaptersProcessed}/{activeProgress.chaptersTotal} · {activeProgress.percent}%
+                        Capitoli {activeProgress.chaptersProcessed}/{activeProgress.chaptersTotal}
+                        {activeProgress.totalDocumentChunks > activeProgress.chaptersTotal
+                          ? ` (su ${activeProgress.totalDocumentChunks} totali nel manuale)`
+                          : ''}{' '}
+                        · {activeProgress.percent}%
                       </span>
                     )}
                   </div>
@@ -567,9 +608,11 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       className={`h-full transition-all duration-300 ${
                         activeProgress?.step === 'error'
                           ? 'bg-rose-500'
-                          : activeProgress?.step === 'done'
-                            ? 'bg-emerald-500'
-                            : 'bg-gradient-to-r from-amber-500 to-sky-400'
+                          : activeProgress?.step === 'done' && (activeProgress.fallbackChapters ?? 0) > 0
+                            ? 'bg-amber-500'
+                            : activeProgress?.step === 'done'
+                              ? 'bg-emerald-500'
+                              : 'bg-gradient-to-r from-amber-500 to-sky-400'
                       }`}
                       style={{ width: `${uploadingDoc ? 8 : activeProgress?.percent ?? 0}%` }}
                     />
@@ -603,6 +646,25 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       ))}
                     </div>
                   )}
+
+                  {activeProgress?.finished &&
+                    activeProgress.step === 'done' &&
+                    activeProgress.totalDocumentChunks > activeProgress.chaptersTotal && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200">
+                        <span>
+                          Analisi parziale: coperti <strong>{activeProgress.chaptersTotal}</strong> capitoli su{' '}
+                          <strong>{activeProgress.totalDocumentChunks}</strong> del manuale (il resto è stato saltato).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void startAutoSetup(activeProgress.documentId, 'all')}
+                          className="inline-flex items-center gap-1 rounded-md bg-amber-500 hover:bg-amber-400 px-2.5 py-1 font-bold text-slate-950 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Analizza tutto il manuale ({activeProgress.totalDocumentChunks} cap.)
+                        </button>
+                      </div>
+                    )}
 
                   {activeProgress?.finished && activeProgress.step === 'done' && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">

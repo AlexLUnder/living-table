@@ -62,22 +62,46 @@ function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionB
   };
 }
 
+const PREP_TIMEOUTS = { heavyTimeoutMs: 240_000, fastTimeoutMs: 90_000 };
+
+export interface PrepExtractResult {
+  bundle: PrepExtractionBundle;
+  usedFallback: boolean;
+  usedTier: 'heavy' | 'fast' | 'fallback';
+}
+
 export async function extractPrepBundle(
   campaignId: number,
   chapterTitle: string,
   text: string,
   targetLanguage = 'Italiano'
-): Promise<PrepExtractionBundle> {
+): Promise<PrepExtractResult> {
   const snap = getCampaignSnapshot(campaignId, 'dm');
-  const existingChars = snap?.characters.map((c) => c.name).join(', ') ?? '';
-  const existingNpcs = snap?.npcs.map((n) => n.name).join(', ') ?? '';
+  const existingChars = snap?.characters.slice(0, 40).map((c) => c.name).join(', ') ?? '';
+  const existingNpcs = snap?.npcs.slice(0, 40).map((n) => n.name).join(', ') ?? '';
+  const existingLocs = snap?.locations.slice(0, 40).map((l) => l.name).join(', ') ?? '';
+  const existingMonsters = snap?.campaignMonsters.slice(0, 40).map((m) => m.name).join(', ') ?? '';
+  const existingItems = snap?.campaignItems.slice(0, 40).map((i) => i.name).join(', ') ?? '';
+  const existingThreads = snap?.plotThreads.slice(0, 40).map((t) => t.title).join(', ') ?? '';
+  const existingBeats = snap?.sessionPlanBeats.slice(0, 40).map((b) => b.title).join(', ') ?? '';
 
   const systemPrompt = `Sei l'Assistente di Preparazione Campagna per un Dungeon Master di D&D 5e.
 Il testo sorgente del manuale/avventura può essere in QUALSIASI lingua (inglese, francese, spagnolo, tedesco, italiano, ecc.).
 Analizza l'estratto fornito, TRADUCI e ADATTA integralmente TUTTI i contenuti estratti nella lingua di destinazione: "${targetLanguage}" (descrizioni, ruoli, obiettivi, segreti, capacità speciali, note tattiche, titoli e riassunti di scaletta).
 Mantieni accurate le meccaniche e le formule di dado D&D 5e (HP, CA/AC, CR, 1d8+3, ecc.).
-PG già in campagna: ${existingChars || 'nessuno'}
-NPC già in campagna: ${existingNpcs || 'nessuno'}
+
+GLOSSARIO CANONICO GIA PRESENTE IN CAMPAGNA:
+- PG: ${existingChars || 'nessuno'}
+- Luoghi: ${existingLocs || 'nessuno'}
+- NPC: ${existingNpcs || 'nessuno'}
+- Mostri: ${existingMonsters || 'nessuno'}
+- Oggetti e indizi: ${existingItems || 'nessuno'}
+- Fili narrativi: ${existingThreads || 'nessuno'}
+- Scene scaletta: ${existingBeats || 'nessuna'}
+
+REGOLA OBBLIGATORIA ANTI-DOPPIONI:
+- Se un'entità presente nel capitolo corrisponde (anche come variante ortografica, apostrofo o traduzione alternativa) a un nome nel GLOSSARIO CANONICO, DEVI riusare la grafia ESATTA del glossario senza inventare varianti (esempio: non usare "Faro di Saint Ombra" se nel glossario c'è già "Faro di Sant'Ombra").
+- Se un'entità è già identica nel glossario e il capitolo non introduce una scheda nuova, non ricrearla inutilmente, ma riusa comunque il suo nome esatto in "relations" e "sessionBeats" ("locationName", "monsterNames", "itemNames").
 
 Rispondi SOLO in JSON valido con esattamente queste chiavi:
 {
@@ -110,24 +134,33 @@ Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (m
       chatJson<PrepExtractionBundle>(
         'heavy',
         systemPrompt,
-        `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`
+        `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+        PREP_TIMEOUTS
       )
     );
     const d = res.data;
     return {
-      locations: Array.isArray(d.locations) ? d.locations : [],
-      npcs: Array.isArray(d.npcs) ? d.npcs : [],
-      relations: Array.isArray(d.relations) ? d.relations : [],
-      monsters: Array.isArray(d.monsters) ? d.monsters : [],
-      items: Array.isArray(d.items) ? d.items : [],
-      plotThreads: Array.isArray(d.plotThreads) ? d.plotThreads : [],
-      sessionBeats: Array.isArray(d.sessionBeats) ? d.sessionBeats : [],
+      bundle: {
+        locations: Array.isArray(d.locations) ? d.locations : [],
+        npcs: Array.isArray(d.npcs) ? d.npcs : [],
+        relations: Array.isArray(d.relations) ? d.relations : [],
+        monsters: Array.isArray(d.monsters) ? d.monsters : [],
+        items: Array.isArray(d.items) ? d.items : [],
+        plotThreads: Array.isArray(d.plotThreads) ? d.plotThreads : [],
+        sessionBeats: Array.isArray(d.sessionBeats) ? d.sessionBeats : [],
+      },
+      usedFallback: false,
+      usedTier: res.usedTier,
     };
   } catch (err) {
     if (!(err instanceof OllamaOfflineError)) {
-      console.warn('[PrepExtractor] Fallback locale:', err);
+      console.warn('[PrepExtractor] Fallback locale (bozza generica):', err);
     }
-    return fallbackExtraction(chapterTitle, text);
+    return {
+      bundle: fallbackExtraction(chapterTitle, text),
+      usedFallback: true,
+      usedTier: 'fallback',
+    };
   }
 }
 
@@ -150,7 +183,8 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
       chatJson<{ translatedTitle?: string; translatedText?: string }>(
         'heavy',
         systemPrompt,
-        `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`
+        `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+        PREP_TIMEOUTS
       )
     );
     const translatedTitle = String(res.data.translatedTitle ?? '').trim() || chapterTitle;
