@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
@@ -80,7 +81,7 @@ import {
   verifyCampaignDmPin,
 } from './db.js';
 import { parseDiceCommand } from './dice.js';
-import { extractDocumentText, extractPdfImages, splitIntoChunks } from './prep/docParser.js';
+import { parseDocumentFile, splitIntoChunks } from './prep/docParser.js';
 import { transcribeAudioBuffer } from './stt/whisperClient.js';
 import { synthesizeSpeech } from './tts/ttsClient.js';
 import type {
@@ -132,6 +133,18 @@ function scanAudioLibrary(): AudioLibrary {
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 30 * 1024 * 1024 },
+});
+
+const docUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, file, cb) =>
+      cb(
+        null,
+        `lt-doc-${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(file.originalname || '')}`
+      ),
+  }),
+  limits: { fileSize: 200 * 1024 * 1024 },
 });
 
 gpuArbiter.on('status', (status) => {
@@ -802,23 +815,27 @@ app.post('/api/tts/speak', async (req, res) => {
 });
 
 // --- DM Prep Studio: Sourcebooks, AI Extraction, Bestiary, Items, Relations, Beats & Batch Visuals ---
-app.post('/api/campaigns/:id/prep/documents', upload.single('file'), async (req, res) => {
+app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), async (req, res) => {
   const campaignId = Number(req.params.id);
+  const uploadedPath = req.file?.path;
   try {
     let title = String(req.body?.title ?? '').trim();
     let filename = 'appunti.txt';
     let mimeType = 'text/plain';
     let rawText = '';
-    let extractedImages: Awaited<ReturnType<typeof extractPdfImages>> = [];
+    let extractedImages: Awaited<ReturnType<typeof parseDocumentFile>>['extractedImages'] = [];
 
     if (req.file) {
       filename = req.file.originalname || 'manuale.pdf';
       mimeType = req.file.mimetype || 'application/octet-stream';
       if (!title) title = path.basename(filename, path.extname(filename));
-      rawText = await extractDocumentText(req.file.buffer, filename, mimeType);
-      const isPdf = path.extname(filename).toLowerCase() === '.pdf' || mimeType === 'application/pdf';
-      if (isPdf) {
-        extractedImages = await extractPdfImages(req.file.buffer, config.generatedDir);
+      const fileBuffer = uploadedPath ? fs.readFileSync(uploadedPath) : req.file.buffer;
+      const parsed = await parseDocumentFile(fileBuffer, filename, mimeType, config.generatedDir);
+      rawText = parsed.text;
+      extractedImages = parsed.extractedImages;
+      if (!rawText && extractedImages.length > 0) {
+        rawText =
+          'PDF scansionato senza testo OCR rilevato. Le immagini e mappe estratte sono disponibili nella galleria del documento.';
       }
     } else {
       rawText = String(req.body?.text ?? '').trim();
@@ -826,7 +843,10 @@ app.post('/api/campaigns/:id/prep/documents', upload.single('file'), async (req,
     }
 
     if (!rawText) {
-      res.status(400).json({ error: 'Nessun testo estraibile dal documento.' });
+      res.status(400).json({
+        error:
+          'Nessun testo o immagine estraibile dal documento (potrebbe essere un PDF vuoto o protetto da password).',
+      });
       return;
     }
 
@@ -848,7 +868,16 @@ app.post('/api/campaigns/:id/prep/documents', upload.single('file'), async (req,
     io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
     res.json(created);
   } catch (err) {
+    console.error('[PrepUpload] Errore caricamento documento:', err);
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore ingestione documento' });
+  } finally {
+    if (uploadedPath) {
+      try {
+        if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
+      } catch {
+        // Ignora cleanup temp
+      }
+    }
   }
 });
 
@@ -1281,6 +1310,19 @@ app.post('/api/stt/transcribe', upload.single('audio'), async (req, res) => {
   io.to(`campaign:${campaignId}`).emit('chat:message', msg);
   scheduleFastLoop(campaignId, io);
   res.json({ ok: true, text: stt.text, message: msg });
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'File troppo grande (limite massimo: 200 MB per manuali).' });
+      return;
+    }
+    res.status(400).json({ error: `Errore upload: ${err.message}` });
+    return;
+  }
+  console.error('[HTTP Error]', err);
+  res.status(500).json({ error: err instanceof Error ? err.message : 'Errore interno del server' });
 });
 
 // --- Static SPA fallback in production ---

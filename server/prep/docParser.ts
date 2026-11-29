@@ -4,22 +4,27 @@ import path from 'node:path';
 import { extractImages, extractText, getDocumentProxy } from 'unpdf';
 import type { ExtractedDocImage } from '../types.js';
 
-export async function extractPdfImages(
-  buffer: Buffer,
-  generatedDir: string
+type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
+
+async function extractPdfImagesFromProxy(
+  pdf: PdfProxy,
+  generatedDir: string,
+  maxPagesLimit = 25,
+  maxImages = 16,
+  timeBudgetMs = 15000
 ): Promise<ExtractedDocImage[]> {
   const results: ExtractedDocImage[] = [];
-  let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | null = null;
-  try {
-    fs.mkdirSync(generatedDir, { recursive: true });
-    pdf = await getDocumentProxy(new Uint8Array(buffer));
-    const maxPages = Math.min(pdf.numPages, 30);
-    const seen = new Set<string>();
+  const startedAt = Date.now();
+  fs.mkdirSync(generatedDir, { recursive: true });
+  const maxPages = Math.min(pdf.numPages, maxPagesLimit);
+  const seen = new Set<string>();
 
-    for (let page = 1; page <= maxPages && results.length < 16; page++) {
+  for (let page = 1; page <= maxPages && results.length < maxImages; page++) {
+    if (Date.now() - startedAt > timeBudgetMs) break;
+    try {
       const imgs = await extractImages(pdf, page, { format: 'png' });
       for (const img of imgs) {
-        if (results.length >= 16) break;
+        if (results.length >= maxImages) break;
         if (img.width < 260 || img.height < 200 || img.data.byteLength <= 2000) continue;
         const dedupKey = img.key ?? `${img.width}x${img.height}:${img.data.byteLength}`;
         if (seen.has(dedupKey)) continue;
@@ -35,11 +40,24 @@ export async function extractPdfImages(
           height: img.height,
         });
       }
+    } catch (pageErr) {
+      console.warn(`[DocParser] Immagini pagina ${page} saltate:`, pageErr);
     }
-    return results;
+  }
+  return results;
+}
+
+export async function extractPdfImages(
+  buffer: Buffer,
+  generatedDir: string
+): Promise<ExtractedDocImage[]> {
+  let pdf: PdfProxy | null = null;
+  try {
+    pdf = await getDocumentProxy(new Uint8Array(buffer));
+    return await extractPdfImagesFromProxy(pdf, generatedDir);
   } catch (err) {
     console.warn('[DocParser] Estrazione immagini PDF saltata:', err);
-    return results;
+    return [];
   } finally {
     const maybeDestroyable = pdf as unknown as { destroy?: () => Promise<void> } | null;
     if (maybeDestroyable && typeof maybeDestroyable.destroy === 'function') {
@@ -60,6 +78,40 @@ export async function extractDocumentText(
     return pages.join('\n\n').replace(/\r\n/g, '\n').trim();
   }
   return buffer.toString('utf-8').replace(/\r\n/g, '\n').trim();
+}
+
+export async function parseDocumentFile(
+  buffer: Buffer,
+  filename: string,
+  mimeType: string,
+  generatedDir: string
+): Promise<{ text: string; extractedImages: ExtractedDocImage[] }> {
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === '.pdf' || mimeType === 'application/pdf') {
+    let pdf: PdfProxy | null = null;
+    try {
+      pdf = await getDocumentProxy(new Uint8Array(buffer));
+      const result = await extractText(pdf, { mergePages: false });
+      const pages = Array.isArray(result.text) ? result.text : [String(result.text ?? '')];
+      const text = pages.join('\n\n').replace(/\r\n/g, '\n').trim();
+      let extractedImages: ExtractedDocImage[] = [];
+      try {
+        extractedImages = await extractPdfImagesFromProxy(pdf, generatedDir);
+      } catch (imgErr) {
+        console.warn('[DocParser] Estrazione immagini PDF saltata:', imgErr);
+      }
+      return { text, extractedImages };
+    } finally {
+      const maybeDestroyable = pdf as unknown as { destroy?: () => Promise<void> } | null;
+      if (maybeDestroyable && typeof maybeDestroyable.destroy === 'function') {
+        await maybeDestroyable.destroy().catch(() => undefined);
+      }
+    }
+  }
+  return {
+    text: buffer.toString('utf-8').replace(/\r\n/g, '\n').trim(),
+    extractedImages: [],
+  };
 }
 
 export interface ParsedChunk {

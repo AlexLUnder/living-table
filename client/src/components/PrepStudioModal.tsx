@@ -130,8 +130,22 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         setStatusMsg(`Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni${imgNote}).`);
         onRefreshState();
       } else {
-        setStatusMsg('Errore nel caricamento del file.');
+        const bodyText = await res.text().catch(() => '');
+        let detail = '';
+        if (bodyText) {
+          try {
+            const parsed = JSON.parse(bodyText) as { error?: string };
+            detail = parsed.error ?? '';
+          } catch {
+            detail = bodyText.slice(0, 140);
+          }
+        }
+        setStatusMsg(`Errore nel caricamento del file: ${detail || `HTTP ${res.status}`}`);
       }
+    } catch (err) {
+      setStatusMsg(
+        `Errore di rete durante il caricamento: ${err instanceof Error ? err.message : 'connessione interrotta o timeout'}`
+      );
     } finally {
       setUploadingDoc(false);
     }
@@ -320,9 +334,18 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         </div>
 
         {statusMsg && (
-          <div className="border-b border-emerald-500/30 bg-emerald-950/30 px-5 py-2 text-xs text-emerald-200 flex items-center justify-between">
+          <div
+            className={`border-b px-5 py-2 text-xs flex items-center justify-between ${
+              statusMsg.startsWith('Errore')
+                ? 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                : 'border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
+            }`}
+          >
             <span>{statusMsg}</span>
-            <button onClick={() => setStatusMsg(null)} className="text-emerald-400 hover:text-white cursor-pointer">
+            <button
+              onClick={() => setStatusMsg(null)}
+              className={`${statusMsg.startsWith('Errore') ? 'text-rose-400' : 'text-emerald-400'} hover:text-white cursor-pointer`}
+            >
               ×
             </button>
           </div>
