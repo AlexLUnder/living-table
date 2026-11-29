@@ -17,6 +17,8 @@ export interface VisualGenRequest {
   locationName: string;
   mood: AudioMusic;
   referencePaths?: string[];
+  referenceImageUrls?: string[];
+  seed?: number;
   kind: 'scene' | 'blind_drop' | 'portrait' | 'map' | 'standee' | 'item';
 }
 
@@ -131,17 +133,21 @@ async function generateViaMock(req: VisualGenRequest, id: string): Promise<strin
 }
 
 export function buildVisualPrompt(req: VisualGenRequest): string {
+  const stylePrefix = req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ` : '';
   if (req.kind === 'map') {
     return `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion, clean environmental art, strictly no text, no labels, no titles, no room numbers, no letters, no compass rose text, no grid numbers, no captions, no watermark, no UI. ${req.prompt}`;
   }
   if (req.kind === 'standee') {
-    return `full-body fantasy character illustration standing pose, complete figure from head to boots, centered vertical composition, dark atmospheric vignette studio backdrop, dramatic rim lighting, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
+    const refLock =
+      req.referenceImageUrls && req.referenceImageUrls.length > 0
+        ? 'exact same character identity, facial features, hair, outfit palette and art style as the reference portrait, '
+        : '';
+    return `${stylePrefix}${refLock}full-body fantasy character illustration standing pose, complete figure from head to boots, centered vertical composition, dark atmospheric vignette studio backdrop, dramatic rim lighting, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
   }
   if (req.kind === 'item') {
-    return `fantasy RPG item artwork, single artifact centered on dark velvet surface, dramatic studio lighting, crisp painterly detail, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
+    return `${stylePrefix}fantasy RPG item artwork, single artifact centered on dark velvet surface, dramatic studio lighting, crisp painterly detail, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
   }
-  const base = req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ${req.prompt}` : req.prompt;
-  return `${base}. Pure visual artwork, strictly no text, no letters, no words, no titles, no captions, no signs, no logos, no watermark, no UI.`;
+  return `${stylePrefix}${req.prompt}. Pure visual artwork, strictly no text, no letters, no words, no titles, no captions, no signs, no logos, no watermark, no UI.`;
 }
 
 function getVisualDimensions(req: VisualGenRequest): { width: number; height: number } {
@@ -241,11 +247,47 @@ export function isAssetMissingOrPlaceholder(
   return false;
 }
 
+export function computeEntityVisualSeed(
+  campaignId: number,
+  entityType: string,
+  entityId: number
+): number {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${campaignId}:${entityType}:${entityId}`)
+    .digest();
+  return (hash.readUInt32BE(0) % 2_147_483_645) + 1;
+}
+
+export function readLocalGeneratedImageBase64(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('/generated/')) return null;
+  const lower = trimmed.toLowerCase();
+  if (!lower.endsWith('.png') && !lower.endsWith('.jpg') && !lower.endsWith('.jpeg') && !lower.endsWith('.webp')) {
+    return null;
+  }
+  const filePath = path.join(config.generatedDir, path.basename(trimmed));
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0 || stat.size > 8 * 1024 * 1024) return null;
+    const buf = fs.readFileSync(filePath);
+    if (lower.endsWith('.png') && isCorruptOrBlackPng(buf)) return null;
+    return buf.toString('base64');
+  } catch {
+    return null;
+  }
+}
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
   const fullPrompt = buildVisualPrompt(req);
   const { width, height } = getVisualDimensions(req);
   const retryDelays = getFluxRetryDelaysMs();
   const fluxUrl = getFluxHttpUrl();
+  const referenceImagesBase64 = (req.referenceImageUrls ?? [])
+    .map((u) => readLocalGeneratedImageBase64(u))
+    .filter((b): b is string => Boolean(b));
   let skipLoraAfterBlack = false;
   let timeoutRetried = false;
 
@@ -261,6 +303,8 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
           prompt: fullPrompt,
           lora_name: effectiveLora,
           reference_images: req.referencePaths ?? [],
+          reference_images_base64: referenceImagesBase64,
+          ...(req.seed ? { seed: req.seed } : {}),
           width,
           height,
         }),

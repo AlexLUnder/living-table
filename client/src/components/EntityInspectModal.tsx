@@ -477,6 +477,11 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void onGenerateVisual(target.kind, target.data.id, 'standee')}
+                    title={
+                      portraitUrl && !portraitUrl.toLowerCase().endsWith('.svg')
+                        ? 'Genera la figura intera usando il ritratto attuale come riferimento visivo per mantenere volto e stile coerenti'
+                        : 'Genera prima il ritratto (o genera direttamente la figura intera)'
+                    }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
                   >
                     {isGeneratingStandee ? (

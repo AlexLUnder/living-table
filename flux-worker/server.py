@@ -1,4 +1,5 @@
 import base64
+import inspect
 import io
 import os
 import threading
@@ -6,6 +7,7 @@ import time
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException
+from PIL import Image
 from pydantic import BaseModel
 
 app = FastAPI(title="GPU node FLUX.2-klein Worker", version="0.1.0")
@@ -23,6 +25,8 @@ class GenerateRequest(BaseModel):
     prompt: str
     lora_name: Optional[str] = None
     reference_images: List[str] = []
+    reference_images_base64: List[str] = []
+    seed: Optional[int] = None
     width: int = 1280
     height: int = 720
     steps: int = 18
@@ -35,17 +39,45 @@ def get_pipeline():
         return _pipeline
 
     # Qui puoi collegare direttamente il loader di gen_v5.py / AI Toolkit (bf16 su CUDA).
-    # Implementazione standard con diffusers come riferimento pronto all'uso:
+    # Supporta Flux2KleinPipeline (per conditioning da immagine di riferimento) con fallback a FluxPipeline.
     import torch
-    from diffusers import FluxPipeline
 
-    pipe = FluxPipeline.from_pretrained(FLUX_MODEL_PATH, torch_dtype=torch.bfloat16)
+    if "klein" in FLUX_MODEL_PATH.lower():
+        try:
+            from diffusers import Flux2KleinPipeline as SelectedFluxPipeline
+        except Exception:
+            from diffusers import FluxPipeline as SelectedFluxPipeline
+    else:
+        from diffusers import FluxPipeline as SelectedFluxPipeline
+
+    pipe = SelectedFluxPipeline.from_pretrained(FLUX_MODEL_PATH, torch_dtype=torch.bfloat16)
     pipe.to("cuda")
     lora_file = os.path.join(LORA_DIR, f"{DEFAULT_LORA}.safetensors")
     if os.path.exists(lora_file):
         pipe.load_lora_weights(lora_file)
     _pipeline = pipe
     return _pipeline
+
+
+def _decode_reference_images(req: GenerateRequest) -> List[Image.Image]:
+    pil_refs: List[Image.Image] = []
+    for b64 in req.reference_images_base64 or []:
+        if not b64:
+            continue
+        try:
+            raw = base64.b64decode(b64)
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            pil_refs.append(img)
+        except Exception:
+            continue
+    for path_item in req.reference_images or []:
+        if not path_item or not os.path.exists(path_item):
+            continue
+        try:
+            pil_refs.append(Image.open(path_item).convert("RGB"))
+        except Exception:
+            continue
+    return pil_refs
 
 
 @app.get("/health")
@@ -71,13 +103,28 @@ def generate(req: GenerateRequest):
             if os.path.exists(lora_file):
                 pipe.load_lora_weights(lora_file)
 
-        image = pipe(
-            prompt=req.prompt,
-            width=req.width,
-            height=req.height,
-            num_inference_steps=req.steps,
-            guidance_scale=req.guidance_scale,
-        ).images[0]
+        call_kwargs = {
+            "prompt": req.prompt,
+            "width": req.width,
+            "height": req.height,
+            "num_inference_steps": req.steps,
+            "guidance_scale": req.guidance_scale,
+        }
+
+        if req.seed is not None:
+            import torch
+
+            call_kwargs["generator"] = torch.Generator("cuda").manual_seed(int(req.seed))
+
+        pil_refs = _decode_reference_images(req)
+        try:
+            sig_params = inspect.signature(pipe.__call__).parameters
+            if pil_refs and "image" in sig_params:
+                call_kwargs["image"] = pil_refs if len(pil_refs) > 1 else pil_refs[0]
+        except Exception:
+            pass
+
+        image = pipe(**call_kwargs).images[0]
 
         buf = io.BytesIO()
         image.save(buf, format="PNG")

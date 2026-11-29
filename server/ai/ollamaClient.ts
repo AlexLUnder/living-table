@@ -290,3 +290,46 @@ export async function embedText(text: string, priority: QueuePriority = 'low'): 
     }
   }, priority);
 }
+
+export async function describeImageWithFastVision(
+  imageBase64: string,
+  prompt: string,
+  timeoutMs = 25_000
+): Promise<string | null> {
+  if (!imageBase64) return null;
+  return localArbiter.run(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${config.ollamaFastUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: config.ollamaFastModel,
+          stream: false,
+          options: { temperature: 0.25 },
+          messages: [
+            {
+              role: 'user',
+              content: prompt,
+              images: [imageBase64],
+            },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { message?: { content?: string } };
+      const cleaned = (data.message?.content ?? '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return cleaned ? cleaned.slice(0, 450) : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }, 'high');
+}

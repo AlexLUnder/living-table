@@ -8,11 +8,17 @@ import multer from 'multer';
 import { Server as SocketIOServer } from 'socket.io';
 import { generateWhisperCards, triggerBlindDrop } from './ai/director.js';
 import { scheduleFastLoop } from './ai/fastLoop.js';
-import { checkNodesHealth, embedText } from './ai/ollamaClient.js';
+import { checkNodesHealth, describeImageWithFastVision, embedText } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { generateSessionRecap } from './ai/recap.js';
-import { generateSceneImage, isAssetMissingOrPlaceholder } from './ai/visualAdapter.js';
+import {
+  computeEntityVisualSeed,
+  generateSceneImage,
+  isAssetMissingOrPlaceholder,
+  readLocalGeneratedImageBase64,
+  type VisualGenRequest,
+} from './ai/visualAdapter.js';
 import { config } from './config.js';
 import {
   activateSessionBeat,
@@ -106,6 +112,8 @@ import type {
   AudioMode,
   AudioMusic,
   AudioSfx,
+  Campaign,
+  CampaignSnapshot,
   MapAoeTemplate,
   PrepAutoProgress,
   Role,
@@ -207,6 +215,106 @@ function getRowCampaignId(table: keyof typeof CAMPAIGN_ID_TABLES, id: number): n
 }
 
 const lastTokenMoveUndoAt = new Map<number, number>();
+const portraitAppearanceCache = new Map<string, string>();
+
+async function getPortraitAppearanceSummary(imageUrl: string | null | undefined): Promise<string | null> {
+  if (!imageUrl) return null;
+  const cached = portraitAppearanceCache.get(imageUrl);
+  if (cached) return cached;
+  const b64 = readLocalGeneratedImageBase64(imageUrl);
+  if (!b64) return null;
+  const visionPrompt =
+    "Describe ONLY the character's physical appearance in English in one concise comma-separated paragraph (40-55 words max) for an AI illustrator: apparent gender/age, skin tone, face shape, eye color, exact hair color/length/style, beard/facial hair, scars/horns/ears, headwear, visible armor/clothing colors and materials, and painting lighting style. No backstory, no intro text.";
+  const summary = await describeImageWithFastVision(b64, visionPrompt);
+  if (summary) {
+    if (portraitAppearanceCache.size > 200) portraitAppearanceCache.clear();
+    portraitAppearanceCache.set(imageUrl, summary);
+  }
+  return summary;
+}
+
+async function buildEntityVisualGenRequest(params: {
+  campaignId: number;
+  camp: Campaign;
+  snap: CampaignSnapshot;
+  entityType: 'pc' | 'npc' | 'monster' | 'item';
+  entityId: number;
+  variant: 'portrait' | 'standee';
+  customPrompt?: string;
+}): Promise<{ entityName: string; req: VisualGenRequest } | null> {
+  const { campaignId, camp, snap, entityType, entityId, variant, customPrompt } = params;
+  const seed = computeEntityVisualSeed(campaignId, entityType, entityId);
+  let entityName = '';
+  let promptDesc = '';
+  let counterpartUrl: string | null = null;
+  let mood = camp.currentMusic;
+
+  if (entityType === 'pc') {
+    const pc = snap.characters.find((c) => c.id === entityId);
+    if (!pc) return null;
+    entityName = pc.name;
+    counterpartUrl = variant === 'standee' ? pc.referenceImagePath : pc.fullBodyImageUrl ?? null;
+    const gear = pc.inventory.slice(0, 3).join(', ');
+    promptDesc =
+      variant === 'standee'
+        ? `full body heroic character standee from head to boots, ${pc.race} ${pc.charClass}${gear ? `, wearing/holding ${gear}` : ''}, ${pc.traits}`
+        : `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}${gear ? `, wearing ${gear}` : ''}, ${pc.traits}`;
+  } else if (entityType === 'npc') {
+    const npc = snap.npcs.find((n) => n.id === entityId);
+    if (!npc) return null;
+    entityName = npc.name;
+    counterpartUrl = variant === 'standee' ? npc.referenceImagePath : npc.fullBodyImageUrl ?? null;
+    promptDesc =
+      variant === 'standee'
+        ? `full body character standee from head to boots, ${npc.role}, ${npc.personality}`
+        : `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`;
+  } else if (entityType === 'monster') {
+    const monster = snap.campaignMonsters.find((m) => m.id === entityId);
+    if (!monster) return null;
+    entityName = monster.name;
+    mood = 'combat';
+    counterpartUrl = variant === 'standee' ? monster.imageUrl : monster.fullBodyImageUrl ?? null;
+    const monsterDesc =
+      [monster.abilities, monster.attacks, monster.notes].filter(Boolean).join(', ') || monster.name;
+    promptDesc =
+      variant === 'standee'
+        ? `full body RPG monster standee from head to ground, ${monster.name}, ${monsterDesc}`
+        : `fantasy creature portrait bust, ${monster.name}, ${monsterDesc}`;
+  } else {
+    const item = snap.campaignItems.find((it) => it.id === entityId);
+    if (!item) return null;
+    entityName = item.name;
+    promptDesc = `detailed RPG artifact illustration, ${item.itemType}, ${item.name}, ${item.description}`;
+  }
+
+  let referenceImageUrls: string[] | undefined;
+  let finalPrompt = customPrompt?.trim() ? `${promptDesc}, ${customPrompt.trim()}` : promptDesc;
+  if (entityType !== 'item' && counterpartUrl && readLocalGeneratedImageBase64(counterpartUrl)) {
+    referenceImageUrls = [counterpartUrl];
+    const visionDesc = await getPortraitAppearanceSummary(counterpartUrl);
+    if (visionDesc) {
+      finalPrompt = `SAME CHARACTER AS REFERENCE: ${visionDesc}. ${finalPrompt}`;
+    }
+  }
+
+  const kind: VisualGenRequest['kind'] =
+    entityType === 'item' ? 'item' : variant === 'standee' ? 'standee' : 'portrait';
+
+  return {
+    entityName,
+    req: {
+      campaignTitle: camp.title,
+      stylePrompt: camp.stylePrompt,
+      loraName: camp.loraName,
+      prompt: finalPrompt,
+      locationName: entityName,
+      mood,
+      kind,
+      seed,
+      ...(referenceImageUrls ? { referenceImageUrls } : {}),
+    },
+  };
+}
 
 // --- Health & Campaigns ---
 app.get('/api/health', async (_req, res) => {
@@ -503,39 +611,22 @@ app.post('/api/campaigns/:id/visuals/portrait', async (req, res) => {
   const entityType = req.body?.entityType === 'npc' ? 'npc' : 'pc';
   const entityId = Number(req.body?.entityId);
 
-  let entityName = '';
-  let promptDesc = '';
-  if (entityType === 'pc') {
-    const pc = snap.characters.find((c) => c.id === entityId);
-    if (!pc) {
-      res.status(404).json({ error: 'PG non trovato' });
-      return;
-    }
-    entityName = pc.name;
-    promptDesc = `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`;
-  } else {
-    const npc = snap.npcs.find((n) => n.id === entityId);
-    if (!npc) {
-      res.status(404).json({ error: 'NPC non trovato' });
-      return;
-    }
-    entityName = npc.name;
-    promptDesc = `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`;
+  const built = await buildEntityVisualGenRequest({
+    campaignId,
+    camp,
+    snap,
+    entityType,
+    entityId,
+    variant: 'portrait',
+  });
+  if (!built) {
+    res.status(404).json({ error: entityType === 'pc' ? 'PG non trovato' : 'NPC non trovato' });
+    return;
   }
 
   try {
-    const imageUrl = await gpuArbiter.runFluxJob(() =>
-      generateSceneImage({
-        campaignTitle: camp.title,
-        stylePrompt: camp.stylePrompt,
-        loraName: camp.loraName,
-        prompt: promptDesc,
-        locationName: entityName,
-        mood: camp.currentMusic,
-        kind: 'portrait',
-      })
-    );
-    pushUndoSnapshot(campaignId, `Ritratto ${entityName}`);
+    const imageUrl = await gpuArbiter.runFluxJob(() => generateSceneImage(built.req));
+    pushUndoSnapshot(campaignId, `Ritratto ${built.entityName}`);
     if (entityType === 'pc') setCharacterPortrait(entityId, imageUrl);
     else setNpcPortrait(entityId, imageUrl);
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -561,75 +652,29 @@ app.post('/api/campaigns/:id/visuals/entity', async (req, res) => {
   const variant: 'portrait' | 'standee' = req.body?.variant === 'standee' ? 'standee' : 'portrait';
   const customPrompt = typeof req.body?.customPrompt === 'string' ? req.body.customPrompt.trim() : '';
 
-  let entityName = '';
-  let promptDesc = '';
-  if (entityType === 'pc') {
-    const pc = snap.characters.find((c) => c.id === entityId);
-    if (!pc) {
-      res.status(404).json({ error: 'PG non trovato' });
-      return;
-    }
-    entityName = pc.name;
-    promptDesc =
-      variant === 'standee'
-        ? `full body heroic character standee from head to boots, ${pc.race} ${pc.charClass}, ${pc.traits}`
-        : `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`;
-  } else if (entityType === 'npc') {
-    const npc = snap.npcs.find((n) => n.id === entityId);
-    if (!npc) {
-      res.status(404).json({ error: 'NPC non trovato' });
-      return;
-    }
-    entityName = npc.name;
-    promptDesc =
-      variant === 'standee'
-        ? `full body character standee from head to boots, ${npc.role}, ${npc.personality}`
-        : `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`;
-  } else if (entityType === 'monster') {
-    const monster = snap.campaignMonsters.find((m) => m.id === entityId);
-    if (!monster) {
-      res.status(404).json({ error: 'Creatura non trovata' });
-      return;
-    }
-    entityName = monster.name;
-    const monsterDesc =
-      [monster.abilities, monster.attacks, monster.notes].filter(Boolean).join(', ') || monster.name;
-    promptDesc =
-      variant === 'standee'
-        ? `full body RPG monster standee from head to ground, ${monster.name}, ${monsterDesc}`
-        : `fantasy creature portrait bust, ${monster.name}, ${monsterDesc}`;
-  } else {
-    const item = snap.campaignItems.find((it) => it.id === entityId);
-    if (!item) {
-      res.status(404).json({ error: 'Oggetto non trovato' });
-      return;
-    }
-    entityName = item.name;
-    promptDesc = `detailed RPG artifact illustration, ${item.itemType}, ${item.name}, ${item.description}`;
+  const built = await buildEntityVisualGenRequest({
+    campaignId,
+    camp,
+    snap,
+    entityType,
+    entityId,
+    variant,
+    customPrompt,
+  });
+  if (!built) {
+    res.status(404).json({ error: 'Entità non trovata' });
+    return;
   }
 
-  const finalPrompt = customPrompt ? `${promptDesc}, ${customPrompt}` : promptDesc;
-  const kind = entityType === 'item' ? 'item' : variant === 'standee' ? 'standee' : 'portrait';
-
   try {
-    const imageUrl = await gpuArbiter.runFluxJob(() =>
-      generateSceneImage({
-        campaignTitle: camp.title,
-        stylePrompt: camp.stylePrompt,
-        loraName: camp.loraName,
-        prompt: finalPrompt,
-        locationName: entityName,
-        mood: camp.currentMusic,
-        kind,
-      })
-    );
+    const imageUrl = await gpuArbiter.runFluxJob(() => generateSceneImage(built.req));
 
     const actionLabel =
       entityType === 'item'
-        ? `Illustrazione oggetto: ${entityName}`
+        ? `Illustrazione oggetto: ${built.entityName}`
         : variant === 'standee'
-          ? `Figura intera: ${entityName}`
-          : `Ritratto: ${entityName}`;
+          ? `Figura intera: ${built.entityName}`
+          : `Ritratto: ${built.entityName}`;
     pushUndoSnapshot(campaignId, actionLabel);
 
     if (entityType === 'pc') {
@@ -645,7 +690,7 @@ app.post('/api/campaigns/:id/visuals/entity', async (req, res) => {
     }
 
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
-    res.json({ imageUrl, variant, kind });
+    res.json({ imageUrl, variant, kind: built.req.kind });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione visuale entità' });
   }
@@ -1545,17 +1590,17 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
             jobs.push({
               label: `Ritratto PG FLUX: ${pc.name}`,
               run: async () => {
+                const built = await buildEntityVisualGenRequest({
+                  campaignId,
+                  camp: snapVis.campaign,
+                  snap: snapVis,
+                  entityType: 'pc',
+                  entityId: pc.id,
+                  variant: 'portrait',
+                });
+                if (!built) return;
                 const url = await gpuArbiter.runFluxJob(
-                  () =>
-                    generateSceneImage({
-                      campaignTitle: snapVis.campaign.title,
-                      stylePrompt: snapVis.campaign.stylePrompt,
-                      loraName: snapVis.campaign.loraName,
-                      prompt: `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`,
-                      locationName: pc.name,
-                      mood: snapVis.campaign.currentMusic,
-                      kind: 'portrait',
-                    }),
+                  () => generateSceneImage(built.req),
                   { priority: 'low' }
                 );
                 trackVisualResult(url);
@@ -1568,17 +1613,17 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
             jobs.push({
               label: `Ritratto NPC FLUX: ${npc.name}`,
               run: async () => {
+                const built = await buildEntityVisualGenRequest({
+                  campaignId,
+                  camp: snapVis.campaign,
+                  snap: snapVis,
+                  entityType: 'npc',
+                  entityId: npc.id,
+                  variant: 'portrait',
+                });
+                if (!built) return;
                 const url = await gpuArbiter.runFluxJob(
-                  () =>
-                    generateSceneImage({
-                      campaignTitle: snapVis.campaign.title,
-                      stylePrompt: snapVis.campaign.stylePrompt,
-                      loraName: snapVis.campaign.loraName,
-                      prompt: `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`,
-                      locationName: npc.name,
-                      mood: snapVis.campaign.currentMusic,
-                      kind: 'portrait',
-                    }),
+                  () => generateSceneImage(built.req),
                   { priority: 'low' }
                 );
                 trackVisualResult(url);
@@ -1591,18 +1636,17 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
             jobs.push({
               label: `Ritratto Mostro FLUX: ${m.name}`,
               run: async () => {
-                const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+                const built = await buildEntityVisualGenRequest({
+                  campaignId,
+                  camp: snapVis.campaign,
+                  snap: snapVis,
+                  entityType: 'monster',
+                  entityId: m.id,
+                  variant: 'portrait',
+                });
+                if (!built) return;
                 const url = await gpuArbiter.runFluxJob(
-                  () =>
-                    generateSceneImage({
-                      campaignTitle: snapVis.campaign.title,
-                      stylePrompt: snapVis.campaign.stylePrompt,
-                      loraName: snapVis.campaign.loraName,
-                      prompt: `fantasy creature portrait bust, ${m.name}, ${desc}`,
-                      locationName: m.name,
-                      mood: 'combat',
-                      kind: 'portrait',
-                    }),
+                  () => generateSceneImage(built.req),
                   { priority: 'low' }
                 );
                 trackVisualResult(url);
@@ -1980,17 +2024,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Ritratto PG: ${pc.name}`,
         run: async () => {
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'pc',
+            entityId: pc.id,
+            variant: 'portrait',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`,
-                locationName: pc.name,
-                mood: snap.campaign.currentMusic,
-                kind: 'portrait',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
@@ -2002,17 +2047,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Ritratto NPC: ${npc.name}`,
         run: async () => {
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'npc',
+            entityId: npc.id,
+            variant: 'portrait',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`,
-                locationName: npc.name,
-                mood: snap.campaign.currentMusic,
-                kind: 'portrait',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
@@ -2027,18 +2073,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Ritratto Mostro: ${m.name}`,
         run: async () => {
-          const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'monster',
+            entityId: m.id,
+            variant: 'portrait',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `fantasy creature portrait bust, ${m.name}, ${desc}`,
-                locationName: m.name,
-                mood: 'combat',
-                kind: 'portrait',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
@@ -2078,17 +2124,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Figura Intera PG: ${pc.name}`,
         run: async () => {
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'pc',
+            entityId: pc.id,
+            variant: 'standee',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `full body heroic character standee from head to boots, ${pc.race} ${pc.charClass}, ${pc.traits}`,
-                locationName: pc.name,
-                mood: snap.campaign.currentMusic,
-                kind: 'standee',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
@@ -2100,17 +2147,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Figura Intera NPC: ${npc.name}`,
         run: async () => {
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'npc',
+            entityId: npc.id,
+            variant: 'standee',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `full body character standee from head to boots, ${npc.role}, ${npc.personality}`,
-                locationName: npc.name,
-                mood: snap.campaign.currentMusic,
-                kind: 'standee',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
@@ -2122,18 +2170,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Figura Intera Mostro: ${m.name}`,
         run: async () => {
-          const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+          const freshSnap = getCampaignSnapshot(campaignId, 'dm') ?? snap;
+          const built = await buildEntityVisualGenRequest({
+            campaignId,
+            camp: freshSnap.campaign,
+            snap: freshSnap,
+            entityType: 'monster',
+            entityId: m.id,
+            variant: 'standee',
+          });
+          if (!built) return;
           const url = await gpuArbiter.runFluxJob(
-            () =>
-              generateSceneImage({
-                campaignTitle: snap.campaign.title,
-                stylePrompt: snap.campaign.stylePrompt,
-                loraName: snap.campaign.loraName,
-                prompt: `full body RPG monster standee from head to ground, ${m.name}, ${desc}`,
-                locationName: m.name,
-                mood: 'combat',
-                kind: 'standee',
-              }),
+            () => generateSceneImage(built.req),
             { priority: 'low' }
           );
           trackUrl(url);
