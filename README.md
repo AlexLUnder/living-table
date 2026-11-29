@@ -1,57 +1,59 @@
-# Living Table — Piattaforma D&D con AI Co-DM (Self-Hosted)
+English | [Italiano](README.it.md)
 
-> **Sito di presentazione & Demo:** [alexlunder.github.io/living-table](https://alexlunder.github.io/living-table/) *(pubblicabile via GitHub Pages da `Settings → Pages → Branch: main → /docs`)*
+# Living Table — Self-Hosted D&D Platform with an AI Co-DM
+
+> **Showcase site & demo:** [alexlunder.github.io/living-table](https://alexlunder.github.io/living-table/) *(publish it with GitHub Pages from `Settings → Pages → Branch: main → /docs`)*
 
 > [!WARNING]
-> 🇮🇹 **Nessuna vera autenticazione:** usa Living Table solo su una rete privata e fidata (LAN o tailnet) e non pubblicare mai la porta su internet. Dettagli in [SECURITY.md](SECURITY.md).
->
-> 🇬🇧 **No real authentication yet:** run Living Table only on a private, trusted network (LAN or tailnet) and never publish the port to the internet. See [SECURITY.md](SECURITY.md).
+> **No real authentication yet:** run Living Table only on a private, trusted network (LAN or tailnet) and never publish the port to the internet. See [SECURITY.md](SECURITY.md).
 
-Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza (con Schermo TV e Smartphone)** o **da remoto**. Supporta 3 modalità intercambiabili dalla Lobby (**Configura AI**):
-- **Locale (Ollama + FLUX):** 100% self-hosted su hardware locale (es. local server + GPU RTX con arbitraggio VRAM).
-- **Cloud BYOK (API Key):** usa **Google Gemini**, **OpenAI**, **Groq** o **OpenRouter** senza GPU locale.
-- **Solo Tavolo (No-AI):** mappe tattiche, Nebbia di Guerra, TV, audio 4 canali, schede 5e e dadi senza nessuna API.
+A standalone multiplayer platform for playing D&D 5e **in person at the table (with a TV screen and smartphones)** or **remotely**. It supports 3 modes you can switch between from the Lobby (**Configure AI**):
+- **Local (Ollama + FLUX):** 100% self-hosted on your own hardware (e.g. a local server mini-PC + an RTX GPU with VRAM arbitration).
+- **Cloud BYOK (API key):** use **Google Gemini**, **OpenAI**, **Groq** or **OpenRouter** with no local GPU.
+- **Table Only (No AI):** tactical maps, Fog of War, TV screen, 4-channel audio, 5e character sheets and dice, with no API at all.
 
-## Funzionalità complete (Sprints 1–6)
-- **Lobby, Multi-Campagna & PIN DM:** selettore campagne, creazione campagne, protezione cabina DM con PIN opzionale, stato live dei 5 nodi AI.
-- **DM Prep Studio (Pre-Campagna & Pre-Serata):**
-  - Upload **PDF / Markdown / TXT** con chunking per capitoli e **Sourcebook RAG** in SQLite.
-  - Estrattore AI su `Qwen 3.8 27B`: trasforma un capitolo in **Luoghi, NPC, Correlazioni, Bestiario, Oggetti/Indizi, Fili Narrativi e Scaletta Serata**.
-  - **Scaletta Serata** (attiva scena, party e mostri in 1 click), **Bestiario Custom** (spawn diretto su mappa), **Oggetti/Loot** (assegna a PG o rivela indizi) e **Batch FLUX** pre-partita.
-- **World Graph Deterministico (SQLite `node:sqlite`):** PG, NPC con segreti solo DM e attitudini, Relazioni interattive (`WorldGraphModal`), Taccuino privato DM, Backup JSON e Timeline Canonica con embeddings.
-- **Fast Loop (local server `Gemma 4 E4B`):** regia audio automatica, proposte di stato 1-click, Watchdog Coerenza PG.
-- **AI Director (GPU node `Qwen 3.8 27B`):** Sacred Rails, Tension Meter, Whisper Cards, **BLIND DROP** live, e **Session Recap** (*"Nelle puntate precedenti..."*).
-- **Mappa Tattica 2D & Combattimento:** griglia configurabile, `Focus Mappa` (sidebars collassabili), token drag & drop con ritratti, **Fog of War**, Righello, Ping, **Template AoE** (Sfera/Cono/Linea), **Tracker Iniziativa** con rinforzi live e condizioni 5e.
-- **Audio Acustico & TTS:** Web Audio a 3 layer + upload MP3/OGG dal browser; voci TTS locali (Piper/Speaches con fallback browser IT) per NPC, Blind Drop e Recap.
-- **Chat, Sussurri & Scheda Giocabile:** `/r 1d20+5`, `/gm` (tiri segreti DM), `/w Nome` (sussurri privati), tiri caratteristica 1-click, Ispirazione, Slot Incantesimi e Riposo Breve/Lungo.
+## Full feature set (Sprints 1–6)
+- **Lobby, multiple campaigns & DM PIN:** campaign picker, campaign creation, optional PIN to protect the DM booth, live status of the 5 AI nodes.
+- **DM Prep Studio (before the campaign & before each session):**
+  - Upload **PDF / Markdown / TXT**, chunked by chapter, with a **Sourcebook RAG** stored in SQLite.
+  - AI extractor running on `Qwen 3.8 27B`: turns a chapter into **Locations, NPCs, Connections, Bestiary, Items/Clues, Plot Threads and a Session Run Sheet**.
+  - **Session Run Sheet** (activate scene, party and monsters in 1 click), **Custom Bestiary** (spawn straight onto the map), **Items/Loot** (give to a PC or reveal as a clue) and pre-session **FLUX batch** image generation.
+- **Deterministic World Graph (SQLite `node:sqlite`):** PCs, NPCs with DM-only secrets and attitudes, interactive Relationships (`WorldGraphModal`), private DM notebook, JSON backups and a Canonical Timeline with embeddings.
+- **Fast Loop (local server `Gemma 4 E4B`):** automatic audio direction, 1-click state proposals, PC Consistency Watchdog.
+- **AI Director (GPU node `Qwen 3.8 27B`):** Sacred Rails, Tension Meter, Whisper Cards, live **BLIND DROP** and **Session Recap** (*"Previously on..."*).
+- **2D Tactical Map & Combat:** configurable grid, `Map Focus` (collapsible sidebars), drag & drop tokens with portraits, **Fog of War**, ruler, ping, **AoE templates** (sphere/cone/line), **Initiative Tracker** with live reinforcements and 5e conditions.
+- **Table Audio & TTS:** 3-layer Web Audio + MP3/OGG upload from the browser; local TTS voices (Piper/Speaches, with browser speech as a fallback) for NPCs, Blind Drops and Recaps.
+- **Chat, Whispers & Playable Character Sheet:** `/r 1d20+5`, `/gm` (secret DM rolls), `/w Name` (private whispers), 1-click ability checks, Inspiration, Spell Slots and Short/Long Rests.
 
 ---
 
-## Avvio rapido in sviluppo (locale)
+## Quick start for development (local)
 ```bash
 cp .env.example .env
 npm install
 npm run dev
 ```
 
-## Deploy sul local server (Docker Compose)
+**Languages:** the interface is available in English and Italian. Pick a language from the selector in the Lobby; by default it follows your browser language. Each campaign also has its own language, which drives AI narration, speech-to-text and text-to-speech.
+
+## Deploying on the local server (Docker Compose)
 ```bash
 cp .env.example .env
-# Imposta OLLAMA_HEAVY_URL e FLUX_HTTP_URL sull'IP Tailscale dell'GPU node
+# Set OLLAMA_HEAVY_URL and FLUX_HTTP_URL to the GPU node's Tailscale IP
 docker compose up -d --build
 ```
-Il microfono richiede HTTPS. Dentro la tua tailnet usa **Tailscale Serve** (non Tailscale Funnel, che pubblica su internet). Un Cloudflare Tunnel o qualsiasi reverse proxy pubblico va usato solo con un livello di accesso davanti (es. Cloudflare Access). Mai esporre la porta `3001` in chiaro su internet.
+The microphone requires HTTPS. Inside your tailnet, use **Tailscale Serve** (not Tailscale Funnel, which publishes to the internet). A Cloudflare Tunnel or any public reverse proxy should only be used with an access layer in front of it (e.g. Cloudflare Access). Never expose port `3001` in plain HTTP to the internet.
 
 ---
 
-## Sicurezza e privacy
-- **Nessuna autenticazione (per ora):** chiunque raggiunga la porta può leggere e modificare tutto, inclusa la vista del DM.
-- **Dati conservati in locale:** messaggi di chat, trascrizioni vocali e audio caricati restano nel database SQLite locale, senza scadenza.
-- **Modalità Cloud BYOK o ibrida:** testo di gioco, audio del microfono (speech-to-text) e immagini vengono inviati al provider che configuri. Avvisa i tuoi giocatori.
-- **Chiavi API in chiaro:** le chiavi cloud inserite in "Configura AI" sono salvate in chiaro nel file SQLite sotto `data/`. Proteggi quella cartella e i suoi backup.
-- **Worker FLUX senza autenticazione:** il worker opzionale in `flux-worker/` non richiede autenticazione. Rendilo raggiungibile solo dalla tua rete privata.
+## Security and privacy
+- **No authentication (for now):** anyone who can reach the port can read and change everything, including the DM view.
+- **Data is stored locally:** chat messages, voice transcripts and uploaded audio stay in the local SQLite database, with no expiry.
+- **Cloud BYOK or hybrid mode:** game text, microphone audio (speech-to-text) and images are sent to the provider you configure. Let your players know.
+- **API keys in plain text:** cloud keys entered in "Configure AI" are stored unencrypted in the SQLite file under `data/`. Protect that folder and its backups.
+- **Unauthenticated FLUX worker:** the optional worker in `flux-worker/` does not require authentication. Make it reachable only from your private network.
 
-## Licenza e crediti
-- Codice rilasciato con licenza MIT: vedi [LICENSE](LICENSE).
-- Living Table è un progetto indipendente, non affiliato, approvato o sponsorizzato da Wizards of the Coast. Dungeons & Dragons e D&D sono marchi di Wizards of the Coast LLC, citati qui solo per descrivere la compatibilità con le regole della quinta edizione.
-- La campagna demo mostrata in screenshot e video, "Le Ombre di Valdris", è una campagna originale inclusa nell'app.
+## License and credits
+- Code released under the MIT license: see [LICENSE](LICENSE).
+- Living Table is an independent project, not affiliated with, endorsed or sponsored by Wizards of the Coast. Dungeons & Dragons and D&D are trademarks of Wizards of the Coast LLC, mentioned here only to describe compatibility with the fifth edition rules.
+- The demo campaign shown in the screenshots and video, "Le Ombre di Valdris" (*The Shadows of Valdris*), is an original campaign bundled with the app.
