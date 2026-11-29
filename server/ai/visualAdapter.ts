@@ -114,38 +114,78 @@ function getVisualDimensions(req: VisualGenRequest): { width: number; height: nu
   return { width: 1280, height: 720 };
 }
 
+function getFluxRetryDelaysMs(): number[] {
+  const raw = (process.env.FLUX_RETRY_DELAYS_MS ?? '').trim();
+  if (raw) {
+    const parsed = raw
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    if (parsed.length > 0) return parsed;
+  }
+  return [2500, 5000, 8000, 12000];
+}
+
+function getFluxHttpUrl(): string {
+  return (process.env.FLUX_HTTP_URL ?? config.gpuNodeFluxHttpUrl).replace(/\/$/, '');
+}
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
   const fullPrompt = buildVisualPrompt(req);
   const { width, height } = getVisualDimensions(req);
-  try {
-    const res = await fetch(`${config.gpuNodeFluxHttpUrl}/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: fullPrompt,
-        lora_name: req.loraName.trim() ? req.loraName.trim() : null,
-        reference_images: req.referencePaths ?? [],
-        width,
-        height,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`FLUX HTTP ${res.status}`);
+  const retryDelays = getFluxRetryDelaysMs();
+  const fluxUrl = getFluxHttpUrl();
 
-    const data = (await res.json()) as { image_base64?: string };
-    if (!data.image_base64) throw new Error('Missing image_base64 in FLUX HTTP response');
+  for (let attemptIdx = 0; attemptIdx <= retryDelays.length; attemptIdx++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    try {
+      const res = await fetch(`${fluxUrl}/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: fullPrompt,
+          lora_name: req.loraName.trim() ? req.loraName.trim() : null,
+          reference_images: req.referencePaths ?? [],
+          width,
+          height,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
 
-    const filename = `${id}.png`;
-    fs.writeFileSync(path.join(config.generatedDir, filename), Buffer.from(data.image_base64, 'base64'));
-    return `/generated/${filename}`;
-  } catch (err) {
-    clearTimeout(timer);
-    console.warn('[VisualAdapter:http] Fallback su Mock SVG:', err instanceof Error ? err.message : err);
-    return generateViaMock(req, id);
+      if ((res.status === 503 || res.status === 429) && attemptIdx < retryDelays.length) {
+        const delayMs = retryDelays[attemptIdx];
+        console.warn(
+          `[VisualAdapter:http] GPU FLUX occupata (${res.status}), nuovo tentativo tra ${delayMs} ms...`
+        );
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      if (!res.ok) throw new Error(`FLUX HTTP ${res.status}`);
+
+      const data = (await res.json()) as { image_base64?: string };
+      if (!data.image_base64) throw new Error('Missing image_base64 in FLUX HTTP response');
+
+      const filename = `${id}.png`;
+      fs.writeFileSync(path.join(config.generatedDir, filename), Buffer.from(data.image_base64, 'base64'));
+      return `/generated/${filename}`;
+    } catch (err) {
+      clearTimeout(timer);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        (msg.includes('503') || msg.includes('429') || msg.includes('occupata')) &&
+        attemptIdx < retryDelays.length
+      ) {
+        await new Promise((r) => setTimeout(r, retryDelays[attemptIdx]));
+        continue;
+      }
+      console.warn('[VisualAdapter:http] Fallback su Mock SVG:', msg);
+      return generateViaMock(req, id);
+    }
   }
+  return generateViaMock(req, id);
 }
 
 async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string> {
@@ -193,11 +233,12 @@ async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string
 export async function generateSceneImage(req: VisualGenRequest): Promise<string> {
   fs.mkdirSync(config.generatedDir, { recursive: true });
   const id = `${req.kind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const adapter = process.env.VISUAL_ADAPTER ?? config.visualAdapter;
 
-  if (config.visualAdapter === 'http') {
+  if (adapter === 'http') {
     return generateViaHttp(req, id);
   }
-  if (config.visualAdapter === 'ssh') {
+  if (adapter === 'ssh') {
     return generateViaSsh(req, id);
   }
   return generateViaMock(req, id);

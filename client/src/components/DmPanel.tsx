@@ -73,9 +73,13 @@ export const DmPanel: React.FC<DmPanelProps> = ({
       ? { text: 'GPU node: Qwen 27B attivo', cls: 'text-amber-300 border-amber-500/40 bg-amber-500/10' }
       : gpuNodeStatus === 'flux_busy'
         ? { text: 'GPU node: FLUX rendering', cls: 'text-purple-300 border-purple-500/40 bg-purple-500/10' }
-        : gpuNodeStatus === 'offline'
-          ? { text: 'GPU node: Offline (Fallback)', cls: 'text-slate-400 border-slate-700 bg-slate-800/60' }
-          : { text: 'GPU node 4090: Pronto', cls: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' };
+        : gpuNodeStatus === 'queued'
+          ? { text: 'GPU node: In coda...', cls: 'text-sky-300 border-sky-500/40 bg-sky-500/10' }
+          : gpuNodeStatus === 'external_busy'
+            ? { text: 'GPU node: GPU occupata (altro processo)', cls: 'text-orange-300 border-orange-500/40 bg-orange-500/10' }
+            : gpuNodeStatus === 'offline'
+              ? { text: 'GPU node: Offline (Fallback)', cls: 'text-slate-400 border-slate-700 bg-slate-800/60' }
+              : { text: 'GPU node 4090: Pronto', cls: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' };
 
   return (
     <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800 overflow-y-auto">

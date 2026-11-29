@@ -1166,16 +1166,18 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
               jobs.push({
                 label: `Generazione mappa FLUX: ${loc.name}`,
                 run: async () => {
-                  const url = await gpuArbiter.runFluxJob(() =>
-                    generateSceneImage({
-                      campaignTitle: snapVis.campaign.title,
-                      stylePrompt: snapVis.campaign.stylePrompt,
-                      loraName: '',
-                      prompt: loc.description?.trim() || loc.name,
-                      locationName: loc.name,
-                      mood: loc.mood,
-                      kind: 'map',
-                    })
+                  const url = await gpuArbiter.runFluxJob(
+                    () =>
+                      generateSceneImage({
+                        campaignTitle: snapVis.campaign.title,
+                        stylePrompt: snapVis.campaign.stylePrompt,
+                        loraName: '',
+                        prompt: loc.description?.trim() || loc.name,
+                        locationName: loc.name,
+                        mood: loc.mood,
+                        kind: 'map',
+                      }),
+                    { priority: 'low' }
                   );
                   updateLocationMap(loc.id, { mapImageUrl: url });
                 },
@@ -1185,16 +1187,18 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
               jobs.push({
                 label: `Generazione scena FLUX: ${loc.name}`,
                 run: async () => {
-                  const url = await gpuArbiter.runFluxJob(() =>
-                    generateSceneImage({
-                      campaignTitle: snapVis.campaign.title,
-                      stylePrompt: snapVis.campaign.stylePrompt,
-                      loraName: snapVis.campaign.loraName,
-                      prompt: loc.description?.trim() || loc.name,
-                      locationName: loc.name,
-                      mood: loc.mood,
-                      kind: 'scene',
-                    })
+                  const url = await gpuArbiter.runFluxJob(
+                    () =>
+                      generateSceneImage({
+                        campaignTitle: snapVis.campaign.title,
+                        stylePrompt: snapVis.campaign.stylePrompt,
+                        loraName: snapVis.campaign.loraName,
+                        prompt: loc.description?.trim() || loc.name,
+                        locationName: loc.name,
+                        mood: loc.mood,
+                        kind: 'scene',
+                      }),
+                    { priority: 'low' }
                   );
                   setLocationImage(loc.id, url);
                 },
@@ -1427,16 +1431,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Scena: ${loc.name}`,
         run: async () => {
-          const url = await gpuArbiter.runFluxJob(() =>
-            generateSceneImage({
-              campaignTitle: snap.campaign.title,
-              stylePrompt: snap.campaign.stylePrompt,
-              loraName: snap.campaign.loraName,
-              prompt: loc.description?.trim() || loc.name,
-              locationName: loc.name,
-              mood: loc.mood,
-              kind: 'scene',
-            })
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: loc.description?.trim() || loc.name,
+                locationName: loc.name,
+                mood: loc.mood,
+                kind: 'scene',
+              }),
+            { priority: 'low' }
           );
           setLocationImage(loc.id, url);
         },
@@ -1449,16 +1455,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Mappa: ${loc.name}`,
         run: async () => {
-          const url = await gpuArbiter.runFluxJob(() =>
-            generateSceneImage({
-              campaignTitle: snap.campaign.title,
-              stylePrompt: snap.campaign.stylePrompt,
-              loraName: '',
-              prompt: loc.description?.trim() || loc.name,
-              locationName: loc.name,
-              mood: loc.mood,
-              kind: 'map',
-            })
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: '',
+                prompt: loc.description?.trim() || loc.name,
+                locationName: loc.name,
+                mood: loc.mood,
+                kind: 'map',
+              }),
+            { priority: 'low' }
           );
           updateLocationMap(loc.id, { mapImageUrl: url });
         },
@@ -1471,16 +1479,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Ritratto PG: ${pc.name}`,
         run: async () => {
-          const url = await gpuArbiter.runFluxJob(() =>
-            generateSceneImage({
-              campaignTitle: snap.campaign.title,
-              stylePrompt: snap.campaign.stylePrompt,
-              loraName: snap.campaign.loraName,
-              prompt: `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`,
-              locationName: pc.name,
-              mood: snap.campaign.currentMusic,
-              kind: 'portrait',
-            })
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`,
+                locationName: pc.name,
+                mood: snap.campaign.currentMusic,
+                kind: 'portrait',
+              }),
+            { priority: 'low' }
           );
           setCharacterPortrait(pc.id, url);
         },
@@ -1490,16 +1500,18 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
       jobs.push({
         label: `Ritratto NPC: ${npc.name}`,
         run: async () => {
-          const url = await gpuArbiter.runFluxJob(() =>
-            generateSceneImage({
-              campaignTitle: snap.campaign.title,
-              stylePrompt: snap.campaign.stylePrompt,
-              loraName: snap.campaign.loraName,
-              prompt: `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`,
-              locationName: npc.name,
-              mood: snap.campaign.currentMusic,
-              kind: 'portrait',
-            })
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`,
+                locationName: npc.name,
+                mood: snap.campaign.currentMusic,
+                kind: 'portrait',
+              }),
+            { priority: 'low' }
           );
           setNpcPortrait(npc.id, url);
         },

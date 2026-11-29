@@ -670,10 +670,22 @@ export function App() {
               className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-300 hover:border-slate-700 cursor-pointer"
               title="Stato nodi AI"
             >
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
+              <Activity
+                className={`h-3.5 w-3.5 ${
+                  gpuNodeStatus === 'external_busy'
+                    ? 'text-orange-400 animate-pulse'
+                    : gpuNodeStatus === 'queued'
+                      ? 'text-sky-400 animate-pulse'
+                      : gpuNodeStatus === 'llm_busy' || gpuNodeStatus === 'flux_busy'
+                        ? 'text-amber-400'
+                        : gpuNodeStatus === 'offline'
+                          ? 'text-slate-500'
+                          : 'text-emerald-400'
+                }`}
+              />
             </button>
             {showHealthMenu && health && (
-              <div className="absolute right-0 mt-2 w-64 z-50 rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl space-y-1.5 text-[11px]">
+              <div className="absolute right-0 mt-2 w-72 z-50 rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl space-y-1.5 text-[11px]">
                 {[
                   health.localOllama,
                   health.gpuNodeOllama,
@@ -681,13 +693,44 @@ export function App() {
                   health.gpuNodeFlux,
                   health.localTts,
                 ].map((n) => (
-                  <div key={n.label} className="flex items-center justify-between gap-2">
+                  <div key={n.label} className="flex items-center justify-between gap-2" title={n.detail}>
                     <span className="text-slate-200 truncate">{n.label}</span>
                     <span className={n.online ? 'text-emerald-400' : 'text-amber-400'}>
                       {n.online ? 'ON' : 'Fallback'}
                     </span>
                   </div>
                 ))}
+                {health.queue && (
+                  <div className="mt-2 pt-2 border-t border-slate-800 space-y-1 text-[10px] text-slate-300">
+                    <div className="font-bold uppercase tracking-wider text-slate-400">
+                      Code &amp; Processi Esterni
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Coda GPU node / local server</span>
+                      <span className="font-mono text-amber-300">
+                        {health.queue.gpuNodePending} / {health.queue.localPending}
+                      </span>
+                    </div>
+                    {health.queue.fluxExternalBusy && (
+                      <div className="rounded bg-orange-500/20 border border-orange-500/40 px-2 py-1 text-orange-200 font-semibold">
+                        FLUX occupato da altro processo
+                      </div>
+                    )}
+                    {health.queue.gpuNodeExternalModels.length > 0 && (
+                      <div className="text-slate-400 truncate" title={health.queue.gpuNodeExternalModels.join(', ')}>
+                        VRAM GPU node: {health.queue.gpuNodeExternalModels.join(', ')}
+                      </div>
+                    )}
+                    {health.queue.localExternalModels.length > 0 && (
+                      <div
+                        className="text-slate-400 truncate"
+                        title={health.queue.localExternalModels.join(', ')}
+                      >
+                        VRAM local server: {health.queue.localExternalModels.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

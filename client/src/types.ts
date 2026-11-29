@@ -13,7 +13,7 @@ export type AudioSfx =
   | 'blind_drop';
 
 export type AudioMode = 'auto' | 'suggest' | 'manual';
-export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'offline';
+export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'queued' | 'external_busy' | 'offline';
 export type StageMode = 'scene' | 'map';
 
 export interface AudioState {
@@ -400,6 +400,14 @@ export interface PrepExtractionBundle {
   }>;
 }
 
+export interface QueueTelemetry {
+  gpuNodePending: number;
+  localPending: number;
+  gpuNodeExternalModels: string[];
+  localExternalModels: string[];
+  fluxExternalBusy: boolean;
+}
+
 export interface NodeHealth {
   localOllama: NodeServiceHealth;
   gpuNodeOllama: NodeServiceHealth;
@@ -407,6 +415,7 @@ export interface NodeHealth {
   gpuNodeFlux: NodeServiceHealth;
   localTts: NodeServiceHealth;
   gpuNodeStatus: GpuNodeStatus;
+  queue?: QueueTelemetry;
 }
 
 export interface CampaignSnapshot {

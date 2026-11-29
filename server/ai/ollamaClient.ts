@@ -1,5 +1,18 @@
 import { config } from '../config.js';
 import type { NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
+import {
+  localArbiter,
+  gpuArbiter,
+  probeFluxBusy,
+  probeOllamaPs,
+  safeUnloadGpuNodeOllama,
+  sleep,
+  type QueuePriority,
+} from './gpuArbiter.js';
+
+export const getOllamaRunningModels = probeOllamaPs;
+export const isFluxWorkerBusy = probeFluxBusy;
+export const unloadGpuNodeModel = safeUnloadGpuNodeOllama;
 
 export class OllamaOfflineError extends Error {
   constructor(message: string) {
@@ -22,26 +35,48 @@ async function pingJson(url: string, timeoutMs = 1500): Promise<boolean> {
 }
 
 export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<NodeHealth> {
-  const [miniOk, gpuNodeOk, whisperOk, fluxHttpOk, ttsOk] = await Promise.all([
-    pingJson(`${config.ollamaFastUrl}/api/tags`),
-    pingJson(`${config.ollamaHeavyUrl}/api/tags`),
-    pingJson(`${config.whisperUrl}/health`),
-    config.visualAdapter === 'http'
-      ? pingJson(`${config.gpuNodeFluxHttpUrl}/health`)
-      : Promise.resolve(config.visualAdapter === 'mock'),
-    pingJson(`${config.ttsUrl}/health`),
-  ]);
+  const [miniOk, gpuNodeOk, whisperOk, fluxHttpOk, ttsOk, miniPs, gpuNodePs, fluxExternalBusy] =
+    await Promise.all([
+      pingJson(`${config.ollamaFastUrl}/api/tags`),
+      pingJson(`${config.ollamaHeavyUrl}/api/tags`),
+      pingJson(`${config.whisperUrl}/health`),
+      config.visualAdapter === 'http'
+        ? pingJson(`${config.gpuNodeFluxHttpUrl}/health`)
+        : Promise.resolve(config.visualAdapter === 'mock'),
+      pingJson(`${config.ttsUrl}/health`),
+      probeOllamaPs(config.ollamaFastUrl),
+      probeOllamaPs(config.ollamaHeavyUrl),
+      probeFluxBusy(),
+    ]);
+
+  const gpuNodePending = gpuArbiter.getPendingCount();
+  const localPending = localArbiter.getPendingCount();
+
+  const miniOther = miniPs.filter((m) => !m.toLowerCase().includes(config.ollamaFastModel.toLowerCase()));
+  const gpuNodeOther = gpuNodePs.filter((m) => !m.toLowerCase().includes(config.ollamaHeavyModel.toLowerCase()));
 
   const localOllama: NodeServiceHealth = {
     online: miniOk,
     label: `local server (${config.ollamaFastModel})`,
-    detail: miniOk ? 'Online (Fast Loop + Embeddings)' : 'Offline (attivo fallback locale)',
+    detail: !miniOk
+      ? 'Offline (attivo fallback locale)'
+      : localPending > 0
+        ? `Coda interna: ${localPending} · Attivi: ${miniPs.join(', ') || 'nessuno'}`
+        : miniOther.length > 0
+          ? `Online · Altri modelli in VRAM: ${miniOther.join(', ')}`
+          : 'Online (Fast Loop + Embeddings)',
   };
 
   const gpuNodeOllama: NodeServiceHealth = {
     online: gpuNodeOk,
     label: `GPU node 4090 (${config.ollamaHeavyModel})`,
-    detail: gpuNodeOk ? 'Online via Tailscale' : 'Offline (fallback su local server/locale)',
+    detail: !gpuNodeOk
+      ? 'Offline (fallback su local server/locale)'
+      : gpuNodePending > 0
+        ? `Coda GPU node: ${gpuNodePending} · VRAM: ${gpuNodePs.join(', ') || 'libera'}`
+        : gpuNodeOther.length > 0
+          ? `Online · Altri modelli in VRAM: ${gpuNodeOther.join(', ')}`
+          : 'Online via Tailscale',
   };
 
   const whisperStt: NodeServiceHealth = {
@@ -58,9 +93,11 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
         ? 'Mock SVG attivo'
         : config.visualAdapter === 'ssh'
           ? `SSH Worker (${config.gpuNodeSshHost})`
-          : fluxHttpOk
-            ? 'HTTP Worker pronto'
-            : 'HTTP Worker offline (fallback SVG)',
+          : !fluxHttpOk
+            ? 'HTTP Worker offline (fallback SVG)'
+            : fluxExternalBusy
+              ? 'GPU occupata (attesa cooperativa)'
+              : 'HTTP Worker pronto',
   };
 
   const localTts: NodeServiceHealth = {
@@ -76,6 +113,13 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
     gpuNodeFlux,
     localTts,
     gpuNodeStatus: !gpuNodeOk && gpuNodeStatus === 'idle' ? 'offline' : gpuNodeStatus,
+    queue: {
+      gpuNodePending,
+      localPending,
+      gpuNodeExternalModels: gpuNodePs,
+      localExternalModels: miniPs,
+      fluxExternalBusy,
+    },
   };
 }
 
@@ -96,43 +140,75 @@ async function callOllamaChat(
   model: string,
   systemPrompt: string,
   userPrompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  cooperativeRetry = false
 ): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        format: 'json',
-        stream: false,
-        options: { temperature: 0.65 },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) {
-      throw new Error(`Ollama ${model} HTTP ${res.status}`);
+  const retryDelays = cooperativeRetry ? [3000, 6000, 10000, 15000] : [2000, 4000];
+  let lastError: unknown;
+
+  for (let attemptIdx = 0; attemptIdx <= retryDelays.length; attemptIdx++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          format: 'json',
+          stream: false,
+          options: { temperature: 0.65 },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.status === 429 || res.status === 503) {
+        const bodyText = await res.text().catch(() => '');
+        lastError = new Error(`Ollama ${model} busy (${res.status}): ${bodyText.slice(0, 120)}`);
+        if (attemptIdx < retryDelays.length) {
+          await sleep(retryDelays[attemptIdx]);
+          continue;
+        }
+        throw lastError;
+      }
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        if ((errBody.includes('busy') || errBody.includes('queue')) && attemptIdx < retryDelays.length) {
+          await sleep(retryDelays[attemptIdx]);
+          continue;
+        }
+        throw new Error(`Ollama ${model} HTTP ${res.status}`);
+      }
+      const payload = (await res.json()) as { message?: { content?: string } };
+      return payload.message?.content ?? '';
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if ((msg.includes('busy') || msg.includes('queue')) && attemptIdx < retryDelays.length) {
+        await sleep(retryDelays[attemptIdx]);
+        continue;
+      }
+      throw err;
     }
-    const payload = (await res.json()) as { message?: { content?: string } };
-    return payload.message?.content ?? '';
-  } catch (err) {
-    clearTimeout(timer);
-    throw err;
   }
+  throw lastError instanceof Error ? lastError : new Error('Ollama request failed');
 }
 
 export async function chatJson<T>(
   tier: 'fast' | 'heavy',
   systemPrompt: string,
   userPrompt: string,
-  options?: { heavyTimeoutMs?: number; fastTimeoutMs?: number }
+  options?: {
+    heavyTimeoutMs?: number;
+    fastTimeoutMs?: number;
+    cooperativeRetry?: boolean;
+    fastPriority?: QueuePriority;
+  }
 ): Promise<{ data: T; usedTier: 'fast' | 'heavy' }> {
   const attempt = async (t: 'fast' | 'heavy') => {
     const url = t === 'heavy' ? config.ollamaHeavyUrl : config.ollamaFastUrl;
@@ -141,9 +217,22 @@ export async function chatJson<T>(
       t === 'heavy'
         ? (options?.heavyTimeoutMs ?? 35000)
         : (options?.fastTimeoutMs ?? 14000);
-    const content = await callOllamaChat(url, model, systemPrompt, userPrompt, timeout);
-    const cleaned = stripMarkdownFences(content);
-    return JSON.parse(cleaned) as T;
+    const exec = async () => {
+      const content = await callOllamaChat(
+        url,
+        model,
+        systemPrompt,
+        userPrompt,
+        timeout,
+        Boolean(options?.cooperativeRetry)
+      );
+      const cleaned = stripMarkdownFences(content);
+      return JSON.parse(cleaned) as T;
+    };
+    if (t === 'fast') {
+      return localArbiter.run(exec, options?.fastPriority ?? 'high');
+    }
+    return exec();
   };
 
   if (tier === 'heavy') {
@@ -177,46 +266,27 @@ export async function chatJson<T>(
   }
 }
 
-export async function embedText(text: string): Promise<number[] | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(`${config.ollamaFastUrl}/api/embeddings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.ollamaEmbedModel,
-        prompt: text,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { embedding?: number[] };
-    return Array.isArray(data.embedding) ? data.embedding : null;
-  } catch {
-    clearTimeout(timer);
-    return null;
-  }
-}
-
-export async function unloadGpuNodeModel(): Promise<void> {
-  if (!config.gpuNodeUnloadOllamaForFlux) return;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    await fetch(`${config.ollamaHeavyUrl}/api/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.ollamaHeavyModel,
-        keep_alive: 0,
-      }),
-      signal: controller.signal,
-    });
-  } catch {
-    // GPU node Ollama might already be idle/offline
-  } finally {
-    clearTimeout(timer);
-  }
+export async function embedText(text: string, priority: QueuePriority = 'low'): Promise<number[] | null> {
+  return localArbiter.run(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${config.ollamaFastUrl}/api/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: config.ollamaEmbedModel,
+          prompt: text,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { embedding?: number[] };
+      return Array.isArray(data.embedding) ? data.embedding : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }, priority);
 }

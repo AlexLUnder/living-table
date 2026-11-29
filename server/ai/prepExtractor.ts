@@ -62,7 +62,12 @@ function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionB
   };
 }
 
-const PREP_TIMEOUTS = { heavyTimeoutMs: 240_000, fastTimeoutMs: 90_000 };
+const PREP_TIMEOUTS = {
+  heavyTimeoutMs: 240_000,
+  fastTimeoutMs: 90_000,
+  cooperativeRetry: true,
+  fastPriority: 'low' as const,
+};
 
 export interface PrepExtractResult {
   bundle: PrepExtractionBundle;
@@ -130,13 +135,15 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
 Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (max 4 elementi per lista).`;
 
   try {
-    const res = await gpuArbiter.runHeavyLlm(() =>
-      chatJson<PrepExtractionBundle>(
-        'heavy',
-        systemPrompt,
-        `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
-        PREP_TIMEOUTS
-      )
+    const res = await gpuArbiter.runHeavyLlm(
+      () =>
+        chatJson<PrepExtractionBundle>(
+          'heavy',
+          systemPrompt,
+          `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+          PREP_TIMEOUTS
+        ),
+      { priority: 'low' }
     );
     const d = res.data;
     return {
@@ -179,13 +186,15 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
 }`;
 
   try {
-    const res = await gpuArbiter.runHeavyLlm(() =>
-      chatJson<{ translatedTitle?: string; translatedText?: string }>(
-        'heavy',
-        systemPrompt,
-        `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
-        PREP_TIMEOUTS
-      )
+    const res = await gpuArbiter.runHeavyLlm(
+      () =>
+        chatJson<{ translatedTitle?: string; translatedText?: string }>(
+          'heavy',
+          systemPrompt,
+          `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
+          PREP_TIMEOUTS
+        ),
+      { priority: 'low' }
     );
     const translatedTitle = String(res.data.translatedTitle ?? '').trim() || chapterTitle;
     const translatedText = String(res.data.translatedText ?? '').trim();
