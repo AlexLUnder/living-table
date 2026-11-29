@@ -2,6 +2,7 @@ export type Role = 'dm' | 'player' | 'tv';
 export type SessionMode = 'remote' | 'in_person';
 export type TableAudioOutput = 'tv' | 'dm' | 'all';
 export type InPersonMicMode = 'multi_db' | 'ptt_only' | 'single_table';
+export type Language = 'it' | 'en';
 
 export type AudioMusic =
   | 'calm'
@@ -128,6 +129,7 @@ export type Language = 'it' | 'en';
 export interface Campaign {
   id: number;
   title: string;
+  language: Language;
   setting: string;
   stylePrompt: string;
   loraName: string;

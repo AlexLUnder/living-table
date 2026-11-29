@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.js';
+import { isLanguage, tr } from './i18n.js';
 import { safePinEqual } from './pinGuard.js';
+import { SEED_CAMPAIGN, STARTER_PREP } from './seedContent.js';
 import type {
   AudioAmbience,
   AudioMode,
@@ -21,6 +23,7 @@ import type {
   ExtractedDocImage,
   HistoryInfo,
   InPersonMicMode,
+  Language,
   Location,
   MapToken,
   Npc,
@@ -354,6 +357,8 @@ ensureColumn('campaigns', 'session_mode', "TEXT NOT NULL DEFAULT 'remote'");
 ensureColumn('campaigns', 'table_audio_output', "TEXT NOT NULL DEFAULT 'tv'");
 ensureColumn('campaigns', 'in_person_mic_mode', "TEXT NOT NULL DEFAULT 'multi_db'");
 ensureColumn('campaigns', 'secondary_ambience', "TEXT NOT NULL DEFAULT 'none'");
+// Le campagne esistenti restano in italiano.
+ensureColumn('campaigns', 'language', "TEXT NOT NULL DEFAULT 'it'");
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -384,6 +389,7 @@ function mapCampaign(r: Row, includeSecrets = false): Campaign {
   return {
     id: Number(r.id),
     title: String(r.title),
+    language: r.language === 'en' ? 'en' : 'it',
     setting: String(r.setting),
     stylePrompt: String(r.style_prompt),
     loraName: String(r.lora_name ?? ''),
@@ -750,18 +756,22 @@ export function seedDefaultCampaignIfEmpty(): void {
     return;
   }
 
+  const lang: Language = config.defaultLanguage;
+  const seed = SEED_CAMPAIGN[lang];
+
   const campRes = db
     .prepare(
-      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience)
-       VALUES (?, ?, ?, ?, ?, ?, 'scene', 'auto', 'tavern', 'fireplace')`
+      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience, language)
+       VALUES (?, ?, ?, ?, ?, ?, 'scene', 'auto', 'tavern', 'fireplace', ?)`
     )
     .run(
-      'Le Ombre di Valdris',
-      'Dark fantasy gotico e investigativo nella città portuale di Valdris, dove la nebbia nasconde patti antichi e gilde in guerra.',
+      seed.title,
+      seed.setting,
       'dark fantasy oil painting, moody chiaroscuro candlelight, gritty medieval gothic atmosphere, rich textures, painterly',
       '',
       3,
-      30
+      30,
+      lang
     );
   const campaignId = Number(campRes.lastInsertRowid);
 
@@ -771,21 +781,13 @@ export function seedDefaultCampaignIfEmpty(): void {
         `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
          VALUES (?, ?, ?, 'tavern', 'fireplace', 1)`
       )
-      .run(
-        campaignId,
-        'La Locanda del Corvo Cieco',
-        'Travi annerite dal fumo di torba, un camino che scoppietta contro la pioggia battente sui vetri piombati e tavoli segnati dai coltelli dei contrabbandieri.'
-      ).lastInsertRowid
+      .run(campaignId, seed.tavern.name, seed.tavern.description).lastInsertRowid
   );
 
   db.prepare(
     `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
      VALUES (?, ?, ?, 'mystery', 'dungeon_drips', 1)`
-  ).run(
-    campaignId,
-    'Le Catacombe Sotto la Piazza',
-    'Archivolti umidi ricoperti di salnitro, acqua nera alle caviglie e sigilli runici scalfiti di recente lungo i sarcofagi dimenticati.'
-  );
+  ).run(campaignId, seed.catacombs.name, seed.catacombs.description);
 
   db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(loc1, campaignId);
 
@@ -796,169 +798,91 @@ export function seedDefaultCampaignIfEmpty(): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`
   );
 
-  const lyraId = Number(
-    pcInsert.run(
-      campaignId,
-      'Lyra Valen',
-      'Giocatore 1',
-      'Umana',
-      'Paladina (Giuramento della Luce)',
-      4,
-      36,
-      36,
-      18,
-      JSON.stringify({ str: 16, dex: 10, con: 14, int: 10, wis: 12, cha: 16 }),
-      JSON.stringify(['Spada Lunga Benedetta', 'Scudo araldico spezzato', 'Simbolo sacro del Sole d’Ambra', '2 Pozioni di Guarigione']),
-      'Diretta, incorruttibile in apparenza, fatica a tollerare chi tratta con la malavita.',
-      'La verità deve emergere anche quando brucia chi la pronuncia.',
-      'Cerca suo fratello minore, scomparso durante la notte delle lanterne spente.',
-      'Quando qualcuno menziona l’Ordine della Cenere perde la lucidità.',
-      'Giuramento: non mentire mai sotto giuramento sacro e non abbandonare mai un innocente ferito.',
-      'Il suo scudo apparteneva a un inquisitore che ora sospetta essere un traditore.'
-    ).lastInsertRowid
-  );
+  const [lyra, kael, thorek] = seed.pcs;
+  const insertPc = (
+    pc: (typeof seed.pcs)[number],
+    hp: number,
+    ac: number,
+    stats: CharacterStats
+  ): number =>
+    Number(
+      pcInsert.run(
+        campaignId,
+        pc.name,
+        pc.playerName,
+        pc.race,
+        pc.charClass,
+        4,
+        hp,
+        hp,
+        ac,
+        JSON.stringify(stats),
+        JSON.stringify(pc.inventory),
+        pc.traits,
+        pc.ideals,
+        pc.bonds,
+        pc.flaws,
+        pc.oaths,
+        pc.secrets
+      ).lastInsertRowid
+    );
 
-  const kaelId = Number(
-    pcInsert.run(
-      campaignId,
-      'Kael "Ombra" Corvus',
-      'Giocatore 2',
-      'Mezzelfo',
-      'Ladro (Mistificatore)',
-      4,
-      27,
-      27,
-      15,
-      JSON.stringify({ str: 9, dex: 18, con: 12, int: 14, wis: 11, cha: 14 }),
-      JSON.stringify(['Due pugnali d’argento', 'Attrezzi da scasso', 'Anello con sigillo contraffatto', 'Mantello logoro']),
-      'Parla con sarcasmo per tenere tutti a distanza; osserva sempre le vie di fuga.',
-      'Ogni serratura esiste solo per mettere alla prova chi ha abbastanza fegato.',
-      'Deve la vita (e un grosso debito) al ricettatore Vex.',
-      'Non riesce a resistere a un segreto chiuso a chiave o a una scommessa rischiosa.',
-      'Regola personale: mai uccidere a sangue freddo chi non impugna un’arma.',
-      'Ha ancora in tasca la chiave rubata al messaggero del Consiglio tre notti fa.'
-    ).lastInsertRowid
-  );
-
-  const thorekId = Number(
-    pcInsert.run(
-      campaignId,
-      'Thorek Pietraferro',
-      'Giocatore 3',
-      'Nano delle Montagne',
-      'Chierico della Forgia',
-      4,
-      34,
-      34,
-      17,
-      JSON.stringify({ str: 14, dex: 8, con: 16, int: 12, wis: 17, cha: 10 }),
-      JSON.stringify(['Martello da guerra runico', 'Diario di incisioni arcane', 'Kit da fabbro', 'Fiala di olio benedetto']),
-      'Pragmatico, borbottone, giudica le persone dalla qualità del loro lavoro.',
-      'Ciò che viene forgiato col fuoco dura; le promesse vuote si spezzano.',
-      'Vuole recuperare l’Incudine d’Ossidiana trafugata dal suo clan.',
-      'È convinto che tutta la magia arcana non disciplinata porti alla rovina.',
-      'Voto: non lasciare mai che una reliquia della Forgia cada in mano ai cultisti.',
-      'Sente un sussurro metallico provenire dal proprio martello vicino alle catacombe.'
-    ).lastInsertRowid
-  );
+  const lyraId = insertPc(lyra, 36, 18, { str: 16, dex: 10, con: 14, int: 10, wis: 12, cha: 16 });
+  const kaelId = insertPc(kael, 27, 15, { str: 9, dex: 18, con: 12, int: 14, wis: 11, cha: 14 });
+  const thorekId = insertPc(thorek, 34, 17, { str: 14, dex: 8, con: 16, int: 12, wis: 17, cha: 10 });
 
   const npcInsert = db.prepare(
     `INSERT INTO npcs (campaign_id, name, role, personality, goals, secrets, status, location_id, attitude_by_pc_json)
      VALUES (?, ?, ?, ?, ?, ?, 'vivo', ?, ?)`
   );
 
-  npcInsert.run(
-    campaignId,
-    'Mastro Brann',
-    'Locandiere del Corvo Cieco',
-    'Nervoso, asciuga sempre lo stesso boccale, abbassa la voce quando nomina le guardie.',
-    'Tenere la locanda fuori dai guai e proteggere sua figlia Marta.',
-    'Nasconde nello scantinato una cassa consegnata da un cultista ferito due notti fa per paura di ritorsioni.',
-    loc1,
-    JSON.stringify({ [lyraId]: 10, [kaelId]: -15, [thorekId]: 20 })
-  );
-
-  npcInsert.run(
-    campaignId,
-    'Lady Seraphina Thorne',
-    'Inviata del Consiglio di Valdris',
-    'Glaciale, elegante, sceglie ogni parola come una lama.',
-    'Recuperare la Reliquia del Patto prima che il culto la usi durante l’eclissi.',
-    'Sa che uno dei consiglieri finanzia segretamente l’Ordine della Cenere.',
-    loc1,
-    JSON.stringify({ [lyraId]: 25, [kaelId]: -30, [thorekId]: 5 })
-  );
-
-  npcInsert.run(
-    campaignId,
-    'Vex "Dita Leste"',
-    'Ricettatore e informatore dei bassifondi',
-    'Sorriso tagliente, cambia umore se non vede monete o favori sul tavolo.',
-    'Riscuotere il debito di Kael e vendere informazioni al miglior offerente.',
-    'Ha visto chi ha comprato i pugnali rituali usati nell’omicidio del porto.',
-    loc1,
-    JSON.stringify({ [lyraId]: -25, [kaelId]: 15, [thorekId]: -10 })
-  );
+  const npcAttitudes = [
+    { [lyraId]: 10, [kaelId]: -15, [thorekId]: 20 },
+    { [lyraId]: 25, [kaelId]: -30, [thorekId]: 5 },
+    { [lyraId]: -25, [kaelId]: 15, [thorekId]: -10 },
+  ];
+  seed.npcs.forEach((npc, idx) => {
+    npcInsert.run(
+      campaignId,
+      npc.name,
+      npc.role,
+      npc.personality,
+      npc.goals,
+      npc.secrets,
+      loc1,
+      JSON.stringify(npcAttitudes[idx])
+    );
+  });
 
   const threadInsert = db.prepare(
     `INSERT INTO plot_threads (campaign_id, title, description, urgency, status, linked_entities_json)
      VALUES (?, ?, ?, ?, 'active', ?)`
   );
-  threadInsert.run(
-    campaignId,
-    'Il debito di Kael con Vex',
-    'Kael deve 150 monete d’oro (o un favore pericoloso) a Vex prima della luna nuova.',
-    4,
-    JSON.stringify(['Kael "Ombra" Corvus', 'Vex "Dita Leste"'])
-  );
-  threadInsert.run(
-    campaignId,
-    'La cassa sigillata nello scantinato',
-    'Un accolito dell’Ordine della Cenere è fuggito ferito lasciando una cassa runica al Corvo Cieco.',
-    5,
-    JSON.stringify(['Mastro Brann', 'Thorek Pietraferro', 'La Locanda del Corvo Cieco'])
-  );
-  threadInsert.run(
-    campaignId,
-    'La scomparsa del fratello di Lyra',
-    'Un testimone giura di aver visto un mantello dell’Ordine vicino alle catacombe sotto la piazza.',
-    4,
-    JSON.stringify(['Lyra Valen', 'Lady Seraphina Thorne'])
-  );
+  const threadUrgency = [4, 5, 4];
+  seed.threads.forEach((thread, idx) => {
+    threadInsert.run(
+      campaignId,
+      thread.title,
+      thread.description,
+      threadUrgency[idx],
+      JSON.stringify(thread.linkedEntities)
+    );
+  });
 
   const railInsert = db.prepare(
     `INSERT INTO sacred_rails (campaign_id, rule_text, enabled) VALUES (?, ?, 1)`
   );
-  railInsert.run(campaignId, 'Lady Seraphina non può morire in questa sessione.');
-  railInsert.run(campaignId, 'Non rivelare subito l’identità del traditore nel Consiglio.');
-  railInsert.run(campaignId, 'Mantieni un tono dark fantasy investigativo e teso, niente comicità slapstick.');
+  for (const rule of seed.rails) railInsert.run(campaignId, rule);
 
   const eventInsert = db.prepare(
     `INSERT INTO canonical_events (campaign_id, session_number, summary, tags_json) VALUES (?, 1, ?, ?)`
   );
-  eventInsert.run(
-    campaignId,
-    'Il gruppo si è ritrovato alla Locanda del Corvo Cieco durante un violento temporale serale.',
-    JSON.stringify(['Locanda del Corvo Cieco', 'Inizio'])
-  );
-  eventInsert.run(
-    campaignId,
-    'Lady Seraphina ha offerto 300 monete d’oro per indagare sulle sparizioni vicino alle catacombe.',
-    JSON.stringify(['Lady Seraphina', 'Catacombe'])
-  );
-  eventInsert.run(
-    campaignId,
-    'Kael ha notato due sicari in mantello grigio osservare la porta sul retro della locanda.',
-    JSON.stringify(['Kael', 'Ordine della Cenere'])
-  );
+  for (const ev of seed.events) eventInsert.run(campaignId, ev.summary, JSON.stringify(ev.tags));
 
   db.prepare(
     `INSERT INTO messages (campaign_id, sender_name, sender_role, source, content)
-     VALUES (?, 'Sistema', 'dm', 'system', ?)`
-  ).run(
-    campaignId,
-    'Benvenuti a Valdris. La pioggia batte sui vetri del Corvo Cieco mentre Mastro Brann lancia occhiate nervose verso la cantina.'
-  );
+     VALUES (?, ?, 'dm', 'system', ?)`
+  ).run(campaignId, tr(lang, 'sys.senderName'), seed.welcome);
 
   seedDefaultTokensIfEmpty(campaignId);
 }
@@ -971,6 +895,14 @@ export function listCampaigns(): Campaign[] {
 export function getCampaign(campaignId: number, includeSecrets = false): Campaign | null {
   const row = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
   return row ? mapCampaign(row, includeSecrets) : null;
+}
+
+/** Lingua della campagna (default di configurazione se la campagna non esiste). */
+export function getCampaignLanguage(campaignId: number | null | undefined): Language {
+  if (campaignId === null || campaignId === undefined) return config.defaultLanguage;
+  const row = db.prepare('SELECT language FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  if (!row) return config.defaultLanguage;
+  return row.language === 'en' ? 'en' : 'it';
 }
 
 export function verifyCampaignDmPin(campaignId: number, pin: string): boolean {
@@ -1597,31 +1529,34 @@ export function createCampaign(data: {
   stylePrompt?: string;
   loraName?: string;
   chaosLevel?: number;
+  language?: Language;
 }): Campaign {
+  const lang: Language = data.language ?? config.defaultLanguage;
   const res = db
     .prepare(
-      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience)
-       VALUES (?, ?, ?, ?, ?, 20, 'scene', 'auto', 'calm', 'none')`
+      `INSERT INTO campaigns (title, setting, style_prompt, lora_name, chaos_level, tension, stage_mode, audio_mode, current_music, current_ambience, language)
+       VALUES (?, ?, ?, ?, ?, 20, 'scene', 'auto', 'calm', 'none', ?)`
     )
     .run(
       data.title.trim(),
-      data.setting.trim() || 'Campagna D&D 5e personalizzata.',
+      data.setting.trim() || tr(lang, 'campaign.defaultSetting'),
       (data.stylePrompt ?? 'high fantasy digital illustration, warm sunlight, vivid colors, rich detail').trim(),
       (data.loraName ?? '').trim(),
-      Math.max(1, Math.min(5, data.chaosLevel ?? 3))
+      Math.max(1, Math.min(5, data.chaosLevel ?? 3)),
+      lang
     );
   const campaignId = Number(res.lastInsertRowid);
   const locRes = db
     .prepare(
       `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
-       VALUES (?, 'Punto di Partenza', 'La scena iniziale della nuova avventura.', 'calm', 'none', 1)`
+       VALUES (?, ?, ?, 'calm', 'none', 1)`
     )
-    .run(campaignId);
+    .run(campaignId, tr(lang, 'location.startName'), tr(lang, 'location.startDescription'));
   db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(Number(locRes.lastInsertRowid), campaignId);
   db.prepare(
     `INSERT INTO messages (campaign_id, sender_name, sender_role, source, content)
-     VALUES (?, 'Sistema', 'dm', 'system', ?)`
-  ).run(campaignId, `Nuova campagna "${data.title.trim()}" avviata.`);
+     VALUES (?, ?, 'dm', 'system', ?)`
+  ).run(campaignId, tr(lang, 'sys.senderName'), tr(lang, 'sys.campaignStarted', { title: data.title.trim() }));
   return getCampaign(campaignId)!;
 }
 
@@ -1635,6 +1570,7 @@ export function updateCampaign(
     chaosLevel: number;
     dmPin: string;
     dmNotes: string;
+    language: Language;
   }>
 ): Campaign | null {
   const camp = getCampaign(campaignId, true);
@@ -1647,7 +1583,8 @@ export function updateCampaign(
          lora_name = COALESCE(?, lora_name),
          chaos_level = COALESCE(?, chaos_level),
          dm_pin = COALESCE(?, dm_pin),
-         dm_notes = COALESCE(?, dm_notes)
+         dm_notes = COALESCE(?, dm_notes),
+         language = COALESCE(?, language)
      WHERE id = ?`
   ).run(
     patch.title ?? null,
@@ -1657,6 +1594,7 @@ export function updateCampaign(
     patch.chaosLevel ?? null,
     patch.dmPin ?? null,
     patch.dmNotes ?? null,
+    isLanguage(patch.language) ? patch.language : null,
     campaignId
   );
   return getCampaign(campaignId, true);
@@ -1806,6 +1744,7 @@ export function createCharacter(
           '3': { max: 0, used: 0 },
         };
 
+  const lang = getCampaignLanguage(campaignId);
   const res = db
     .prepare(
       `INSERT INTO characters (
@@ -1817,9 +1756,9 @@ export function createCharacter(
     .run(
       campaignId,
       data.name.trim(),
-      (data.playerName ?? 'Giocatore').trim() || 'Giocatore',
-      (data.race ?? '').trim() || 'Umano',
-      (data.charClass ?? '').trim() || 'Guerriero',
+      (data.playerName ?? '').trim() || tr(lang, 'pc.defaultPlayer'),
+      (data.race ?? '').trim() || tr(lang, 'pc.defaultRace'),
+      (data.charClass ?? '').trim() || tr(lang, 'pc.defaultClass'),
       Math.max(1, Math.min(20, Number(data.level ?? 3) || 3)),
       hp,
       hp,
@@ -1828,10 +1767,10 @@ export function createCharacter(
       JSON.stringify(inventory),
       JSON.stringify(spells),
       JSON.stringify(spellSlots),
-      data.traits?.trim() || 'Coraggioso e curioso.',
-      data.ideals?.trim() || 'Proteggere i compagni.',
-      data.bonds?.trim() || 'Legato al gruppo da un patto antico.',
-      data.flaws?.trim() || 'Troppo impulsivo davanti alle sfide.',
+      data.traits?.trim() || tr(lang, 'pc.defaultTraits'),
+      data.ideals?.trim() || tr(lang, 'pc.defaultIdeals'),
+      data.bonds?.trim() || tr(lang, 'pc.defaultBonds'),
+      data.flaws?.trim() || tr(lang, 'pc.defaultFlaws'),
       data.oaths?.trim() || '',
       data.secrets?.trim() || ''
     );
@@ -1872,6 +1811,7 @@ export function createNpc(
     locationId?: number | null;
   }
 ): Npc {
+  const lang = getCampaignLanguage(campaignId);
   const res = db
     .prepare(
       `INSERT INTO npcs (campaign_id, name, role, personality, goals, secrets, status, location_id, attitude_by_pc_json)
@@ -1880,9 +1820,9 @@ export function createNpc(
     .run(
       campaignId,
       data.name.trim(),
-      data.role.trim() || 'Cittadino',
-      data.personality?.trim() || 'Prudente, osserva prima di parlare.',
-      data.goals?.trim() || 'Sopravvivere e proteggere i propri affari.',
+      data.role.trim() || tr(lang, 'npc.defaultRole'),
+      data.personality?.trim() || tr(lang, 'npc.defaultPersonality'),
+      data.goals?.trim() || tr(lang, 'npc.defaultGoals'),
       data.secrets?.trim() || '',
       data.locationId ?? null
     );
@@ -2273,74 +2213,26 @@ export function exportCampaignBundle(campaignId: number): Record<string, unknown
 // --- Sprint 6: DM Prep Studio CRUD & Sourcebook Ingestion ---
 
 export function seedStarterPrepIfEmpty(campaignId: number): void {
+  const starter = STARTER_PREP[getCampaignLanguage(campaignId)];
   const mCnt = Number(
     (db.prepare('SELECT COUNT(*) as cnt FROM campaign_monsters WHERE campaign_id = ?').get(campaignId) as Row).cnt
   );
   if (mCnt === 0) {
-    createCampaignMonster(campaignId, {
-      name: 'Accolito della Cenere',
-      cr: '1',
-      hp: 22,
-      ac: 13,
-      sizeCells: 1,
-      color: '#a855f7',
-      attacks: 'Pugnale Rituale +4 (1d4+2 perforanti + 1d4 necrotici)',
-      abilities: 'Fiamma Sacra (CD 12), Visione Oscura 18m',
-      notes: 'Porta un medaglione inciso con tre ceneri.',
-    });
-    createCampaignMonster(campaignId, {
-      name: 'Sicario delle Ombre',
-      cr: '3',
-      hp: 45,
-      ac: 15,
-      sizeCells: 1,
-      color: '#e11d48',
-      attacks: '2x Spada Corta +6 (1d6+4) + Attacco Furtivo 2d6',
-      abilities: 'Passo d’Ombra (teletrasporto 9m in luce fioca)',
-      notes: 'Agisce in coppia fuori dalle locande.',
-    });
+    for (const monster of starter.monsters) createCampaignMonster(campaignId, monster);
   }
 
   const iCnt = Number(
     (db.prepare('SELECT COUNT(*) as cnt FROM campaign_items WHERE campaign_id = ?').get(campaignId) as Row).cnt
   );
   if (iCnt === 0) {
-    createCampaignItem(campaignId, {
-      name: 'Chiave d’Argento Runica',
-      itemType: 'indizio',
-      rarity: 'Unica',
-      description: 'Chiave fredda al tatto con il sigillo del Consiglio di Valdris.',
-      dmSecret: 'Apre il reliquiario nascosto sotto le Catacombe della Piazza.',
-      revealedToPlayers: false,
-    });
-    createCampaignItem(campaignId, {
-      name: 'Fiala di Fuoco dell’Alchimista',
-      itemType: 'pozione',
-      rarity: 'Comune',
-      description: 'Liquido ambrato instabile: 1d4 danni da fuoco a contatto.',
-      dmSecret: '',
-      revealedToPlayers: true,
-    });
+    for (const item of starter.items) createCampaignItem(campaignId, item);
   }
 
   const rCnt = Number(
     (db.prepare('SELECT COUNT(*) as cnt FROM entity_relations WHERE campaign_id = ?').get(campaignId) as Row).cnt
   );
   if (rCnt === 0) {
-    createEntityRelation(campaignId, {
-      sourceName: 'Kael',
-      targetName: 'Vex',
-      relationType: 'debito',
-      description: 'Kael deve 150 mo o un favore pericoloso a Vex entro la luna nuova.',
-      secretDm: false,
-    });
-    createEntityRelation(campaignId, {
-      sourceName: 'Mastro Brann',
-      targetName: 'Lady Seraphina',
-      relationType: 'segreto',
-      description: 'Brann nasconde la cassa dell’Ordine temendo l’inquisizione di Seraphina.',
-      secretDm: true,
-    });
+    for (const relation of starter.relations) createEntityRelation(campaignId, relation);
   }
 }
 
@@ -2531,7 +2423,7 @@ export function createCampaignItem(
       campaignId,
       data.name.trim(),
       data.itemType ?? 'oggetto_magico',
-      data.rarity ?? 'Comune',
+      data.rarity ?? tr(getCampaignLanguage(campaignId), 'item.defaultRarity'),
       data.description ?? '',
       data.dmSecret ?? '',
       data.revealedToPlayers ? 1 : 0,
@@ -2864,7 +2756,7 @@ export function commitPrepBundle(
     existingNpcs.add(normKey);
     createNpc(campaignId, {
       name: cleanName,
-      role: npc.role || 'Personaggio',
+      role: npc.role || tr(getCampaignLanguage(campaignId), 'npc.importedRole'),
       personality: npc.personality,
       goals: npc.goals,
       secrets: npc.secrets,

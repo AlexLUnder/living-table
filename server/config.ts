@@ -1,11 +1,14 @@
 import 'dotenv/config';
 import path from 'node:path';
+import type { Language } from './types.js';
 
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   dmPin: (process.env.DM_PIN ?? '').trim(),
   // Valore Express per 'trust proxy' (es. loopback, 1, 10.0.0.0/8). Vuoto = non fidarsi di X-Forwarded-For.
   trustProxy: (process.env.TRUST_PROXY ?? '').trim(),
+  // Lingua delle nuove campagne e della campagna demo iniziale: 'it' | 'en' (valori non validi -> 'en').
+  defaultLanguage: ((process.env.DEFAULT_LANGUAGE ?? 'en').trim().toLowerCase() === 'it' ? 'it' : 'en') as Language,
   dbPath: path.resolve(process.cwd(), process.env.DB_PATH ?? './data/living-table.db'),
   generatedDir: path.resolve(process.cwd(), process.env.GENERATED_DIR ?? './data/generated'),
   audioDir: path.resolve(process.cwd(), process.env.AUDIO_DIR ?? './public/audio'),
@@ -23,6 +26,7 @@ export const config = {
 
   ttsUrl: (process.env.TTS_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, ''),
   ttsVoiceDefault: process.env.TTS_VOICE_DEFAULT ?? 'it_IT-paola-medium',
+  ttsVoiceDefaultEn: process.env.TTS_VOICE_DEFAULT_EN ?? 'en_US-lessac-medium',
 
   visualAdapter: (process.env.VISUAL_ADAPTER ?? 'mock') as 'mock' | 'http' | 'ssh',
   gpuNodeFluxHttpUrl: (process.env.FLUX_HTTP_URL ?? 'http://gpu-node.local:11436').replace(/\/$/, ''),
