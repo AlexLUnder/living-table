@@ -1,6 +1,21 @@
 import React, { useState } from 'react';
-import { Crown, Cpu, HardDrive, Lock, Mic, Palette, Plus, Shield, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Crown,
+  Cpu,
+  HardDrive,
+  Loader2,
+  Lock,
+  Mic,
+  Palette,
+  Plus,
+  Shield,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import type { Campaign, Character, NodeHealth, Role } from '../types';
+import { CharacterCreatorModal, type CreateCharacterPayload } from './CharacterCreatorModal';
 
 interface LobbyProps {
   campaigns: Campaign[];
@@ -10,6 +25,13 @@ interface LobbyProps {
   onSelectCampaign: (id: number) => void;
   onCreateCampaign: (data: { title: string; setting: string; stylePrompt: string }) => Promise<void>;
   onDeleteCampaign: (id: number) => Promise<void>;
+  onCreateCharacter: (
+    campaignId: number,
+    data: CreateCharacterPayload,
+    options: { generatePortrait: boolean; joinAfter: boolean }
+  ) => Promise<void>;
+  onDeleteCharacter: (characterId: number) => Promise<void>;
+  onSeedStarterParty: (campaignId: number) => Promise<void>;
   onVerifyDmPin: (campaignId: number, pin: string) => Promise<boolean>;
   onJoin: (role: Role, character: Character | null) => void;
 }
@@ -37,11 +59,16 @@ export const Lobby: React.FC<LobbyProps> = ({
   onSelectCampaign,
   onCreateCampaign,
   onDeleteCampaign,
+  onCreateCharacter,
+  onDeleteCharacter,
+  onSeedStarterParty,
   onVerifyDmPin,
   onJoin,
 }) => {
   const campaign = campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0];
   const [creating, setCreating] = useState(false);
+  const [showCreator, setShowCreator] = useState(false);
+  const [seedingParty, setSeedingParty] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newSetting, setNewSetting] = useState('');
   const [newStyle, setNewStyle] = useState(
@@ -256,32 +283,82 @@ export const Lobby: React.FC<LobbyProps> = ({
 
           {/* Cards Giocatori */}
           <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-100">Scegli il tuo Personaggio</h2>
                 <p className="text-xs text-slate-400">Ogni browser parla dal proprio microfono ed è associato al PG.</p>
               </div>
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1"><Mic className="h-3.5 w-3.5 text-emerald-400" /> Voce</span>
-                <span className="inline-flex items-center gap-1"><Palette className="h-3.5 w-3.5 text-sky-400" /> Mappa &amp; Scene</span>
-                <span className="inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-amber-400" /> Co-DM</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <span className="hidden xl:inline-flex items-center gap-1"><Mic className="h-3.5 w-3.5 text-emerald-400" /> Voce</span>
+                <span className="hidden xl:inline-flex items-center gap-1"><Palette className="h-3.5 w-3.5 text-sky-400" /> Mappa &amp; Scene</span>
+                <span className="hidden xl:inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-amber-400" /> Co-DM</span>
+                {campaign && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreator(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-sky-200 cursor-pointer"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> Nuovo PG
+                  </button>
+                )}
               </div>
             </div>
 
             {characters.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
-                Nessun PG ancora in questa campagna. Entra come DM per crearli dalla sidebar "Scena".
+              <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/50 p-6 text-center space-y-4">
+                <p className="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
+                  Nessun personaggio ancora in questa campagna. Crea i tuoi eroi su misura oppure genera subito un party base pronto per giocare.
+                </p>
+                {campaign && (
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowCreator(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                    >
+                      <UserPlus className="h-4 w-4" /> Crea Personaggio
+                    </button>
+                    <button
+                      type="button"
+                      disabled={seedingParty}
+                      onClick={async () => {
+                        setSeedingParty(true);
+                        try {
+                          await onSeedStarterParty(campaign.id);
+                        } finally {
+                          setSeedingParty(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-2 text-xs font-semibold text-amber-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {seedingParty ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Users className="h-4 w-4" />
+                      )}
+                      Crea Party Base (3 PG)
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {characters.map((pc) => (
-                  <button
+                  <div
                     key={pc.id}
                     onClick={() => onJoin('player', pc)}
-                    className="group flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-left transition hover:border-sky-400/60 hover:bg-slate-900 cursor-pointer"
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onJoin('player', pc);
+                      }
+                    }}
+                    className="group relative flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-left transition hover:border-sky-400/60 hover:bg-slate-900 cursor-pointer"
                   >
                     <div>
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         {pc.referenceImagePath ? (
                           <img
                             src={pc.referenceImagePath}
@@ -293,9 +370,24 @@ export const Lobby: React.FC<LobbyProps> = ({
                             {pc.name.slice(0, 2).toUpperCase()}
                           </span>
                         )}
-                        <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                          <Shield className="h-3.5 w-3.5 text-slate-400" /> CA {pc.ac}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                            <Shield className="h-3.5 w-3.5 text-slate-400" /> CA {pc.ac}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (window.confirm(`Eliminare "${pc.name}" da questa campagna?`)) {
+                                await onDeleteCharacter(pc.id);
+                              }
+                            }}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer opacity-70 group-hover:opacity-100"
+                            title={`Elimina ${pc.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <h3 className="mt-3 font-bold text-slate-100 group-hover:text-sky-200">{pc.name}</h3>
                       <p className="text-xs text-slate-400">
@@ -312,13 +404,22 @@ export const Lobby: React.FC<LobbyProps> = ({
                         Gioca →
                       </span>
                     </div>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {showCreator && campaign && (
+        <CharacterCreatorModal
+          campaignTitle={campaign.title}
+          role="lobby"
+          onCreate={(data, options) => onCreateCharacter(campaign.id, data, options)}
+          onClose={() => setShowCreator(false)}
+        />
+      )}
     </div>
   );
 };

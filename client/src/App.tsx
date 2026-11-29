@@ -23,6 +23,10 @@ import { soundEngine } from './audio/soundEngine';
 import { ttsPlayer } from './audio/ttsPlayer';
 import { VoiceCaptureManager } from './audio/voiceCapture';
 import { BottomBar } from './components/BottomBar';
+import {
+  CharacterCreatorModal,
+  type CreateCharacterPayload,
+} from './components/CharacterCreatorModal';
 import { DmPanel } from './components/DmPanel';
 import { EntityEditorModal } from './components/EntityEditorModal';
 import { EntityInspectModal, type InspectTarget } from './components/EntityInspectModal';
@@ -124,6 +128,7 @@ export function App() {
   } | null>(null);
   const [showWorldGraph, setShowWorldGraph] = useState(false);
   const [showPrepStudio, setShowPrepStudio] = useState(false);
+  const [showCharacterCreator, setShowCharacterCreator] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
     done: number;
     total: number;
@@ -555,6 +560,102 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRedo, handleUndo, session]);
 
+  const createCharacterInCampaign = async (
+    campaignId: number,
+    data: CreateCharacterPayload,
+    options: { generatePortrait: boolean; joinAfter: boolean }
+  ) => {
+    const res = await fetch(`/api/campaigns/${campaignId}/characters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      throw new Error('Errore durante la creazione del personaggio');
+    }
+    const out = (await res.json()) as { character: Character };
+    if (options.generatePortrait) {
+      void fetch(`/api/campaigns/${campaignId}/visuals/entity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityType: 'pc', entityId: out.character.id, variant: 'portrait' }),
+      }).then(() =>
+        fetchSnapshot(campaignId, session?.role ?? 'player', session?.characterId ?? null)
+      );
+    }
+    await fetchSnapshot(campaignId, session?.role ?? 'player', session?.characterId ?? null);
+    if (options.joinAfter && !session) {
+      handleJoin('player', out.character);
+    }
+  };
+
+  const seedStarterParty = async (campaignId: number) => {
+    const starterParty: CreateCharacterPayload[] = [
+      {
+        name: 'Thorin Scudodiferro',
+        playerName: 'Giocatore 1',
+        race: 'Nano',
+        charClass: 'Guerriero',
+        level: 3,
+        maxHp: 32,
+        ac: 17,
+        stats: { str: 16, dex: 12, con: 16, int: 10, wis: 12, cha: 9 },
+        inventory: ['Ascia da Battaglia', 'Scudo Torriero', 'Cotta di Maglia'],
+        spells: ['Recuperare Energie (1/riposo)', 'Azione Impetuosa'],
+        spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
+        traits: 'Fermo davanti al pericolo, leale fino all’ultimo respiro.',
+        ideals: 'Onore: proteggere il gruppo prima di sé.',
+        bonds: 'Giurato difensore dei compagni d’avventura.',
+        flaws: 'Testardo quando si tratta di negoziare.',
+        oaths: '',
+      },
+      {
+        name: 'Lyra Stellachiara',
+        playerName: 'Giocatore 2',
+        race: 'Elfa Alta',
+        charClass: 'Maga',
+        level: 3,
+        maxHp: 20,
+        ac: 13,
+        stats: { str: 8, dex: 14, con: 13, int: 16, wis: 13, cha: 11 },
+        inventory: ['Bastone Arcano', 'Grimorio Runico', 'Pergamene Antiche'],
+        spells: ['Dardo Incantato', 'Armatura Magica', 'Scudo', 'Passo Velato'],
+        spellSlots: { '1': { max: 4, used: 0 }, '2': { max: 2, used: 0 }, '3': { max: 0, used: 0 } },
+        traits: 'Curiosa verso ogni enigma, ragiona sempre due mosse avanti.',
+        ideals: 'Conoscenza: svelare i segreti perduti.',
+        bonds: 'Cerca tracce di un antico ordine arcano.',
+        flaws: 'Distratta dai misteri anche nei momenti critici.',
+        oaths: '',
+      },
+      {
+        name: 'Vex Ombralesta',
+        playerName: 'Giocatore 3',
+        race: 'Halfling',
+        charClass: 'Ladra',
+        level: 3,
+        maxHp: 24,
+        ac: 15,
+        stats: { str: 10, dex: 17, con: 13, int: 13, wis: 12, cha: 14 },
+        inventory: ['Stocco', 'Due Pugnali', 'Arnesi da Scasso', 'Cuoio Borchiato'],
+        spells: ['Attacco Furtivo (+2d6)', 'Azione Scaltra'],
+        spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
+        traits: 'Veloce di mano e di lingua, trova sempre una via d’uscita.',
+        ideals: 'Libertà: nessuna porta resta chiusa a lungo.',
+        bonds: 'Ha un debito di riconoscenza verso il party.',
+        flaws: 'Curiosità irrefrenabile verso forzieri e serrature.',
+        oaths: '',
+      },
+    ];
+    for (const pc of starterParty) {
+      await fetch(`/api/campaigns/${campaignId}/characters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pc),
+      });
+    }
+    await fetchSnapshot(campaignId, 'player', null);
+  };
+
   if (!session || !snapshot) {
     return (
       <Lobby
@@ -591,6 +692,12 @@ export function App() {
             }
           }
         }}
+        onCreateCharacter={createCharacterInCampaign}
+        onDeleteCharacter={async (characterId) => {
+          await fetch(`/api/characters/${characterId}`, { method: 'DELETE' });
+          await fetchSnapshot(selectedCampaignId, 'player', null);
+        }}
+        onSeedStarterParty={seedStarterParty}
         onVerifyDmPin={async (campaignId, pin) => {
           const res = await fetch(`/api/campaigns/${campaignId}/verify-dm`, {
             method: 'POST',
@@ -1112,6 +1219,7 @@ export function App() {
                 body: JSON.stringify(data),
               });
             }}
+            onOpenCharacterCreator={() => setShowCharacterCreator(true)}
             onDeleteCharacter={async (characterId) => {
               await fetch(`/api/characters/${characterId}`, { method: 'DELETE' });
               void fetchSnapshot(session.campaignId, session.role, session.characterId);
@@ -1536,6 +1644,15 @@ export function App() {
           }}
           onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
           onClose={() => setShowWorldGraph(false)}
+        />
+      )}
+
+      {showCharacterCreator && session.role === 'dm' && (
+        <CharacterCreatorModal
+          campaignTitle={snapshot.campaign.title}
+          role="dm"
+          onCreate={(data, options) => createCharacterInCampaign(session.campaignId, data, options)}
+          onClose={() => setShowCharacterCreator(false)}
         />
       )}
 

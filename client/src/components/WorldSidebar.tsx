@@ -52,6 +52,7 @@ interface WorldSidebarProps {
   onCreateNpc: (data: { name: string; role: string; personality: string; secrets: string }) => void;
   onDeleteNpc: (npcId: number) => void;
   onCreateCharacter: (data: { name: string; race: string; charClass: string; maxHp: number; ac: number }) => void;
+  onOpenCharacterCreator?: () => void;
   onDeleteCharacter: (characterId: number) => void;
   onUpdateNpcAttitude: (npcId: number, pcId: number, delta: number) => void;
   onAddPlotThread: (title: string, description: string) => void;
@@ -124,6 +125,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onCreateNpc,
   onDeleteNpc,
   onCreateCharacter,
+  onOpenCharacterCreator,
   onDeleteCharacter,
   onUpdateNpcAttitude,
   onAddPlotThread,
@@ -405,7 +407,10 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   Party PG ({snapshot.characters.length})
                 </h3>
                 <button
-                  onClick={() => setShowPcForm((v) => !v)}
+                  onClick={() => {
+                    if (onOpenCharacterCreator) onOpenCharacterCreator();
+                    else setShowPcForm((v) => !v);
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer"
                 >
                   <UserPlus className="h-3 w-3" /> Nuovo PG

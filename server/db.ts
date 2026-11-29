@@ -1683,37 +1683,74 @@ export function createCharacter(
     level?: number;
     maxHp?: number;
     ac?: number;
+    stats?: Partial<CharacterStats>;
+    inventory?: string[];
+    spells?: string[];
+    spellSlots?: Record<string, SpellSlotLevel>;
     traits?: string;
     ideals?: string;
     bonds?: string;
     flaws?: string;
     oaths?: string;
+    secrets?: string;
   }
 ): Character {
-  const hp = Math.max(1, data.maxHp ?? 24);
+  const hp = Math.max(1, Number(data.maxHp ?? 24) || 24);
+  const clampStat = (v: unknown, def: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(1, Math.min(30, Math.round(n))) : def;
+  };
+  const stats: CharacterStats = {
+    str: clampStat(data.stats?.str, 14),
+    dex: clampStat(data.stats?.dex, 12),
+    con: clampStat(data.stats?.con, 14),
+    int: clampStat(data.stats?.int, 10),
+    wis: clampStat(data.stats?.wis, 12),
+    cha: clampStat(data.stats?.cha, 10),
+  };
+  const inventory = Array.isArray(data.inventory)
+    ? data.inventory.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const spells = Array.isArray(data.spells)
+    ? data.spells.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const spellSlots: Record<string, SpellSlotLevel> =
+    data.spellSlots && typeof data.spellSlots === 'object'
+      ? data.spellSlots
+      : {
+          '1': { max: 0, used: 0 },
+          '2': { max: 0, used: 0 },
+          '3': { max: 0, used: 0 },
+        };
+
   const res = db
     .prepare(
       `INSERT INTO characters (
         campaign_id, name, player_name, race, char_class, level, hp, max_hp, ac,
-        stats_json, inventory_json, conditions_json, traits, ideals, bonds, flaws, oaths, secrets
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?, ?, '')`
+        stats_json, inventory_json, spells_json, spell_slots_json, conditions_json,
+        traits, ideals, bonds, flaws, oaths, secrets
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`
     )
     .run(
       campaignId,
       data.name.trim(),
-      (data.playerName ?? 'Giocatore').trim(),
-      data.race.trim() || 'Umano',
-      data.charClass.trim() || 'Guerriero',
-      Math.max(1, data.level ?? 3),
+      (data.playerName ?? 'Giocatore').trim() || 'Giocatore',
+      (data.race ?? '').trim() || 'Umano',
+      (data.charClass ?? '').trim() || 'Guerriero',
+      Math.max(1, Math.min(20, Number(data.level ?? 3) || 3)),
       hp,
       hp,
-      Math.max(8, data.ac ?? 15),
-      JSON.stringify({ str: 14, dex: 12, con: 14, int: 10, wis: 12, cha: 10 }),
+      Math.max(8, Math.min(30, Number(data.ac ?? 15) || 15)),
+      JSON.stringify(stats),
+      JSON.stringify(inventory),
+      JSON.stringify(spells),
+      JSON.stringify(spellSlots),
       data.traits?.trim() || 'Coraggioso e curioso.',
       data.ideals?.trim() || 'Proteggere i compagni.',
       data.bonds?.trim() || 'Legato al gruppo da un patto antico.',
       data.flaws?.trim() || 'Troppo impulsivo davanti alle sfide.',
-      data.oaths?.trim() || ''
+      data.oaths?.trim() || '',
+      data.secrets?.trim() || ''
     );
   const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
   return mapCharacter(row, true);
