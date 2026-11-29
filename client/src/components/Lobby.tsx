@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Crown, Cpu, HardDrive, Lock, Mic, Palette, Plus, Shield, Sparkles } from 'lucide-react';
+import { Crown, Cpu, HardDrive, Lock, Mic, Palette, Plus, Shield, Sparkles, Trash2 } from 'lucide-react';
 import type { Campaign, Character, NodeHealth, Role } from '../types';
 
 interface LobbyProps {
@@ -9,6 +9,7 @@ interface LobbyProps {
   health: NodeHealth | null;
   onSelectCampaign: (id: number) => void;
   onCreateCampaign: (data: { title: string; setting: string; stylePrompt: string }) => Promise<void>;
+  onDeleteCampaign: (id: number) => Promise<void>;
   onVerifyDmPin: (campaignId: number, pin: string) => Promise<boolean>;
   onJoin: (role: Role, character: Character | null) => void;
 }
@@ -35,6 +36,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   health,
   onSelectCampaign,
   onCreateCampaign,
+  onDeleteCampaign,
   onVerifyDmPin,
   onJoin,
 }) => {
@@ -136,6 +138,24 @@ export const Lobby: React.FC<LobbyProps> = ({
             >
               <Plus className="h-3.5 w-3.5" /> Nuova Campagna
             </button>
+            {campaigns.length > 1 && campaign && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (
+                    window.confirm(
+                      `Eliminare definitivamente la campagna "${campaign.title}" e tutti i suoi dati?`
+                    )
+                  ) {
+                    await onDeleteCampaign(campaign.id);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 px-3 py-1.5 text-xs font-semibold text-rose-200 cursor-pointer"
+                title="Elimina la campagna selezionata"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Elimina campagna
+              </button>
+            )}
           </div>
 
           {creating && (

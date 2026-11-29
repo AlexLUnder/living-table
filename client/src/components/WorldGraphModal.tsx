@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { GitBranch, X } from 'lucide-react';
+import { GitBranch, Trash2, X } from 'lucide-react';
 import type { CampaignSnapshot, Role } from '../types';
 
 interface WorldGraphModalProps {
   snapshot: CampaignSnapshot;
   role: Role;
+  onDeleteRelation?: (relationId: number) => void;
   onClose: () => void;
 }
 
@@ -19,7 +20,12 @@ interface GraphNode {
   details: string[];
 }
 
-export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({ snapshot, role, onClose }) => {
+export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
+  snapshot,
+  role,
+  onDeleteRelation,
+  onClose,
+}) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const { nodes, edges } = useMemo(() => {
@@ -277,6 +283,46 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({ snapshot, role
               </>
             ) : (
               <p className="text-slate-500">Clicca un nodo sul grafo per ispezionarne i dettagli.</p>
+            )}
+
+            {role === 'dm' && snapshot.entityRelations.length > 0 && (
+              <div className="space-y-2 pt-3 border-t border-slate-800">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                  Correlazioni ({snapshot.entityRelations.length})
+                </div>
+                <div className="space-y-1.5">
+                  {snapshot.entityRelations.map((rel) => (
+                    <div
+                      key={rel.id}
+                      className="rounded-lg border border-slate-800 bg-slate-900/70 p-2 flex items-start justify-between gap-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-100 truncate">
+                          {rel.sourceName} ↔ {rel.targetName}
+                        </div>
+                        <div className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-400">
+                          <span>{rel.relationType}</span>
+                          {rel.secretDm && (
+                            <span className="rounded bg-purple-500/20 px-1 text-purple-300 font-semibold">
+                              DM
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {onDeleteRelation && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRelation(rel.id)}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer shrink-0"
+                          title="Elimina correlazione"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>

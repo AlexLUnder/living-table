@@ -36,12 +36,15 @@ import {
   createNpc,
   createSessionBeat,
   createSourceDocument,
+  deleteCampaign,
   deleteCampaignItem,
   deleteCampaignMonster,
   deleteCharacter,
   deleteEntityRelation,
+  deleteLocation,
   deleteMapToken,
   deleteNpc,
+  deletePlotThread,
   deleteSacredRail,
   deleteSessionBeat,
   deleteSourceDocument,
@@ -50,6 +53,7 @@ import {
   getCampaign,
   getCampaignMonster,
   getCampaignSnapshot,
+  getEntityRelationCampaignId,
   getMapToken,
   getSourceChunkById,
   getSourceChunks,
@@ -199,6 +203,22 @@ app.patch('/api/campaigns/:id', (req, res) => {
   }
   io.to(`campaign:${id}`).emit('state:invalidate', { campaignId: id });
   res.json({ campaign: updated });
+});
+
+app.delete('/api/campaigns/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const all = listCampaigns();
+  if (all.length <= 1) {
+    res.status(400).json({ error: "Non puoi eliminare l'unica campagna rimasta: creane prima una nuova." });
+    return;
+  }
+  const ok = deleteCampaign(id);
+  if (!ok) {
+    res.status(404).json({ error: 'Campagna non trovata' });
+    return;
+  }
+  autoProgressByCampaign.delete(id);
+  res.json({ ok: true, campaigns: listCampaigns() });
 });
 
 // --- Audio Library & Upload ---
@@ -460,6 +480,16 @@ app.delete('/api/tokens/:id', (req, res) => {
   res.json({ ok });
 });
 
+app.delete('/api/locations/:id', (req, res) => {
+  const result = deleteLocation(Number(req.params.id));
+  if (!result.ok || result.campaignId === null) {
+    res.status(404).json({ error: 'Luogo non trovato' });
+    return;
+  }
+  io.to(`campaign:${result.campaignId}`).emit('state:invalidate', { campaignId: result.campaignId });
+  res.json({ ok: true });
+});
+
 app.post('/api/campaigns/:id/locations/active', (req, res) => {
   const campaignId = Number(req.params.id);
   const locationId = Number(req.body?.locationId);
@@ -665,6 +695,16 @@ app.patch('/api/threads/:id', (req, res) => {
   }
   io.to(`campaign:${thread.campaignId}`).emit('state:invalidate', { campaignId: thread.campaignId });
   res.json({ thread });
+});
+
+app.delete('/api/threads/:id', (req, res) => {
+  const result = deletePlotThread(Number(req.params.id));
+  if (!result.ok || result.campaignId === null) {
+    res.status(404).json({ error: 'Filo narrativo non trovato' });
+    return;
+  }
+  io.to(`campaign:${result.campaignId}`).emit('state:invalidate', { campaignId: result.campaignId });
+  res.json({ ok: true });
 });
 
 // --- Proposals ---
@@ -1317,7 +1357,13 @@ app.post('/api/campaigns/:id/prep/relations', (req, res) => {
 });
 
 app.delete('/api/prep/relations/:id', (req, res) => {
-  res.json({ ok: deleteEntityRelation(Number(req.params.id)) });
+  const id = Number(req.params.id);
+  const campaignId = getEntityRelationCampaignId(id);
+  const ok = deleteEntityRelation(id);
+  if (ok && campaignId !== null) {
+    io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  }
+  res.json({ ok });
 });
 
 app.post('/api/campaigns/:id/prep/beats', (req, res) => {

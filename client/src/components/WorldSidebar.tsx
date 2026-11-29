@@ -39,6 +39,7 @@ interface WorldSidebarProps {
   onSwitchLocation: (locationId: number) => void;
   onGenerateSceneImage: () => void;
   onCreateLocation: (name: string, description: string) => void;
+  onDeleteLocation: (locationId: number) => void;
   onUpdateStyle: (stylePrompt: string, loraName: string, dmPin?: string) => void;
   onSaveDmNotes: (dmNotes: string) => void;
   onGeneratePortrait: (entityType: 'pc' | 'npc', entityId: number) => void;
@@ -51,6 +52,7 @@ interface WorldSidebarProps {
   onDeleteCharacter: (characterId: number) => void;
   onUpdateNpcAttitude: (npcId: number, pcId: number, delta: number) => void;
   onAddPlotThread: (title: string, description: string) => void;
+  onDeletePlotThread: (threadId: number) => void;
   onAudioOverride: (patch: {
     mode?: AudioMode;
     music?: AudioMusic;
@@ -108,6 +110,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onSwitchLocation,
   onGenerateSceneImage,
   onCreateLocation,
+  onDeleteLocation,
   onUpdateStyle,
   onSaveDmNotes,
   onGeneratePortrait,
@@ -120,6 +123,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onDeleteCharacter,
   onUpdateNpcAttitude,
   onAddPlotThread,
+  onDeletePlotThread,
   onAudioOverride,
   onAcceptAudioSuggestion,
   onUploadAudio,
@@ -356,18 +360,35 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 {snapshot.locations.map((loc) => {
                   const active = loc.id === snapshot.campaign.activeLocationId;
                   return (
-                    <button
+                    <div
                       key={loc.id}
-                      onClick={() => onSwitchLocation(loc.id)}
-                      className={`w-full text-left rounded-xl border p-2.5 transition cursor-pointer ${
+                      className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 transition ${
                         active
                           ? 'border-amber-500/60 bg-amber-500/10'
                           : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
                       }`}
                     >
-                      <div className="text-xs font-bold text-slate-100">{loc.name}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{loc.description}</div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onSwitchLocation(loc.id)}
+                        className="flex-1 text-left cursor-pointer min-w-0"
+                      >
+                        <div className="text-xs font-bold text-slate-100 truncate">{loc.name}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{loc.description}</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Eliminare il luogo "${loc.name}"?`)) {
+                            onDeleteLocation(loc.id);
+                          }
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer shrink-0"
+                        title="Elimina luogo"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -660,9 +681,23 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-amber-200">{t.title}</span>
-                    <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
-                      Urg {t.urgency}/5
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                        Urg {t.urgency}/5
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Eliminare il filo narrativo "${t.title}"?`)) {
+                            onDeletePlotThread(t.id);
+                          }
+                        }}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
+                        title="Elimina filo narrativo"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">{t.description}</p>
                 </div>

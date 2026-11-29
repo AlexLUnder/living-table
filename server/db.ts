@@ -1316,6 +1316,14 @@ export function updatePlotThreadStatus(threadId: number, status: PlotThread['sta
   return row ? mapPlotThread(row) : null;
 }
 
+export function deletePlotThread(threadId: number): { ok: boolean; campaignId: number | null } {
+  const row = db.prepare('SELECT campaign_id FROM plot_threads WHERE id = ?').get(threadId) as Row | undefined;
+  if (!row) return { ok: false, campaignId: null };
+  const campaignId = Number(row.campaign_id);
+  const res = db.prepare('DELETE FROM plot_threads WHERE id = ?').run(threadId);
+  return { ok: res.changes > 0, campaignId };
+}
+
 export function addCanonicalEvent(
   campaignId: number,
   summary: string,
@@ -1515,6 +1523,11 @@ export function updateCampaign(
   return getCampaign(campaignId, true);
 }
 
+export function deleteCampaign(campaignId: number): boolean {
+  const res = db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId);
+  return res.changes > 0;
+}
+
 export function createLocation(
   campaignId: number,
   data: { name: string; description: string; mood?: AudioMusic; ambience?: AudioAmbience }
@@ -1565,6 +1578,31 @@ export function updateLocationMap(
   );
   const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row;
   return mapLocation(updated);
+}
+
+export function deleteLocation(locationId: number): { ok: boolean; campaignId: number | null } {
+  const row = db.prepare('SELECT campaign_id FROM locations WHERE id = ?').get(locationId) as Row | undefined;
+  if (!row) return { ok: false, campaignId: null };
+  const campaignId = Number(row.campaign_id);
+
+  db.prepare('DELETE FROM combat_entries WHERE location_id = ?').run(locationId);
+  db.prepare('DELETE FROM map_tokens WHERE location_id = ?').run(locationId);
+  const res = db.prepare('DELETE FROM locations WHERE id = ?').run(locationId);
+
+  const campRow = db.prepare('SELECT active_location_id FROM campaigns WHERE id = ?').get(campaignId) as
+    | Row
+    | undefined;
+  if (campRow && Number(campRow.active_location_id) === locationId) {
+    const nextLoc = db
+      .prepare('SELECT id FROM locations WHERE campaign_id = ? ORDER BY id ASC LIMIT 1')
+      .get(campaignId) as Row | undefined;
+    db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(
+      nextLoc ? Number(nextLoc.id) : null,
+      campaignId
+    );
+  }
+
+  return { ok: res.changes > 0, campaignId };
 }
 
 export function createCharacter(
@@ -2343,6 +2381,13 @@ export function createEntityRelation(
     );
   const row = db.prepare('SELECT * FROM entity_relations WHERE id = ?').get(Number(res.lastInsertRowid)) as Row;
   return mapEntityRelation(row);
+}
+
+export function getEntityRelationCampaignId(relationId: number): number | null {
+  const row = db.prepare('SELECT campaign_id FROM entity_relations WHERE id = ?').get(relationId) as
+    | Row
+    | undefined;
+  return row ? Number(row.campaign_id) : null;
 }
 
 export function deleteEntityRelation(relationId: number): boolean {

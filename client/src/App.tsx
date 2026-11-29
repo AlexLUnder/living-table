@@ -511,6 +511,18 @@ export function App() {
             await fetchSnapshot(out.campaign.id, 'player', null);
           }
         }}
+        onDeleteCampaign={async (id) => {
+          const res = await fetch(`/api/campaigns/${id}`, { method: 'DELETE' });
+          if (res.ok) {
+            const out = (await res.json()) as { campaigns: Campaign[] };
+            setCampaigns(out.campaigns);
+            const nextId = out.campaigns[0]?.id;
+            if (nextId !== undefined) {
+              setSelectedCampaignId(nextId);
+              await fetchSnapshot(nextId, 'player', null);
+            }
+          }
+        }}
         onVerifyDmPin={async (campaignId, pin) => {
           const res = await fetch(`/api/campaigns/${campaignId}/verify-dm`, {
             method: 'POST',
@@ -743,6 +755,10 @@ export function App() {
                 body: JSON.stringify({ name, description }),
               });
             }}
+            onDeleteLocation={async (locationId) => {
+              await fetch(`/api/locations/${locationId}`, { method: 'DELETE' });
+              void fetchSnapshot(session.campaignId, session.role, session.characterId);
+            }}
             onUpdateStyle={async (stylePrompt, loraName, dmPin) => {
               await fetch(`/api/campaigns/${session.campaignId}`, {
                 method: 'PATCH',
@@ -818,6 +834,10 @@ export function App() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title, description }),
               });
+            }}
+            onDeletePlotThread={async (threadId) => {
+              await fetch(`/api/threads/${threadId}`, { method: 'DELETE' });
+              void fetchSnapshot(session.campaignId, session.role, session.characterId);
             }}
             onAudioOverride={(patch) => {
               soundEngine.unlock();
@@ -1167,6 +1187,10 @@ export function App() {
         <WorldGraphModal
           snapshot={snapshot}
           role={session.role}
+          onDeleteRelation={async (relationId) => {
+            await fetch(`/api/prep/relations/${relationId}`, { method: 'DELETE' });
+            void fetchSnapshot(session.campaignId, session.role, session.characterId);
+          }}
           onClose={() => setShowWorldGraph(false)}
         />
       )}
