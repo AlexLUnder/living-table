@@ -108,6 +108,11 @@ REGOLA OBBLIGATORIA ANTI-DOPPIONI:
 - Se un'entità presente nel capitolo corrisponde (anche come variante ortografica, apostrofo o traduzione alternativa) a un nome nel GLOSSARIO CANONICO, DEVI riusare la grafia ESATTA del glossario senza inventare varianti (esempio: non usare "Faro di Saint Ombra" se nel glossario c'è già "Faro di Sant'Ombra").
 - Se un'entità è già identica nel glossario e il capitolo non introduce una scheda nuova, non ricrearla inutilmente, ma riusa comunque il suo nome esatto in "relations" e "sessionBeats" ("locationName", "monsterNames", "itemNames").
 
+DIVIETO META-REGOLE & TERMINOLOGIA D&D 5e:
+- NON estrarre MAI meccaniche del regolamento, tabelle XP ("Ricompensa in XP", "400 XP"), fogli/regole di avanzamento di livello, consigli per il DM o paragrafi introduttivi editoriali come "items", "plotThreads" o "sessionBeats". Estrai ESCLUSIVAMENTE luoghi reali di gioco, NPC, mostri, oggetti fisici/magici, indizi narrativi in-world e scene giocabili.
+- GLOSSARIO D&D 5e IN ${targetLanguage}: traduci sempre "DC" (Difficulty Class) con "CD" (Classe Difficoltà) e MAI con "CA" (che indica solo AC / Classe Armatura). Traduci fedelmente le tipologie di armi/oggetti (es. "mace Lightbringer" -> "Mazza Lightbringer (Portaluce)", MAI traduzioni letterali errate).
+- SEGRETI DM NELLE RELAZIONI: imposta "secretDm": true ogni volta che una relazione riguarda spionaggio, tradimenti, identità nascoste o trame che i PG ancora non conoscono (es. spie che controllano i banditi o un ratto spia).
+
 Rispondi SOLO in JSON valido con esattamente queste chiavi:
 {
   "locations": [

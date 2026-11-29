@@ -48,6 +48,15 @@ interface PrepStudioModalProps {
   onRefreshState: () => void;
 }
 
+const ITEM_TYPE_LABELS: Record<CampaignItemType, string> = {
+  arma: 'Arma',
+  armatura: 'Armatura',
+  pozione: 'Pozione',
+  oggetto_magico: 'Oggetto Magico',
+  indizio: 'Indizio',
+  tesoro: 'Tesoro',
+};
+
 export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   snapshot,
   batchProgress,
@@ -75,6 +84,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [autoGenVisuals, setAutoGenVisuals] = useState(true);
   const [chapterCoverage, setChapterCoverage] = useState<'5' | '12' | 'all'>('5');
   const [dragActive, setDragActive] = useState(false);
+  const [showUploadBox, setShowUploadBox] = useState(snapshot.sourceDocuments.length === 0);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [localAutoProgress, setLocalAutoProgress] = useState<PrepAutoProgress | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -111,6 +121,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [incScenes, setIncScenes] = useState(true);
   const [incMaps, setIncMaps] = useState(true);
   const [incPortraits, setIncPortraits] = useState(true);
+  const [incMonsters, setIncMonsters] = useState(true);
+  const [incItems, setIncItems] = useState(true);
+  const [incStandees, setIncStandees] = useState(false);
+  const [regeneratePlaceholders, setRegeneratePlaceholders] = useState(true);
   const [runningBatch, setRunningBatch] = useState(false);
 
   useEffect(() => {
@@ -218,6 +232,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           document: { id: number; title: string; chunkCount: number; extractedImages?: unknown[] };
         };
         setSelectedDocId(data.document.id);
+        setShowUploadBox(false);
         onRefreshState();
         if (autoPrepare) {
           await startAutoSetup(data.document.id);
@@ -382,11 +397,28 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
     }
   };
 
-  const missingScenes = snapshot.locations.filter((l) => !l.imageUrl).length;
-  const missingMaps = snapshot.locations.filter((l) => !l.mapImageUrl).length;
+  const needsVisual = (url?: string | null) =>
+    !url || (regeneratePlaceholders && url.toLowerCase().endsWith('.svg'));
+
+  const missingScenes = snapshot.locations.filter((l) => needsVisual(l.imageUrl)).length;
+  const missingMaps = snapshot.locations.filter((l) => needsVisual(l.mapImageUrl)).length;
   const missingPortraits =
-    snapshot.characters.filter((c) => !c.referenceImagePath).length +
-    snapshot.npcs.filter((n) => !n.referenceImagePath).length;
+    snapshot.characters.filter((c) => needsVisual(c.referenceImagePath)).length +
+    snapshot.npcs.filter((n) => needsVisual(n.referenceImagePath)).length;
+  const missingMonsters = snapshot.campaignMonsters.filter((m) => needsVisual(m.imageUrl)).length;
+  const missingItems = snapshot.campaignItems.filter((it) => needsVisual(it.imageUrl)).length;
+  const missingStandees =
+    snapshot.characters.filter((c) => needsVisual(c.fullBodyImageUrl)).length +
+    snapshot.npcs.filter((n) => needsVisual(n.fullBodyImageUrl)).length +
+    snapshot.campaignMonsters.filter((m) => needsVisual(m.fullBodyImageUrl)).length;
+
+  const totalSelectedMissing =
+    (incScenes ? missingScenes : 0) +
+    (incMaps ? missingMaps : 0) +
+    (incPortraits ? missingPortraits : 0) +
+    (incMonsters ? missingMonsters : 0) +
+    (incItems ? missingItems : 0) +
+    (incStandees ? missingStandees : 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
@@ -462,8 +494,31 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           {/* TAB 1: CARICA MANUALE & AUTOMAZIONE */}
           {tab === 'book' && (
             <div className="space-y-4">
+              {snapshot.sourceDocuments.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BookOpen className="h-4 w-4 text-amber-400 shrink-0" />
+                    <span className="font-semibold text-slate-200 truncate">
+                      Manuali in campagna: {snapshot.sourceDocuments.length}
+                    </span>
+                    <span className="text-[11px] text-slate-400 hidden sm:inline">
+                      — Selezionane uno qui sotto per rilanciare l'analisi o consultare i capitoli
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadBox((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1 font-semibold text-amber-200 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {showUploadBox ? 'Nascondi caricamento' : '+ Carica un altro manuale'}
+                  </button>
+                </div>
+              )}
+
               {/* Hero Dropzone */}
-              <div
+              {(showUploadBox || uploadingDoc || snapshot.sourceDocuments.length === 0) && (
+                <div
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDragActive(true);
@@ -559,10 +614,11 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       onChange={(e) => setAutoGenVisuals(e.target.checked)}
                       className="accent-amber-500"
                     />
-                    Genera anche mappe e scene mancanti con FLUX
+                    Genera tutte le visuali mancanti con FLUX
                   </label>
                 </div>
               </div>
+              )}
 
               {/* Card Stato Live & Risultati */}
               {(uploadingDoc || activeProgress) && (
@@ -1255,9 +1311,18 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 className="grimoire-card rounded-xl p-4 flex flex-wrap items-center gap-2"
               >
                 <input value={mName} onChange={(e) => setMName(e.target.value)} placeholder="Nome creatura..." className="w-40 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
-                <input value={mCr} onChange={(e) => setMCr(e.target.value)} placeholder="GS" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
-                <input type="number" value={mHp} onChange={(e) => setMHp(Number(e.target.value))} placeholder="HP" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
-                <input type="number" value={mAc} onChange={(e) => setMAc(Number(e.target.value))} placeholder="CA" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>GS</span>
+                  <input value={mCr} onChange={(e) => setMCr(e.target.value)} placeholder="GS" className="w-14 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                </label>
+                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>HP</span>
+                  <input type="number" value={mHp} onChange={(e) => setMHp(Number(e.target.value))} placeholder="HP" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                </label>
+                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>CA</span>
+                  <input type="number" value={mAc} onChange={(e) => setMAc(Number(e.target.value))} placeholder="CA" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                </label>
                 <input value={mAttacks} onChange={(e) => setMAttacks(e.target.value)} placeholder="Attacchi e danni..." className="flex-1 min-w-[180px] rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 <button type="submit" className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 font-semibold text-white cursor-pointer">
                   + Aggiungi Mostro
@@ -1418,7 +1483,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           <div className="min-w-0">
                             <div className="font-bold text-slate-100 truncate">{it.name}</div>
                             <div className="text-[10px] text-amber-300 uppercase">
-                              {it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
+                              {ITEM_TYPE_LABELS[it.itemType] ?? it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
                             </div>
                           </div>
                         </button>
@@ -1517,8 +1582,21 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 Pre-Generazione Visiva su GPU node RTX 4090
               </h3>
               <p className="text-slate-300 leading-relaxed">
-                Genera in sequenza tutti gli asset mancanti prima che inizi la sessione, così durante il gioco le scene, le mappe e i ritratti compaiono istantaneamente.
+                Genera in sequenza tutte le illustrazioni mancanti (o ancora salvate come placeholder SVG) prima che inizi la sessione.
               </p>
+
+              <label className="flex items-center justify-between rounded-xl border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 cursor-pointer">
+                <span className="flex items-center gap-2 text-amber-200 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={regeneratePlaceholders}
+                    onChange={(e) => setRegeneratePlaceholders(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Includi e rigenera anche i placeholder SVG
+                </span>
+                <span className="text-[10px] text-amber-300/80 uppercase">Consigliato</span>
+              </label>
 
               <div className="space-y-2">
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
@@ -1541,6 +1619,27 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     Ritratti PG &amp; NPC mancanti
                   </span>
                   <span className="font-mono-num text-emerald-300">{missingPortraits}</span>
+                </label>
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incMonsters} onChange={(e) => setIncMonsters(e.target.checked)} className="accent-amber-500" />
+                    Ritratti Bestiario / Mostri mancanti
+                  </span>
+                  <span className="font-mono-num text-rose-300">{missingMonsters}</span>
+                </label>
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incItems} onChange={(e) => setIncItems(e.target.checked)} className="accent-amber-500" />
+                    Illustrazioni Oggetti &amp; Loot mancanti
+                  </span>
+                  <span className="font-mono-num text-violet-300">{missingItems}</span>
+                </label>
+                <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
+                  <span className="flex items-center gap-2 text-slate-200">
+                    <input type="checkbox" checked={incStandees} onChange={(e) => setIncStandees(e.target.checked)} className="accent-amber-500" />
+                    Figure Intere (Standee per Scena) PG, NPC &amp; Mostri
+                  </span>
+                  <span className="font-mono-num text-cyan-300">{missingStandees}</span>
                 </label>
               </div>
 
@@ -1570,22 +1669,34 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         includeScenes: incScenes,
                         includeMaps: incMaps,
                         includePortraits: incPortraits,
+                        includeMonsters: incMonsters,
+                        includeItems: incItems,
+                        includeStandees: incStandees,
+                        regeneratePlaceholders,
                       }),
                     });
                     if (res.ok) {
-                      const out = (await res.json()) as { generated: number };
-                      setStatusMsg(`Batch FLUX completato: ${out.generated} asset generati.`);
+                      const out = (await res.json()) as { generated: number; fallbackCount?: number };
+                      const warn =
+                        out.fallbackCount && out.fallbackCount > 0
+                          ? ` (${out.fallbackCount} salvati come SVG di ripiego: controlla FLUX su GPU node)`
+                          : '';
+                      setStatusMsg(`Batch FLUX completato: ${out.generated} asset elaborati.${warn}`);
                       onRefreshState();
                     }
                   } finally {
                     setRunningBatch(false);
                   }
                 }}
-                disabled={runningBatch}
+                disabled={runningBatch || totalSelectedMissing === 0}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 hover:from-amber-500 hover:to-rose-500 py-3 font-bold text-white cursor-pointer disabled:opacity-50"
               >
-                {runningBatch ? <Loader2 className="h-4 w-4 animate-spin" /> : <Flame className="h-4 w-4" />}
-                {runningBatch ? 'Generazione Batch in corso...' : 'Avvia Batch su GPU node 4090'}
+                {runningBatch ? <Loader2 className="h-4 w-4 animate-spin" /> : totalSelectedMissing === 0 ? <Check className="h-4 w-4 text-emerald-300" /> : <Flame className="h-4 w-4" />}
+                {runningBatch
+                  ? 'Generazione Batch in corso...'
+                  : totalSelectedMissing === 0
+                    ? 'Tutti gli asset selezionati sono già generati ✓'
+                    : `Avvia Batch su GPU node 4090 (${totalSelectedMissing} asset)`}
               </button>
             </div>
           )}

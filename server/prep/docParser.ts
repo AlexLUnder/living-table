@@ -10,9 +10,9 @@ async function extractPdfImagesFromProxy(
   pdf: PdfProxy,
   generatedDir: string,
   pageTexts?: string[],
-  maxPagesLimit = 25,
-  maxImages = 16,
-  timeBudgetMs = 15000
+  maxPagesLimit = 64,
+  maxImages = 24,
+  timeBudgetMs = 35000
 ): Promise<ExtractedDocImage[]> {
   const results: ExtractedDocImage[] = [];
   const startedAt = Date.now();
@@ -48,6 +48,9 @@ async function extractPdfImagesFromProxy(
         const coverage = pageArea > 0 ? imgArea / pageArea : 0;
         // Scarta sfondi/pagine full-page di testo del libro (pergamene, pagine scansionate con OCR)
         if (pageTextLen > 80 && coverage >= 0.72) continue;
+        if (img.height > img.width * 1.15 && img.width >= 1500 && img.height >= 1900 && pageTextLen > 40) {
+          continue;
+        }
 
         const dedupKey = img.key ?? `${img.width}x${img.height}:${img.data.byteLength}`;
         if (seen.has(dedupKey)) continue;
@@ -143,7 +146,21 @@ export interface ParsedChunk {
 }
 
 const HEADING_RE =
-  /^(?:#{1,3}\s+.+|(?:Capitolo|Chapter|Atto|Act|Scena|Scene|Parte|Part)\s+[\dIVX]+.*|[A-ZÀÈÉÌÒÙ][A-ZÀÈÉÌÒÙ0-9\s'’:-]{4,60})$/;
+  /^(?:#{1,3}\s+.+|(?:Capitolo|Chapter|Atto|Act|Scena|Scene|Parte|Part)\s+[\dIVX]+(?:\s*[:.\-–—]\s*.*)?$|[A-ZÀÈÉÌÒÙ][A-ZÀÈÉÌÒÙ0-9\s'’:-]{4,58})$/;
+
+function isCleanSectionHeading(trimmed: string): boolean {
+  if (trimmed.length < 3 || trimmed.length > 82) return false;
+  if (!HEADING_RE.test(trimmed)) return false;
+  // Evita frammenti di frasi narrative tipo `Part 3, "The Spider's Web," provides the characters`
+  if (/[,;]\s*["“]/.test(trimmed) || /[.;,]\s*$/.test(trimmed)) return false;
+  if (/^(?:Capitolo|Chapter|Atto|Act|Scena|Scene|Parte|Part)\b/i.test(trimmed)) {
+    const words = trimmed.split(/\s+/);
+    if (words.length > 8 || (trimmed.includes(',') && /[a-z]{3,}/.test(trimmed))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedChunk[] {
   const lines = rawText.split('\n');
@@ -152,11 +169,18 @@ export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedC
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (trimmed.length >= 3 && trimmed.length <= 90 && HEADING_RE.test(trimmed)) {
+    if (isCleanSectionHeading(trimmed)) {
+      const cleanTitle = trimmed.replace(/^#+\s*/, '').trim();
+      // Unisce le intestazioni correnti ripetute a piè/testa di pagina (es. INTRODUCTION, PART 1)
+      if (cleanTitle.toLowerCase() === current.title.toLowerCase()) {
+        continue;
+      }
       if (current.body.join('\n').trim().length > 40) {
         sections.push(current);
+        current = { title: cleanTitle, body: [] };
+      } else {
+        current.title = cleanTitle;
       }
-      current = { title: trimmed.replace(/^#+\s*/, ''), body: [] };
     } else {
       current.body.push(line);
     }
@@ -166,7 +190,7 @@ export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedC
   }
 
   const chunks: ParsedChunk[] = [];
-  const MAX_CHARS = 2800;
+  const MAX_CHARS = 4200;
 
   for (const sec of sections) {
     const text = sec.body.join('\n').trim();

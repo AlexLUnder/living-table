@@ -156,7 +156,9 @@ export const SessionRecapModal: React.FC<SessionRecapModalProps> = ({
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-400">
-              Nessun recap ancora generato. Premi "Genera Recap" per riassumere la sessione corrente.
+              {role === 'dm'
+                ? 'Nessun recap ancora generato. Premi "Genera Recap" per riassumere la sessione corrente.'
+                : 'Nessun recap disponibile per questa sessione. Il Dungeon Master potrà generarlo e proiettarlo qui.'}
             </div>
           )}
         </div>

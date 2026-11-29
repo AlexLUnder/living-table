@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import { config } from '../config.js';
 import type { AudioMusic } from '../types.js';
 
@@ -166,22 +167,99 @@ function getFluxHttpUrl(): string {
   return (process.env.FLUX_HTTP_URL ?? config.gpuNodeFluxHttpUrl).replace(/\/$/, '');
 }
 
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export function isCorruptOrBlackPng(buf: Buffer): boolean {
+  if (!buf || buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    return true;
+  }
+  if (buf.length < 12000) {
+    return true;
+  }
+  try {
+    const idatChunks: Buffer[] = [];
+    let pos = 8;
+    while (pos + 8 <= buf.length) {
+      const len = buf.readUInt32BE(pos);
+      const chunkType = buf.subarray(pos + 4, pos + 8).toString('ascii');
+      const dataStart = pos + 8;
+      const dataEnd = dataStart + len;
+      if (dataEnd > buf.length) break;
+      if (chunkType === 'IDAT') {
+        idatChunks.push(buf.subarray(dataStart, dataEnd));
+      } else if (chunkType === 'IEND') {
+        break;
+      }
+      pos = dataEnd + 4;
+    }
+    if (idatChunks.length === 0) return true;
+    const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+    if (raw.length === 0) return true;
+    const step = Math.max(1, Math.floor(raw.length / 4096));
+    let maxByte = 0;
+    let nonZero = 0;
+    let samples = 0;
+    for (let i = 1; i < raw.length; i += step) {
+      const b = raw[i];
+      if (b > maxByte) maxByte = b;
+      if (b > 6) nonZero += 1;
+      samples += 1;
+    }
+    if (samples > 16 && (maxByte < 8 || nonZero === 0)) {
+      return true;
+    }
+  } catch {
+    // Se lo zlib stream usa formati insoliti ma supera 12KB con firma PNG valida, non blocchiamo
+    return false;
+  }
+  return false;
+}
+
+export function isAssetMissingOrPlaceholder(
+  url: string | null | undefined,
+  options?: { treatSvgAsMissing?: boolean; checkDisk?: boolean }
+): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  const treatSvg = options?.treatSvgAsMissing !== false;
+  if (treatSvg && trimmed.toLowerCase().endsWith('.svg')) {
+    return true;
+  }
+  if (options?.checkDisk !== false && trimmed.startsWith('/generated/')) {
+    const filePath = path.join(config.generatedDir, path.basename(trimmed));
+    if (!fs.existsSync(filePath)) return true;
+    try {
+      const stat = fs.statSync(filePath);
+      if (trimmed.toLowerCase().endsWith('.png') && stat.size < 12000) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
   const fullPrompt = buildVisualPrompt(req);
   const { width, height } = getVisualDimensions(req);
   const retryDelays = getFluxRetryDelaysMs();
   const fluxUrl = getFluxHttpUrl();
+  let skipLoraAfterBlack = false;
+  let timeoutRetried = false;
 
   for (let attemptIdx = 0; attemptIdx <= retryDelays.length; attemptIdx++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90000);
+    const timer = setTimeout(() => controller.abort(), 180_000);
     try {
+      const effectiveLora = !skipLoraAfterBlack && req.loraName.trim() ? req.loraName.trim() : null;
       const res = await fetch(`${fluxUrl}/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: fullPrompt,
-          lora_name: req.loraName.trim() ? req.loraName.trim() : null,
+          lora_name: effectiveLora,
           reference_images: req.referencePaths ?? [],
           width,
           height,
@@ -204,11 +282,31 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
       const data = (await res.json()) as { image_base64?: string };
       if (!data.image_base64) throw new Error('Missing image_base64 in FLUX HTTP response');
 
+      const pngBuf = Buffer.from(data.image_base64, 'base64');
+      if (isCorruptOrBlackPng(pngBuf)) {
+        if (!skipLoraAfterBlack) {
+          skipLoraAfterBlack = true;
+          console.warn(
+            `[VisualAdapter:http] Immagine FLUX nera/corrotta (${pngBuf.length}B), riprovo senza LoRA...`
+          );
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        throw new Error('FLUX ha restituito un PNG nero/vuoto anche senza LoRA');
+      }
+
       const filename = `${id}.png`;
-      fs.writeFileSync(path.join(config.generatedDir, filename), Buffer.from(data.image_base64, 'base64'));
+      fs.writeFileSync(path.join(config.generatedDir, filename), pngBuf);
       return `/generated/${filename}`;
     } catch (err) {
       clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort && !timeoutRetried) {
+        timeoutRetried = true;
+        console.warn('[VisualAdapter:http] Timeout FLUX 180s, riprovo una volta...');
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (
         (msg.includes('503') || msg.includes('429') || msg.includes('occupata')) &&

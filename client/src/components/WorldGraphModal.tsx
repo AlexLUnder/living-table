@@ -3,6 +3,7 @@ import {
   Check,
   Eye,
   EyeOff,
+  Flag,
   Frame,
   GitBranch,
   Hand,
@@ -18,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Skull,
   Sparkles,
   StickyNote,
   Trash2,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 import type {
   CampaignItem,
+  CampaignMonster,
   CampaignSnapshot,
   Character,
   EntityRelation,
@@ -63,7 +66,7 @@ interface WorldGraphModalProps {
   onClose: () => void;
 }
 
-type NodeKind = 'pc' | 'npc' | 'thread' | 'loc' | 'item';
+type NodeKind = 'pc' | 'npc' | 'thread' | 'loc' | 'item' | 'monster' | 'faction';
 type ToolMode = 'select' | 'pan' | 'connect';
 
 interface BoardNode {
@@ -86,6 +89,7 @@ interface BoardNode {
   loc?: Location;
   thread?: PlotThread;
   item?: CampaignItem;
+  monster?: CampaignMonster;
 }
 
 interface BoardEdge {
@@ -183,14 +187,18 @@ const NODE_DIMENSIONS: Record<NodeKind, { width: number; height: number }> = {
   thread: { width: 230, height: 84 },
   loc: { width: 210, height: 82 },
   item: { width: 205, height: 78 },
+  monster: { width: 210, height: 82 },
+  faction: { width: 205, height: 78 },
 };
 
 const SWIMLANE_X: Record<NodeKind, number> = {
   pc: 80,
-  npc: 390,
-  thread: 700,
-  loc: 1020,
-  item: 1320,
+  npc: 380,
+  thread: 680,
+  loc: 990,
+  item: 1280,
+  monster: 1560,
+  faction: 1840,
 };
 
 function computeSwimlanePositions(
@@ -202,13 +210,15 @@ function computeSwimlanePositions(
     thread: [],
     loc: [],
     item: [],
+    monster: [],
+    faction: [],
   };
   for (const it of items) {
     byKind[it.kind].push(it);
   }
   const result: Record<string, WorldGraphNodePos> = {};
   let runningX = 80;
-  for (const kind of ['pc', 'npc', 'thread', 'loc', 'item'] as NodeKind[]) {
+  for (const kind of ['pc', 'npc', 'thread', 'loc', 'item', 'monster', 'faction'] as NodeKind[]) {
     const group = byKind[kind];
     if (group.length === 0) continue;
     const cols = Math.ceil(group.length / 6);
@@ -224,6 +234,14 @@ function computeSwimlanePositions(
     runningX = Math.max(SWIMLANE_X[kind], runningX) + cols * colWidth + 25;
   }
   return result;
+}
+
+function slugifyBoardName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'entita';
 }
 
 function resolveEntityNode(queryName: string, nodes: BoardNode[]): BoardNode | undefined {
@@ -325,6 +343,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     thread: true,
     loc: true,
     item: true,
+    monster: true,
+    faction: true,
     notes: true,
     npcLocation: true,
     onlyDmSecrets: false,
@@ -412,6 +432,36 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     }
   }, [snapshot.campaign.worldGraph]);
 
+  const unmatchedRelationEntities = useMemo(() => {
+    const knownNames = [
+      ...snapshot.characters.map((c) => c.name),
+      ...snapshot.npcs.map((n) => n.name),
+      ...snapshot.plotThreads.map((t) => t.title),
+      ...snapshot.locations.map((l) => l.name),
+      ...snapshot.campaignItems.map((i) => i.name),
+      ...snapshot.campaignMonsters.map((m) => m.name),
+    ].map((s) => s.trim().toLowerCase());
+
+    const matchesKnown = (q: string) => {
+      const lower = q.trim().toLowerCase();
+      if (!lower) return true;
+      return knownNames.some((kn) => kn === lower || kn.includes(lower) || lower.includes(kn));
+    };
+
+    const virtualMap = new Map<string, string>();
+    for (const rel of snapshot.entityRelations ?? []) {
+      for (const candidate of [rel.sourceName, rel.targetName]) {
+        const trimmed = candidate.trim();
+        if (!trimmed || matchesKnown(trimmed)) continue;
+        const id = `faction-${slugifyBoardName(trimmed)}`;
+        if (!virtualMap.has(id)) {
+          virtualMap.set(id, trimmed);
+        }
+      }
+    }
+    return Array.from(virtualMap.entries()).map(([id, name]) => ({ id, name }));
+  }, [snapshot]);
+
   const rawEntities = useMemo(() => {
     const items: Array<{ id: string; kind: NodeKind }> = [];
     snapshot.characters.forEach((pc) => items.push({ id: `pc-${pc.id}`, kind: 'pc' }));
@@ -419,6 +469,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     snapshot.plotThreads.forEach((th) => items.push({ id: `thread-${th.id}`, kind: 'thread' }));
     snapshot.locations.forEach((loc) => items.push({ id: `loc-${loc.id}`, kind: 'loc' }));
     snapshot.campaignItems.forEach((it) => items.push({ id: `item-${it.id}`, kind: 'item' }));
+    snapshot.campaignMonsters.forEach((m) => items.push({ id: `monster-${m.id}`, kind: 'monster' }));
+    unmatchedRelationEntities.forEach((f) => items.push({ id: f.id, kind: 'faction' }));
     return items;
   }, [
     snapshot.characters,
@@ -426,6 +478,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     snapshot.plotThreads,
     snapshot.locations,
     snapshot.campaignItems,
+    snapshot.campaignMonsters,
+    unmatchedRelationEntities,
   ]);
 
   const autoPositions = useMemo(() => computeSwimlanePositions(rawEntities), [rawEntities]);
@@ -592,8 +646,63 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
       });
     });
 
+    snapshot.campaignMonsters.forEach((m) => {
+      const id = `monster-${m.id}`;
+      const p = posOf(id);
+      const dims = NODE_DIMENSIONS.monster;
+      out.push({
+        id,
+        kind: 'monster',
+        entityId: m.id,
+        label: m.name,
+        fullName: m.name,
+        sublabel: `Bestiario • GS ${m.cr}`,
+        x: p.x,
+        y: p.y,
+        width: dims.width,
+        height: dims.height,
+        imageUrl: m.imageUrl || m.fullBodyImageUrl || null,
+        hasSecret: role === 'dm',
+        badges: [
+          { text: `HP ${m.hp}`, tone: 'rose' },
+          { text: `CA ${m.ac}`, tone: 'sky' },
+        ],
+        details: [
+          `${m.name} (GS ${m.cr}, HP ${m.hp}, CA ${m.ac})`,
+          ...(m.attacks ? [`Attacchi: ${m.attacks}`] : []),
+          ...(m.abilities ? [`Capacità: ${m.abilities}`] : []),
+          ...(role === 'dm' && m.notes ? [`Note DM: ${m.notes}`] : []),
+        ],
+        monster: m,
+      });
+    });
+
+    unmatchedRelationEntities.forEach((f, idx) => {
+      const p = posOf(f.id);
+      const dims = NODE_DIMENSIONS.faction;
+      out.push({
+        id: f.id,
+        kind: 'faction',
+        entityId: -(idx + 1),
+        label: f.name,
+        fullName: f.name,
+        sublabel: 'Entità / Fazione',
+        x: p.x,
+        y: p.y,
+        width: dims.width,
+        height: dims.height,
+        imageUrl: null,
+        hasSecret: false,
+        badges: [{ text: 'Fazione / Nodo', tone: 'slate' }],
+        details: [
+          f.name,
+          'Nodo collegato dalle relazioni della campagna (fazione, gruppo o riferimento esterno).',
+        ],
+      });
+    });
+
     return out;
-  }, [snapshot, graphState.positions, autoPositions, role]);
+  }, [snapshot, graphState.positions, autoPositions, role, unmatchedRelationEntities]);
 
   const visibleNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -747,7 +856,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     const maxY = Math.max(...boxes.map((b) => b.maxY));
     const contentW = Math.max(240, maxX - minX);
     const contentH = Math.max(200, maxY - minY);
-    const pad = 72;
+    const pad = 96;
     const nextZoom = Math.max(
       0.38,
       Math.min(1.05, Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH))
@@ -1093,9 +1202,11 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
       thread: snapshot.plotThreads.length,
       loc: snapshot.locations.length,
       item: snapshot.campaignItems.length,
+      monster: snapshot.campaignMonsters.length,
+      faction: unmatchedRelationEntities.length,
       notes: graphState.notes.length,
     }),
-    [snapshot, graphState.notes.length]
+    [snapshot, graphState.notes.length, unmatchedRelationEntities.length]
   );
 
   return (
@@ -1146,6 +1257,12 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 { key: 'thread', label: 'Trame', count: counts.thread, activeCls: 'border-amber-500/50 bg-amber-500/15 text-amber-200' },
                 { key: 'loc', label: 'Luoghi', count: counts.loc, activeCls: 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200' },
                 { key: 'item', label: 'Oggetti', count: counts.item, activeCls: 'border-violet-500/50 bg-violet-500/15 text-violet-200' },
+                ...(counts.monster > 0
+                  ? [{ key: 'monster' as const, label: 'Mostri', count: counts.monster, activeCls: 'border-rose-500/50 bg-rose-500/15 text-rose-200' }]
+                  : []),
+                ...(counts.faction > 0
+                  ? [{ key: 'faction' as const, label: 'Fazioni', count: counts.faction, activeCls: 'border-teal-500/50 bg-teal-500/15 text-teal-200' }]
+                  : []),
                 { key: 'notes', label: 'Post-it', count: counts.notes, activeCls: 'border-amber-400/50 bg-amber-400/15 text-amber-100' },
               ] as const
             ).map((f) => (
@@ -1494,6 +1611,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   thread: 'border-amber-500/55',
                   loc: 'border-indigo-500/55',
                   item: 'border-violet-500/55',
+                  monster: 'border-rose-500/55',
+                  faction: 'border-teal-500/55',
                 };
 
                 return (
@@ -1534,6 +1653,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                       if (node.pc) onInspectEntity({ kind: 'pc', data: node.pc });
                       else if (node.npc) onInspectEntity({ kind: 'npc', data: node.npc });
                       else if (node.item) onInspectEntity({ kind: 'item', data: node.item });
+                      else if (node.monster) onInspectEntity({ kind: 'monster', data: node.monster });
                     }}
                     className={`group absolute rounded-xl border bg-slate-950/92 backdrop-blur px-3 py-2.5 shadow-[0_10px_24px_rgba(0,0,0,0.55)] transition-[opacity,box-shadow] ${
                       isConnectOrigin
@@ -1564,6 +1684,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                           {node.kind === 'thread' && <Sparkles className="h-5 w-5 text-amber-400" />}
                           {node.kind === 'loc' && <MapPin className="h-5 w-5 text-indigo-400" />}
                           {node.kind === 'item' && <Package className="h-5 w-5 text-violet-400" />}
+                          {node.kind === 'monster' && <Skull className="h-5 w-5 text-rose-400" />}
+                          {node.kind === 'faction' && <Flag className="h-5 w-5 text-teal-400" />}
                         </div>
                       )}
 
@@ -1800,7 +1922,9 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   y: Math.round(vpRect.height / 2 - targetWorldY * zoom),
                 });
               }}
-              className="hidden sm:block absolute bottom-3 left-3 z-20 w-44 h-28 rounded-xl border border-slate-700/80 bg-slate-950/90 backdrop-blur overflow-hidden cursor-pointer shadow-lg"
+              className={`hidden sm:block absolute left-3 z-20 w-44 h-28 rounded-xl border border-slate-700/80 bg-slate-950/90 backdrop-blur overflow-hidden cursor-pointer shadow-lg ${
+                role === 'dm' ? 'bottom-16 xl:bottom-3' : 'bottom-3'
+              }`}
               title="Mini-mappa: clicca per spostare la vista"
             >
               <svg
@@ -1819,9 +1943,13 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             ? '#818cf8'
                             : b.c === 'item'
                               ? '#a78bfa'
-                              : b.c === 'note'
-                                ? '#fbbf24'
-                                : 'rgba(148,163,184,0.22)';
+                              : b.c === 'monster'
+                                ? '#fb7185'
+                                : b.c === 'faction'
+                                  ? '#2dd4bf'
+                                  : b.c === 'note'
+                                    ? '#fbbf24'
+                                    : 'rgba(148,163,184,0.22)';
                   return (
                     <rect
                       key={idx}
@@ -1940,10 +2068,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               </div>
             )}
 
-            {/* Bottom-Right Zoom Bar */}
+            {/* Top-Right Zoom Bar (non sovrapposta al dock inferiore) */}
             <div
               onPointerDown={(e) => e.stopPropagation()}
-              className="absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/92 backdrop-blur px-2 py-1 text-xs shadow-lg"
+              className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/92 backdrop-blur px-2 py-1 text-xs shadow-lg"
             >
               <button
                 type="button"
@@ -2012,13 +2140,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     ))}
                   </div>
                   {onInspectEntity &&
-                    (selectedNode.pc || selectedNode.npc || selectedNode.item) && (
+                    (selectedNode.pc || selectedNode.npc || selectedNode.item || selectedNode.monster) && (
                       <button
                         type="button"
                         onClick={() => {
                           if (selectedNode.pc) onInspectEntity({ kind: 'pc', data: selectedNode.pc });
                           else if (selectedNode.npc) onInspectEntity({ kind: 'npc', data: selectedNode.npc });
                           else if (selectedNode.item) onInspectEntity({ kind: 'item', data: selectedNode.item });
+                          else if (selectedNode.monster) onInspectEntity({ kind: 'monster', data: selectedNode.monster });
                         }}
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 py-2 font-semibold text-amber-200 cursor-pointer"
                       >
@@ -2251,7 +2380,13 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
 
               {!selectedNode && !selectedEdge?.relation && !selectedNote && !selectedGroup && (
                 <p className="text-slate-400 leading-relaxed">
-                  Trascina le schede come su una lavagna Miro/FigJam, premi <strong className="text-slate-200">C</strong> per collegare due entità oppure aggiungi Post-it e Sezioni.
+                  {role === 'dm' ? (
+                    <>
+                      Trascina le schede come su una lavagna Miro/FigJam, premi <strong className="text-slate-200">C</strong> per collegare due entità oppure aggiungi Post-it e Sezioni.
+                    </>
+                  ) : (
+                    'Esplora le relazioni della campagna: trascina lo sfondo per spostarti, usa la rotellina per lo zoom e clicca un nodo o una relazione per leggerne i dettagli.'
+                  )}
                 </p>
               )}
 

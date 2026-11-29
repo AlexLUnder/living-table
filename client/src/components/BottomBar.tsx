@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Dices, Mic, MicOff, Send, Volume2, VolumeX } from 'lucide-react';
 
+import type { Role } from '../types';
+
 interface BottomBarProps {
+  role: Role;
   micActive: boolean;
   micMode: 'vad' | 'ptt';
   isSpeaking: boolean;
@@ -18,6 +21,7 @@ interface BottomBarProps {
 }
 
 export const BottomBar: React.FC<BottomBarProps> = ({
+  role,
   micActive,
   micMode,
   isSpeaking,
@@ -88,7 +92,11 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Azione, /r 1d20+5, /w Nome segreto, o /gm 1d20 (DM)..."
+          placeholder={
+            role === 'dm'
+              ? 'Azione, /r 1d20+5, /w Nome segreto, o /gm 1d20 (DM)...'
+              : 'Azione, /r 1d20+5 o /w Nome sussurro...'
+          }
           className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
         />
         <button

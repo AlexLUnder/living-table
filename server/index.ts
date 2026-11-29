@@ -12,7 +12,7 @@ import { checkNodesHealth, embedText } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { generateSessionRecap } from './ai/recap.js';
-import { generateSceneImage } from './ai/visualAdapter.js';
+import { generateSceneImage, isAssetMissingOrPlaceholder } from './ai/visualAdapter.js';
 import { config } from './config.js';
 import {
   activateSessionBeat,
@@ -1415,10 +1415,10 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
     documentTitle: doc.title,
     step: 'extracting',
     percent: 5,
-    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'} (su ${pool.length} del manuale)...`,
+    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'} (su ${allChunks.length} del manuale)...`,
     chaptersProcessed: 0,
     chaptersTotal: selected.length,
-    totalDocumentChunks: pool.length,
+    totalDocumentChunks: allChunks.length,
     fallbackChapters: 0,
     totals: {
       locations: 0,
@@ -1439,6 +1439,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
 
   void (async () => {
     const allCreatedLocIds: number[] = [];
+    let fallbackVisuals = 0;
     try {
       for (let i = 0; i < selected.length; i++) {
         const ch = selected[i];
@@ -1477,17 +1478,24 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       if (autoGenerateVisuals) {
         const snapVis = getCampaignSnapshot(campaignId, 'dm');
         if (snapVis) {
+          const treatSvg = config.visualAdapter !== 'mock';
+          const needsVis = (u?: string | null) =>
+            isAssetMissingOrPlaceholder(u, { treatSvgAsMissing: treatSvg });
           const createdSet = new Set(allCreatedLocIds);
-          const prioritized = [
+          const orderedLocs = [
             ...snapVis.locations.filter((l) => createdSet.has(l.id)),
             ...snapVis.locations.filter((l) => !createdSet.has(l.id)),
-          ]
-            .filter((l) => !l.mapImageUrl || !l.imageUrl)
-            .slice(0, 4);
+          ];
 
           const jobs: Array<{ label: string; run: () => Promise<void> }> = [];
-          for (const loc of prioritized) {
-            if (!loc.mapImageUrl) {
+          const trackVisualResult = (url: string) => {
+            if (treatSvg && url.toLowerCase().endsWith('.svg')) {
+              fallbackVisuals += 1;
+            }
+          };
+
+          for (const loc of orderedLocs) {
+            if (needsVis(loc.mapImageUrl)) {
               jobs.push({
                 label: `Generazione mappa FLUX: ${loc.name}`,
                 run: async () => {
@@ -1504,11 +1512,12 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
                       }),
                     { priority: 'low' }
                   );
+                  trackVisualResult(url);
                   updateLocationMap(loc.id, { mapImageUrl: url });
                 },
               });
             }
-            if (!loc.imageUrl) {
+            if (needsVis(loc.imageUrl)) {
               jobs.push({
                 label: `Generazione scena FLUX: ${loc.name}`,
                 run: async () => {
@@ -1525,10 +1534,104 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
                       }),
                     { priority: 'low' }
                   );
+                  trackVisualResult(url);
                   setLocationImage(loc.id, url);
                 },
               });
             }
+          }
+
+          for (const pc of snapVis.characters.filter((c) => needsVis(c.referenceImagePath))) {
+            jobs.push({
+              label: `Ritratto PG FLUX: ${pc.name}`,
+              run: async () => {
+                const url = await gpuArbiter.runFluxJob(
+                  () =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: snapVis.campaign.loraName,
+                      prompt: `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`,
+                      locationName: pc.name,
+                      mood: snapVis.campaign.currentMusic,
+                      kind: 'portrait',
+                    }),
+                  { priority: 'low' }
+                );
+                trackVisualResult(url);
+                setCharacterPortrait(pc.id, url);
+              },
+            });
+          }
+
+          for (const npc of snapVis.npcs.filter((n) => needsVis(n.referenceImagePath))) {
+            jobs.push({
+              label: `Ritratto NPC FLUX: ${npc.name}`,
+              run: async () => {
+                const url = await gpuArbiter.runFluxJob(
+                  () =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: snapVis.campaign.loraName,
+                      prompt: `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`,
+                      locationName: npc.name,
+                      mood: snapVis.campaign.currentMusic,
+                      kind: 'portrait',
+                    }),
+                  { priority: 'low' }
+                );
+                trackVisualResult(url);
+                setNpcPortrait(npc.id, url);
+              },
+            });
+          }
+
+          for (const m of snapVis.campaignMonsters.filter((mon) => needsVis(mon.imageUrl))) {
+            jobs.push({
+              label: `Ritratto Mostro FLUX: ${m.name}`,
+              run: async () => {
+                const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+                const url = await gpuArbiter.runFluxJob(
+                  () =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: snapVis.campaign.loraName,
+                      prompt: `fantasy creature portrait bust, ${m.name}, ${desc}`,
+                      locationName: m.name,
+                      mood: 'combat',
+                      kind: 'portrait',
+                    }),
+                  { priority: 'low' }
+                );
+                trackVisualResult(url);
+                setCampaignMonsterImage(m.id, url, 'portrait');
+              },
+            });
+          }
+
+          for (const it of snapVis.campaignItems.filter((item) => needsVis(item.imageUrl))) {
+            jobs.push({
+              label: `Illustrazione Oggetto FLUX: ${it.name}`,
+              run: async () => {
+                const url = await gpuArbiter.runFluxJob(
+                  () =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: snapVis.campaign.loraName,
+                      prompt: `detailed RPG artifact illustration, ${it.itemType}, ${it.name}, ${it.description}`,
+                      locationName: it.name,
+                      mood: snapVis.campaign.currentMusic,
+                      kind: 'item',
+                    }),
+                  { priority: 'low' }
+                );
+                trackVisualResult(url);
+                setCampaignItemImage(it.id, url);
+              },
+            });
           }
 
           for (let j = 0; j < jobs.length; j++) {
@@ -1546,15 +1649,19 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       state.step = 'done';
       state.percent = 100;
       state.finished = true;
+      const visWarning =
+        fallbackVisuals > 0
+          ? ` (${fallbackVisuals} visuali salvate come placeholder SVG perché FLUX non ha risposto)`
+          : '';
       if (state.fallbackChapters === state.chaptersTotal) {
         state.currentLabel =
           'Qwen non disponibile: creata bozza generica (controlla Ollama su GPU node e rilancia)';
       } else if (state.fallbackChapters > 0) {
-        state.currentLabel = `Completato con avvisi: ${state.fallbackChapters}/${state.chaptersTotal} capitoli elaborati come bozza generica (Qwen non disponibile)`;
+        state.currentLabel = `Completato con avvisi: ${state.fallbackChapters}/${state.chaptersTotal} capitoli elaborati come bozza generica (Qwen non disponibile)${visWarning}`;
       } else if (state.chaptersTotal < state.totalDocumentChunks) {
-        state.currentLabel = `Preparazione completata (${state.chaptersTotal} capitoli analizzati su ${state.totalDocumentChunks} del manuale)`;
+        state.currentLabel = `Preparazione completata (${state.chaptersTotal} capitoli analizzati su ${state.totalDocumentChunks} del manuale)${visWarning}`;
       } else {
-        state.currentLabel = `Preparazione completata (tutti i ${state.chaptersTotal} capitoli analizzati)`;
+        state.currentLabel = `Preparazione completata (tutti i ${state.chaptersTotal} capitoli analizzati)${visWarning}`;
       }
       emitAutoProgress(campaignId, state);
       io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1801,11 +1908,25 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
   const includeScenes = req.body?.includeScenes !== false;
   const includeMaps = req.body?.includeMaps !== false;
   const includePortraits = req.body?.includePortraits !== false;
+  const includeMonsters = req.body?.includeMonsters !== false;
+  const includeItems = req.body?.includeItems !== false;
+  const includeStandees = req.body?.includeStandees === true;
+  const regeneratePlaceholders = req.body?.regeneratePlaceholders !== false;
+
+  const needsGen = (url?: string | null) =>
+    isAssetMissingOrPlaceholder(url, { treatSvgAsMissing: regeneratePlaceholders });
+
+  let fallbackCount = 0;
+  const trackUrl = (url: string) => {
+    if (config.visualAdapter !== 'mock' && url.toLowerCase().endsWith('.svg')) {
+      fallbackCount += 1;
+    }
+  };
 
   const jobs: Array<{ label: string; run: () => Promise<void> }> = [];
 
   if (includeScenes) {
-    for (const loc of snap.locations.filter((l) => !l.imageUrl)) {
+    for (const loc of snap.locations.filter((l) => needsGen(l.imageUrl))) {
       jobs.push({
         label: `Scena: ${loc.name}`,
         run: async () => {
@@ -1822,6 +1943,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               }),
             { priority: 'low' }
           );
+          trackUrl(url);
           setLocationImage(loc.id, url);
         },
       });
@@ -1829,7 +1951,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
   }
 
   if (includeMaps) {
-    for (const loc of snap.locations.filter((l) => !l.mapImageUrl)) {
+    for (const loc of snap.locations.filter((l) => needsGen(l.mapImageUrl))) {
       jobs.push({
         label: `Mappa: ${loc.name}`,
         run: async () => {
@@ -1846,6 +1968,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               }),
             { priority: 'low' }
           );
+          trackUrl(url);
           updateLocationMap(loc.id, { mapImageUrl: url });
         },
       });
@@ -1853,7 +1976,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
   }
 
   if (includePortraits) {
-    for (const pc of snap.characters.filter((c) => !c.referenceImagePath)) {
+    for (const pc of snap.characters.filter((c) => needsGen(c.referenceImagePath))) {
       jobs.push({
         label: `Ritratto PG: ${pc.name}`,
         run: async () => {
@@ -1870,11 +1993,12 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               }),
             { priority: 'low' }
           );
+          trackUrl(url);
           setCharacterPortrait(pc.id, url);
         },
       });
     }
-    for (const npc of snap.npcs.filter((n) => !n.referenceImagePath)) {
+    for (const npc of snap.npcs.filter((n) => needsGen(n.referenceImagePath))) {
       jobs.push({
         label: `Ritratto NPC: ${npc.name}`,
         run: async () => {
@@ -1891,7 +2015,129 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               }),
             { priority: 'low' }
           );
+          trackUrl(url);
           setNpcPortrait(npc.id, url);
+        },
+      });
+    }
+  }
+
+  if (includeMonsters) {
+    for (const m of snap.campaignMonsters.filter((mon) => needsGen(mon.imageUrl))) {
+      jobs.push({
+        label: `Ritratto Mostro: ${m.name}`,
+        run: async () => {
+          const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `fantasy creature portrait bust, ${m.name}, ${desc}`,
+                locationName: m.name,
+                mood: 'combat',
+                kind: 'portrait',
+              }),
+            { priority: 'low' }
+          );
+          trackUrl(url);
+          setCampaignMonsterImage(m.id, url, 'portrait');
+        },
+      });
+    }
+  }
+
+  if (includeItems) {
+    for (const it of snap.campaignItems.filter((item) => needsGen(item.imageUrl))) {
+      jobs.push({
+        label: `Oggetto: ${it.name}`,
+        run: async () => {
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `detailed RPG artifact illustration, ${it.itemType}, ${it.name}, ${it.description}`,
+                locationName: it.name,
+                mood: snap.campaign.currentMusic,
+                kind: 'item',
+              }),
+            { priority: 'low' }
+          );
+          trackUrl(url);
+          setCampaignItemImage(it.id, url);
+        },
+      });
+    }
+  }
+
+  if (includeStandees) {
+    for (const pc of snap.characters.filter((c) => needsGen(c.fullBodyImageUrl))) {
+      jobs.push({
+        label: `Figura Intera PG: ${pc.name}`,
+        run: async () => {
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `full body heroic character standee from head to boots, ${pc.race} ${pc.charClass}, ${pc.traits}`,
+                locationName: pc.name,
+                mood: snap.campaign.currentMusic,
+                kind: 'standee',
+              }),
+            { priority: 'low' }
+          );
+          trackUrl(url);
+          setCharacterFullBody(pc.id, url);
+        },
+      });
+    }
+    for (const npc of snap.npcs.filter((n) => needsGen(n.fullBodyImageUrl))) {
+      jobs.push({
+        label: `Figura Intera NPC: ${npc.name}`,
+        run: async () => {
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `full body character standee from head to boots, ${npc.role}, ${npc.personality}`,
+                locationName: npc.name,
+                mood: snap.campaign.currentMusic,
+                kind: 'standee',
+              }),
+            { priority: 'low' }
+          );
+          trackUrl(url);
+          setNpcFullBody(npc.id, url);
+        },
+      });
+    }
+    for (const m of snap.campaignMonsters.filter((mon) => needsGen(mon.fullBodyImageUrl))) {
+      jobs.push({
+        label: `Figura Intera Mostro: ${m.name}`,
+        run: async () => {
+          const desc = [m.abilities, m.attacks, m.notes].filter(Boolean).join(', ') || m.name;
+          const url = await gpuArbiter.runFluxJob(
+            () =>
+              generateSceneImage({
+                campaignTitle: snap.campaign.title,
+                stylePrompt: snap.campaign.stylePrompt,
+                loraName: snap.campaign.loraName,
+                prompt: `full body RPG monster standee from head to ground, ${m.name}, ${desc}`,
+                locationName: m.name,
+                mood: 'combat',
+                kind: 'standee',
+              }),
+            { priority: 'low' }
+          );
+          trackUrl(url);
+          setCampaignMonsterImage(m.id, url, 'standee');
         },
       });
     }
@@ -1917,7 +2163,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
     finished: true,
   });
 
-  res.json({ queued: jobs.length, generated: done });
+  res.json({ queued: jobs.length, generated: done, fallbackCount });
 });
 
 // --- Speech-to-Text ---

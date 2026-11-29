@@ -298,12 +298,12 @@ export const Stage: React.FC<StageProps> = ({
   };
 
   return (
-    <div className="relative flex-1 flex flex-col overflow-hidden bg-[#07090f] border-x border-slate-800/80">
+    <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden bg-[#07090f] border-x border-slate-800/80">
       {/* Header Stage */}
-      <div className="z-10 flex items-center justify-between border-b border-slate-800/80 bg-[#0b101b]/90 backdrop-blur px-4 py-2.5">
-        <div className="min-w-0">
+      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b101b]/90 backdrop-blur px-4 py-2.5">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 shrink-0">
               {stageMode === 'scene' ? 'Teatro della Mente' : 'Mappa Tattica 2D'}
             </span>
             <span className="text-slate-600">•</span>
@@ -317,7 +317,7 @@ export const Stage: React.FC<StageProps> = ({
         </div>
 
         {role === 'dm' && (
-          <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+          <div className="flex items-center shrink-0 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
             <button
               onClick={() => onChangeStageMode('scene')}
               className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition cursor-pointer ${

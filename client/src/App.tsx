@@ -88,7 +88,9 @@ export function App() {
 
   // Layout Focus / Sidebars collassabili
   const [showLeftSidebar, setShowLeftSidebar] = useState(true);
-  const [showRightSidebar, setShowRightSidebar] = useState(true);
+  const [showRightSidebar, setShowRightSidebar] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1200 : true
+  );
 
   const [whispers, setWhispers] = useState<WhisperCard[]>([]);
   const [loadingWhispers, setLoadingWhispers] = useState(false);
@@ -860,12 +862,20 @@ export function App() {
   return (
     <div className="h-screen flex flex-col bg-[#07090f] text-slate-100 overflow-hidden">
       {/* Top Studio Header */}
-      <header className="h-12 shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 sm:px-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="min-h-12 shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 sm:px-4 py-1 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {session.role === 'dm' && (
             <button
-              onClick={() => setShowLeftSidebar((v) => !v)}
-              className={`rounded-lg border p-1.5 cursor-pointer ${
+              onClick={() =>
+                setShowLeftSidebar((v) => {
+                  const next = !v;
+                  if (next && typeof window !== 'undefined' && window.innerWidth < 1200) {
+                    setShowRightSidebar(false);
+                  }
+                  return next;
+                })
+              }
+              className={`rounded-lg border p-1.5 shrink-0 cursor-pointer ${
                 showLeftSidebar
                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                   : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
@@ -875,13 +885,13 @@ export function App() {
               <PanelLeft className="h-4 w-4" />
             </button>
           )}
-          <span className="font-display font-bold text-sm tracking-wide text-amber-300 truncate">
+          <span className="font-display font-bold text-sm tracking-wide text-amber-300 truncate min-w-0">
             {snapshot.campaign.title}
           </span>
-          <span className="hidden sm:inline rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+          <span className="hidden xl:inline shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
             Sessione {snapshot.campaign.currentSessionNumber}
           </span>
-          <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-950 px-2.5 py-0.5 text-[11px] text-slate-300">
+          <span className="hidden 2xl:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-800 bg-slate-950 px-2.5 py-0.5 text-[11px] text-slate-300">
             {session.role === 'dm' ? (
               <>
                 <Crown className="h-3 w-3 text-amber-400" /> Dungeon Master
@@ -894,7 +904,7 @@ export function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {session.role === 'dm' && (
             <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
               <button
@@ -1105,8 +1115,16 @@ export function App() {
           </div>
 
           <button
-            onClick={() => setShowRightSidebar((v) => !v)}
-            className={`rounded-lg border p-1.5 cursor-pointer ${
+            onClick={() =>
+              setShowRightSidebar((v) => {
+                const next = !v;
+                if (next && session.role === 'dm' && typeof window !== 'undefined' && window.innerWidth < 1200) {
+                  setShowLeftSidebar(false);
+                }
+                return next;
+              })
+            }
+            className={`rounded-lg border p-1.5 shrink-0 cursor-pointer ${
               showRightSidebar
                 ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                 : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
@@ -1548,6 +1566,7 @@ export function App() {
       </main>
 
       <BottomBar
+        role={session.role}
         micActive={micActive}
         micMode={micMode}
         isSpeaking={isSpeaking}

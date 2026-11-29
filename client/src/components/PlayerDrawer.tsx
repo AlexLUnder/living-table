@@ -441,14 +441,20 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
               Diario della Campagna
             </h3>
-            {events.map((ev) => (
-              <div
-                key={ev.id}
-                className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-200 leading-relaxed"
-              >
-                {ev.summary}
+            {events.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-400 leading-relaxed">
+                Nessun evento registrato nel diario della campagna. Le imprese e le tappe approvate dal DM compariranno qui.
               </div>
-            ))}
+            ) : (
+              events.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-200 leading-relaxed"
+                >
+                  {ev.summary}
+                </div>
+              ))
+            )}
           </div>
         )}
       </div>
