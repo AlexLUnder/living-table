@@ -1426,6 +1426,15 @@ app.get('/api/campaigns/:id/prep/auto-status', (req, res) => {
 
 app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
   const campaignId = Number(req.params.id);
+  const activeAuto = autoProgressByCampaign.get(campaignId);
+  if (activeAuto && !activeAuto.finished) {
+    res.status(409).json({
+      error: 'Preparazione automatica già in corso per questa campagna',
+      progress: activeAuto,
+    });
+    return;
+  }
+
   const documentId = Number(req.body?.documentId);
   const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
   const autoGenerateVisuals = req.body?.autoGenerateVisuals !== false;
