@@ -24,6 +24,7 @@ import type {
   SttProvider,
   TtsProvider,
 } from '../types';
+import { useI18n, type TKey } from '../i18n';
 
 interface AiSettingsModalProps {
   onClose: () => void;
@@ -32,9 +33,11 @@ interface AiSettingsModalProps {
 
 interface AiPreset {
   id: string;
+  /** Provider/product name, shown as is (used when there is no labelKey). */
   label: string;
+  labelKey?: TKey;
   badge: string;
-  description: string;
+  descriptionKey: TKey;
   aiMode: AiMode;
   llmProvider: LlmProvider;
   cloudLlmBaseUrl?: string;
@@ -58,7 +61,8 @@ const AI_PRESETS: AiPreset[] = [
     id: 'local',
     label: 'Locale (Ollama + FLUX)',
     badge: 'Self-Hosted',
-    description: 'Hardware locale (local server / GPU node / GPU di casa), privacy totale, zero costi API.',
+    labelKey: 'aiSettings.presetLocalLabel',
+    descriptionKey: 'aiSettings.presetLocalDescription',
     aiMode: 'local',
     llmProvider: 'local',
     imageProvider: 'local',
@@ -69,7 +73,7 @@ const AI_PRESETS: AiPreset[] = [
     id: 'gemini',
     label: 'Google Gemini',
     badge: 'Free / BYOK',
-    description: 'Chiave Google AI Studio (ottimo piano gratuito). Ideale per chi non ha GPU.',
+    descriptionKey: 'aiSettings.presetGeminiDescription',
     aiMode: 'cloud',
     llmProvider: 'cloud',
     cloudLlmBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -84,7 +88,7 @@ const AI_PRESETS: AiPreset[] = [
     id: 'openai',
     label: 'OpenAI All-in-One',
     badge: 'BYOK',
-    description: 'Una sola API key per testo, immagini, Whisper STT e voci TTS.',
+    descriptionKey: 'aiSettings.presetOpenaiDescription',
     aiMode: 'cloud',
     llmProvider: 'cloud',
     cloudLlmBaseUrl: 'https://api.openai.com/v1',
@@ -106,7 +110,8 @@ const AI_PRESETS: AiPreset[] = [
     id: 'groq',
     label: 'Groq (Veloce + Whisper)',
     badge: 'Ultra Fast',
-    description: 'Inferenza velocissima + trascrizione voce Whisper inclusa tramite API key Groq.',
+    labelKey: 'aiSettings.presetGroqLabel',
+    descriptionKey: 'aiSettings.presetGroqDescription',
     aiMode: 'cloud',
     llmProvider: 'cloud',
     cloudLlmBaseUrl: 'https://api.groq.com/openai/v1',
@@ -123,7 +128,7 @@ const AI_PRESETS: AiPreset[] = [
     id: 'openrouter',
     label: 'OpenRouter',
     badge: 'Multi-Model',
-    description: 'Accedi a Claude, Gemini, Llama o Mistral con un unico endpoint BYOK.',
+    descriptionKey: 'aiSettings.presetOpenrouterDescription',
     aiMode: 'cloud',
     llmProvider: 'cloud',
     cloudLlmBaseUrl: 'https://openrouter.ai/api/v1',
@@ -138,7 +143,8 @@ const AI_PRESETS: AiPreset[] = [
     id: 'none',
     label: 'Solo Tavolo (Senza AI)',
     badge: 'Zero Setup',
-    description: 'Mappe, Nebbia di Guerra, TV, audio, schede 5e e dadi senza alcuna AI.',
+    labelKey: 'aiSettings.presetNoneLabel',
+    descriptionKey: 'aiSettings.presetNoneDescription',
     aiMode: 'none',
     llmProvider: 'none',
     imageProvider: 'mock',
@@ -148,6 +154,7 @@ const AI_PRESETS: AiPreset[] = [
 ];
 
 export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSaved }) => {
+  const { t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -290,13 +297,13 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        setErrorMsg(err.error || `Errore test HTTP ${res.status}`);
+        setErrorMsg(err.error || t('aiSettings.testHttpError', { status: res.status }));
         return;
       }
       const data = (await res.json()) as { ok: boolean; latencyMs: number; detail: string };
       setTestResult(data);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore di rete');
+      setErrorMsg(err instanceof Error ? err.message : t('aiSettings.networkError'));
     } finally {
       setTesting(false);
     }
@@ -314,14 +321,14 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        setErrorMsg(err.error || `Errore salvataggio HTTP ${res.status}`);
+        setErrorMsg(err.error || t('aiSettings.saveHttpError', { status: res.status }));
         return;
       }
       const data = (await res.json()) as { settings: AiSettingsPublic; health: NodeHealth };
       onSaved(data.health);
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Errore di rete');
+      setErrorMsg(err instanceof Error ? err.message : t('aiSettings.networkError'));
     } finally {
       setSaving(false);
     }
@@ -337,9 +344,9 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
               <Sparkles className="h-4 w-4" />
             </span>
             <div>
-              <h2 className="font-display text-lg font-bold text-slate-50">Configurazione Motore AI</h2>
+              <h2 className="font-display text-lg font-bold text-slate-50">{t('aiSettings.title')}</h2>
               <p className="text-xs text-slate-400">
-                Usa la tua GPU locale (Ollama + FLUX), una API key Cloud (BYOK) oppure Solo Tavolo senza AI
+                {t('aiSettings.subtitle')}
               </p>
             </div>
           </div>
@@ -347,7 +354,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
             type="button"
             onClick={onClose}
             className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white cursor-pointer"
-            title="Chiudi"
+            title={t('common.close')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -357,14 +364,14 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
           <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
           {loading ? (
             <div className="py-12 flex items-center justify-center gap-2 text-slate-400">
-              <Loader2 className="h-4 w-4 animate-spin" /> Caricamento impostazioni...
+              <Loader2 className="h-4 w-4 animate-spin" /> {t('aiSettings.loadingSettings')}
             </div>
           ) : (
             <>
               {/* Presets */}
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300 mb-2">
-                  Preset Rapidi (1-Click)
+                  {t('aiSettings.quickPresets')}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {AI_PRESETS.map((p) => {
@@ -381,12 +388,12 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="font-semibold text-slate-100">{p.label}</span>
+                          <span className="font-semibold text-slate-100">{p.labelKey ? t(p.labelKey) : p.label}</span>
                           <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 border border-slate-800">
                             {p.badge}
                           </span>
                         </div>
-                        <p className="mt-1 text-[11px] text-slate-400 leading-snug">{p.description}</p>
+                        <p className="mt-1 text-[11px] text-slate-400 leading-snug">{t(p.descriptionKey)}</p>
                       </button>
                     );
                   })}
@@ -404,7 +411,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                     ) : (
                       <Server className="h-4 w-4 text-amber-400" />
                     )}
-                    <span>Testo &amp; Regia AI (LLM)</span>
+                    <span>{t('aiSettings.llmSection')}</span>
                   </div>
                   <select
                     value={llmProvider}
@@ -416,16 +423,16 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                     }}
                     className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                   >
-                    <option value="local">Locale (Ollama local server / GPU node)</option>
-                    <option value="cloud">Cloud API (OpenAI-Compatibile / BYOK)</option>
-                    <option value="none">Disattivato (Solo Tavolo)</option>
+                    <option value="local">{t('aiSettings.llmLocal')}</option>
+                    <option value="cloud">{t('aiSettings.llmCloud')}</option>
+                    <option value="none">{t('aiSettings.llmNone')}</option>
                   </select>
                 </div>
 
                 {llmProvider === 'cloud' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <label className="space-y-1">
-                      <span className="text-slate-400">Endpoint Base URL</span>
+                      <span className="text-slate-400">{t('aiSettings.baseUrl')}</span>
                       <input
                         type="url"
                         value={cloudLlmBaseUrl}
@@ -437,7 +444,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                     <label className="space-y-1">
                       <span className="text-slate-400 flex items-center justify-between">
                         <span className="inline-flex items-center gap-1">
-                          <KeyRound className="h-3 w-3 text-amber-400" /> API Key (BYOK)
+                          <KeyRound className="h-3 w-3 text-amber-400" /> {t('aiSettings.apiKeyByok')}
                         </span>
                         {hasLlmKey && !clearLlmKey && (
                           <button
@@ -448,7 +455,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                             }}
                             className="inline-flex items-center gap-1 text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
                           >
-                            <Trash2 className="h-3 w-3" /> Rimuovi ({llmKeyPreview})
+                            <Trash2 className="h-3 w-3" /> {t('aiSettings.removeKey', { preview: llmKeyPreview })}
                           </button>
                         )}
                       </span>
@@ -461,14 +468,14 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                         }}
                         placeholder={
                           hasLlmKey && !clearLlmKey
-                            ? `Salvata (${llmKeyPreview}) — lascia vuoto per mantenerla`
-                            : 'Incolla la tua API key (es. AIza... o sk-...)'
+                            ? t('aiSettings.keySavedPlaceholder', { preview: llmKeyPreview })
+                            : t('aiSettings.keyPastePlaceholder')
                         }
                         className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-100"
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-slate-400">Modello Fast Loop</span>
+                      <span className="text-slate-400">{t('aiSettings.fastModel')}</span>
                       <input
                         type="text"
                         value={cloudLlmFastModel}
@@ -478,7 +485,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-slate-400">Modello Heavy (AI Director &amp; Prep PDF)</span>
+                      <span className="text-slate-400">{t('aiSettings.heavyModel')}</span>
                       <input
                         type="text"
                         value={cloudLlmHeavyModel}
@@ -498,16 +505,16 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-100 inline-flex items-center gap-1.5">
-                        <Wand2 className="h-3.5 w-3.5 text-fuchsia-400" /> Immagini &amp; Mappe
+                        <Wand2 className="h-3.5 w-3.5 text-fuchsia-400" /> {t('aiSettings.imagesSection')}
                       </span>
                       <select
                         value={imageProvider}
                         onChange={(e) => setImageProvider(e.target.value as ImageProvider)}
                         className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
                       >
-                        <option value="local">Locale (FLUX / SVG)</option>
-                        <option value="cloud">Cloud Images API</option>
-                        <option value="mock">Segnaposto SVG rapidi (Gratis)</option>
+                        <option value="local">{t('aiSettings.imageLocal')}</option>
+                        <option value="cloud">{t('aiSettings.imageCloud')}</option>
+                        <option value="mock">{t('aiSettings.imageMock')}</option>
                       </select>
                     </div>
                     {imageProvider === 'cloud' && (
@@ -537,7 +544,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                             placeholder={
                               hasImageKey && !clearImageKey
                                 ? imageKeyPreview
-                                : 'Key (vuoto = LLM key se stesso host)'
+                                : t('aiSettings.imageKeyPlaceholder')
                             }
                             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
                           />
@@ -550,32 +557,32 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                   <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-100 inline-flex items-center gap-1.5">
-                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" /> Voce (STT &amp; TTS)
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" /> {t('aiSettings.voiceSection')}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Trascrizione Mic</span>
+                        <span className="text-[11px] text-slate-400">{t('aiSettings.sttLabel')}</span>
                         <select
                           value={sttProvider}
                           onChange={(e) => setSttProvider(e.target.value as SttProvider)}
                           className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
                         >
-                          <option value="local">Whisper Locale</option>
-                          <option value="cloud">Cloud Whisper API</option>
-                          <option value="none">Solo Chat / Testo</option>
+                          <option value="local">{t('aiSettings.sttLocal')}</option>
+                          <option value="cloud">{t('aiSettings.sttCloud')}</option>
+                          <option value="none">{t('aiSettings.sttNone')}</option>
                         </select>
                       </label>
                       <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Sintesi Vocale</span>
+                        <span className="text-[11px] text-slate-400">{t('aiSettings.ttsLabel')}</span>
                         <select
                           value={ttsProvider}
                           onChange={(e) => setTtsProvider(e.target.value as TtsProvider)}
                           className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
                         >
-                          <option value="local">Piper Locale</option>
-                          <option value="cloud">Cloud TTS API</option>
-                          <option value="browser">Browser IT (Gratis)</option>
+                          <option value="local">{t('aiSettings.ttsLocal')}</option>
+                          <option value="cloud">{t('aiSettings.ttsCloud')}</option>
+                          <option value="browser">{t('aiSettings.ttsBrowser')}</option>
                         </select>
                       </label>
                     </div>
@@ -595,7 +602,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                             type="password"
                             value={sttApiKeyInput}
                             onChange={(e) => setSttApiKeyInput(e.target.value)}
-                            placeholder={hasSttKey ? sttKeyPreview : 'STT Key (o LLM, stesso host)'}
+                            placeholder={hasSttKey ? sttKeyPreview : t('aiSettings.sttKeyPlaceholder')}
                             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                           />
                         )}
@@ -612,7 +619,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                               type="password"
                               value={ttsApiKeyInput}
                               onChange={(e) => setTtsApiKeyInput(e.target.value)}
-                              placeholder="TTS Key (o LLM, stesso host)"
+                              placeholder={t('aiSettings.ttsKeyPlaceholder')}
                               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                             />
                           </>
@@ -627,13 +634,13 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-[11px] text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
                   <Cpu className="h-3.5 w-3.5 text-slate-400" />
-                  Le chiavi API restano salvate esclusivamente nel tuo database SQLite locale.
+                  {t('aiSettings.keysStayLocal')}
                 </span>
                 <input
                   type="password"
                   value={dmPin}
                   onChange={(e) => setDmPin(e.target.value)}
-                  placeholder="PIN DM globale (se impostato)"
+                  placeholder={t('aiSettings.globalDmPinPlaceholder')}
                   className="w-44 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200"
                 />
               </div>
@@ -676,7 +683,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
               className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-3.5 py-2 font-semibold text-sky-200 disabled:opacity-50 cursor-pointer"
             >
               {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              Testa Connessione
+              {t('aiSettings.testConnection')}
             </button>
 
             <div className="flex items-center gap-2">
@@ -685,7 +692,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                 onClick={onClose}
                 className="rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 px-4 py-2 font-semibold text-slate-300 cursor-pointer"
               >
-                Annulla
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
@@ -693,7 +700,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 font-bold text-slate-950 disabled:opacity-50 cursor-pointer"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Salva e Applica
+                {t('aiSettings.saveAndApply')}
               </button>
             </div>
           </div>
