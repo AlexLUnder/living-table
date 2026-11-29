@@ -31,20 +31,24 @@ import { DM_PIN_MIN_LENGTH, config } from './config.js';
 import {
   PLAYER_EDITABLE_CHARACTER_FIELDS,
   ROUTE_POLICIES,
+  collectEntityRefs,
   isLocalMediaUrl,
   matchRoutePolicy,
   normalizeRoutePath,
   type CampaignTable,
   type RouteMatch,
 } from './authz.js';
-import { EXIT_CONFIG, parseTrustProxy } from './netConfig.js';
+import { withRandomSuffix } from './fileNames.js';
+import { EXIT_CONFIG, loopbackHostsAllowed, parseTrustProxy } from './netConfig.js';
 import {
   SESSION_COOKIE,
   clearSessionCookieHeader,
+  dmPinFingerprint,
   loadSessionSecret,
   newSessionPayload,
   readCookie,
   sessionCookieHeader,
+  sessionSecretError,
   signSession,
   verifySession,
   type SessionPayload,
@@ -60,6 +64,7 @@ import {
   advanceSessionNumber,
   assignCampaignItem,
   bringPartyToLocation,
+  bumpCampaignSessionEpoch,
   campaignHasOwnDmPin,
   commitPrepBundle,
   createCampaign,
@@ -92,6 +97,7 @@ import {
   getCampaignLanguage,
   getCampaignMonster,
   getCampaignJoinCode,
+  getCampaignSessionEpoch,
   getCampaignSnapshot,
   getCharacterBrief,
   getCharacterPortraitPath,
@@ -211,10 +217,22 @@ if (!trustProxyParsed.ok) {
 }
 const trustProxy = trustProxyParsed.value;
 
+// SESSION_SECRET impostata a mano: almeno 32 caratteri, altrimenti avvio rifiutato (B6).
+const secretError = sessionSecretError(config.sessionSecret);
+if (secretError) {
+  console.error(
+    `[Living Table] ${secretError}. Use a random value of at least 32 characters ` +
+      '(e.g. `openssl rand -hex 32`), or leave SESSION_SECRET empty to let the server generate one.'
+  );
+  process.exit(EXIT_CONFIG);
+}
+
 seedDefaultCampaignIfEmpty();
 ensureJoinCodes();
 
 const sessionSecret = loadSessionSecret(config.sessionSecret, config.dbPath);
+/** Impronta del DM_PIN in vigore: le sessioni DM firmate con un altro PIN non valgono più (B3). */
+const currentDmPinFp = dmPinFingerprint(sessionSecret, config.dmPin);
 
 type I18nVars = Record<string, string | number>;
 
@@ -245,23 +263,44 @@ if (!config.dmPin) {
 }
 const server = http.createServer(app);
 
-/** True se l'origine indicata è quella del server stesso o è in ALLOWED_ORIGINS. Nessuna Origin = ammessa. */
-function isOriginAllowed(origin: string | undefined, headers: http.IncomingHttpHeaders): boolean {
+/** True se il peer TCP è un proxy indicato in TRUST_PROXY (solo allora contano le intestazioni X-Forwarded-*). */
+function peerIsTrustedProxy(remoteAddress: string | undefined): boolean {
+  if (!trustProxy || !remoteAddress) return false;
+  const fn = app.get('trust proxy fn') as ((addr: string, i: number) => boolean) | undefined;
+  return typeof fn === 'function' && fn(remoteAddress, 0);
+}
+
+/** Host della richiesta: Host, più X-Forwarded-Host se la richiesta arriva da un proxy fidato. */
+function requestHosts(headers: http.IncomingHttpHeaders, remoteAddress: string | undefined): string[] {
+  const hosts = typeof headers.host === 'string' ? [headers.host] : [];
+  if (peerIsTrustedProxy(remoteAddress)) {
+    const fwd = headers['x-forwarded-host'];
+    hosts.push(...(Array.isArray(fwd) ? fwd : fwd ? fwd.split(',') : []).map((h) => h.trim()).filter(Boolean));
+  }
+  return hosts;
+}
+
+/**
+ * True se l'origine indicata è quella del server stesso (stesso host e porta dell'intestazione Host)
+ * o è in ALLOWED_ORIGINS. Nessuna Origin = ammessa.
+ */
+function isOriginAllowed(
+  origin: string | undefined,
+  headers: http.IncomingHttpHeaders,
+  remoteAddress: string | undefined
+): boolean {
   if (!origin) return true;
   const clean = origin.replace(/\/$/, '');
   if (config.allowedOrigins.includes(clean)) return true;
   let originHost: string;
   try {
-    originHost = new URL(clean).host.toLowerCase();
+    const url = new URL(clean);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    originHost = url.host.toLowerCase();
   } catch {
     return false;
   }
-  const hosts = [headers.host];
-  if (trustProxy) {
-    const fwd = headers['x-forwarded-host'];
-    hosts.push(...(Array.isArray(fwd) ? fwd : fwd ? fwd.split(',') : []));
-  }
-  return hosts.some((h) => typeof h === 'string' && h.trim().toLowerCase() === originHost);
+  return requestHosts(headers, remoteAddress).some((h) => h.trim().toLowerCase() === originHost);
 }
 
 const io = new SocketIOServer(server, {
@@ -269,7 +308,7 @@ const io = new SocketIOServer(server, {
   // l'origine viene controllata anche in allowRequest.
   ...(config.allowedOrigins.length ? { cors: { origin: config.allowedOrigins, credentials: true } } : {}),
   allowRequest: (req, callback) => {
-    callback(null, isOriginAllowed(req.headers.origin, req.headers));
+    callback(null, isOriginAllowed(req.headers.origin, req.headers, req.socket.remoteAddress));
   },
 });
 
@@ -286,18 +325,40 @@ for (const sub of ['music', 'ambience', 'sfx']) {
 // --- Sessioni e autorizzazione ---
 const sessionCache = new WeakMap<express.Request, SessionPayload | null>();
 
-/** Sessione valida della richiesta (cookie lt_session firmato e non scaduto), altrimenti null. */
+/**
+ * Revoca (B3): una sessione DM vale solo con l'impronta del DM_PIN in vigore; una sessione giocatore/TV
+ * solo se la sua epoca non è più vecchia di quella della campagna (e la campagna esiste ancora).
+ */
+function sessionNotRevoked(s: SessionPayload): boolean {
+  if (s.role === 'dm') return s.pinFp === currentDmPinFp;
+  const epoch = getCampaignSessionEpoch(s.campaignId ?? 0);
+  return epoch !== null && (s.epoch ?? 0) >= epoch;
+}
+
+/** Verifica un cookie di sessione: firma, forma, scadenza e revoca. */
+function verifySessionCookie(cookieHeader: string | undefined): SessionPayload | null {
+  const s = verifySession(readCookie(cookieHeader, SESSION_COOKIE), sessionSecret);
+  return s && sessionNotRevoked(s) ? s : null;
+}
+
+/** Sessione valida della richiesta (cookie lt_session firmato, non scaduto e non revocato), altrimenti null. */
 function getSession(req: express.Request): SessionPayload | null {
   if (sessionCache.has(req)) return sessionCache.get(req) ?? null;
-  const s = verifySession(readCookie(req.headers.cookie, SESSION_COOKIE), sessionSecret);
+  const s = verifySessionCookie(req.headers.cookie);
   sessionCache.set(req, s);
   return s;
 }
 
+/** Firma e invia la sessione, con l'impronta del DM_PIN (DM) o l'epoca attuale della campagna (giocatore/TV). */
 function issueSession(req: express.Request, res: express.Response, payload: SessionPayload): void {
-  const maxAge = payload.exp - Math.floor(Date.now() / 1000);
-  res.append('Set-Cookie', sessionCookieHeader(signSession(payload, sessionSecret), maxAge, req.secure));
-  sessionCache.set(req, payload);
+  const stamped: SessionPayload =
+    payload.role === 'dm'
+      ? { ...payload, pinFp: currentDmPinFp, epoch: undefined }
+      : { ...payload, pinFp: undefined, epoch: getCampaignSessionEpoch(payload.campaignId ?? 0) ?? 0 };
+  for (const k of ['pinFp', 'epoch'] as const) if (stamped[k] === undefined) delete stamped[k];
+  const maxAge = stamped.exp - Math.floor(Date.now() / 1000);
+  res.append('Set-Cookie', sessionCookieHeader(signSession(stamped, sessionSecret), maxAge, req.secure));
+  sessionCache.set(req, stamped);
 }
 
 function publicSessionInfo(s: SessionPayload | null) {
@@ -341,11 +402,40 @@ function sendAuthError(req: express.Request, res: express.Response, status: 401 
   res.status(status).json({ error: ht(req, key), code });
 }
 
+/**
+ * Id secondari della richiesta (B1): ogni entità esistente deve stare nella campagna della richiesta
+ * (o, senza campagna nella regola, in quella della sessione giocatore) e, per il DM, in una campagna
+ * sbloccata. Ritorna false se la risposta 403 è già stata inviata.
+ */
+function checkEntityRefs(
+  req: express.Request,
+  res: express.Response,
+  match: RouteMatch | null,
+  session: SessionPayload,
+  campaignId: number | null
+): boolean {
+  const refs = collectEntityRefs(match?.policy ?? null, match?.params ?? [], req.body, req.query as Record<string, unknown>);
+  for (const ref of refs) {
+    const real = getTableRowCampaignId(ref.table, ref.id);
+    if (real === null) continue; // Entità inesistente: ci pensa il gestore (404).
+    const expected = session.role === 'dm' ? campaignId : (campaignId ?? session.campaignId ?? null);
+    if (expected !== null && real !== expected) {
+      sendAuthError(req, res, 403, 'err.entityOtherCampaign', 'entity_other_campaign');
+      return false;
+    }
+    if (session.role === 'dm' && !dmCampaignUnlocked(session, real)) {
+      sendAuthError(req, res, 403, 'err.campaignLocked', 'campaign_locked');
+      return false;
+    }
+  }
+  return true;
+}
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // Richieste che modificano dati da un'altra origine: rifiutate (oltre a SameSite=Strict sul cookie).
 app.use((req, res, next) => {
-  if (!SAFE_METHODS.has(req.method) && !isOriginAllowed(req.headers.origin, req.headers)) {
+  if (!SAFE_METHODS.has(req.method) && !isOriginAllowed(req.headers.origin, req.headers, req.socket.remoteAddress)) {
     sendAuthError(req, res, 403, 'err.originNotAllowed', 'origin_not_allowed');
     return;
   }
@@ -387,6 +477,7 @@ app.use((req, res, next) => {
       sendAuthError(req, res, 403, 'err.otherCampaign', 'other_campaign');
       return;
     }
+    if (!checkEntityRefs(req, res, match, session, campaignId)) return;
     next();
     return;
   }
@@ -394,6 +485,7 @@ app.use((req, res, next) => {
     sendAuthError(req, res, 403, 'err.campaignLocked', 'campaign_locked');
     return;
   }
+  if (!checkEntityRefs(req, res, match, session, campaignId)) return;
   next();
 });
 
@@ -465,7 +557,7 @@ const CAMPAIGN_ID_TABLES = {
   plot_threads: 'plot_threads',
   campaign_monsters: 'campaign_monsters',
   campaign_items: 'campaign_items',
-  session_beats: 'session_beats',
+  session_beats: 'session_plans',
   combat_entries: 'combat_entries',
   map_tokens: 'map_tokens',
 } as const;
@@ -618,6 +710,16 @@ function isLoopbackRequest(req: express.Request): boolean {
 }
 
 /**
+ * Regola «loopback senza PIN» (unico punto in cui si applica): indirizzo loopback E intestazione Host
+ * (più X-Forwarded-Host da un proxy fidato) e Origin, se presente, con un nome locale (localhost,
+ * 127.0.0.1, [::1]) o in ALLOWED_HOSTS. Ferma il DNS rebinding e i tunnel locali con un altro nome (M1).
+ */
+function loopbackDmAllowed(req: express.Request): boolean {
+  if (!isLoopbackRequest(req)) return false;
+  return loopbackHostsAllowed(requestHosts(req.headers, req.socket.remoteAddress), req.headers.origin, config.allowedHosts);
+}
+
+/**
  * Limitatore PIN: 429 se questo IP (o /64 IPv6) è bloccato; se il tetto globale è superato, le
  * verifiche passano una alla volta da una coda limitata (coda piena = 429).
  * Ritorna false se la risposta 429 è già stata inviata.
@@ -643,7 +745,7 @@ async function passPinLimiter(scope: PinScope, req: express.Request, res: expres
 /** Come si ottiene una sessione DM su questo server, vista dalla richiesta. */
 function dmLoginMode(req: express.Request): 'pin' | 'loopback' | 'disabled' {
   if (config.dmPin) return 'pin';
-  return isLoopbackRequest(req) ? 'loopback' : 'disabled';
+  return loopbackDmAllowed(req) ? 'loopback' : 'disabled';
 }
 
 // --- Autenticazione: sessione DM (PIN globale), giocatori e TV (codice di accesso) ---
@@ -652,7 +754,7 @@ app.post('/api/auth/dm', asyncRoute(async (req, res) => {
   const keepUnlocked = previous?.role === 'dm' ? previous.dmUnlocked : undefined;
   if (!config.dmPin) {
     // Senza DM_PIN (o con un PIN troppo corto): sessione DM solo dalla macchina stessa.
-    if (!isLoopbackRequest(req)) {
+    if (!loopbackDmAllowed(req)) {
       sendAuthError(req, res, 403, 'err.dmLoginLoopbackOnly', 'dm_loopback_only');
       return;
     }
@@ -1226,8 +1328,10 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
     return;
   }
   pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.mapUpload'));
-  const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
-  const filename = `map_upload_${locationId}_${Date.now()}${ext}`;
+  const rawExt = path.extname(req.file.originalname).toLowerCase();
+  const ext = /^\.[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : '.png';
+  // Suffisso casuale: il nome non si ricava dal luogo e dall'ora (B4).
+  const filename = `${withRandomSuffix(`map_upload_${locationId}_${Date.now()}`)}${ext}`;
   fs.writeFileSync(path.join(config.generatedDir, filename), req.file.buffer);
   const mapImageUrl = `/generated/${filename}`;
   const snapBefore = getCampaignSnapshot(existingCampId, 'dm');
@@ -1887,6 +1991,31 @@ app.post('/api/campaigns/:id/sessions/advance', (req, res) => {
   res.json({ campaign: camp });
 });
 
+/** Chiude i socket giocatore/TV della campagna (dopo una revoca delle sessioni). */
+function disconnectTableSockets(campaignId: number): number {
+  let closed = 0;
+  for (const s of io.of('/').sockets.values()) {
+    const sess = s.data.session as SessionPayload | undefined;
+    if (!sess || sess.role === 'dm' || sess.campaignId !== campaignId) continue;
+    s.emit('auth:error', { code: 'session_revoked' });
+    s.disconnect(true);
+    closed += 1;
+  }
+  return closed;
+}
+
+// «Fai uscire tutti»: le sessioni giocatore/TV della campagna non valgono più (B3). Il DM resta dentro.
+app.post('/api/campaigns/:id/sessions/revoke', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const sessionEpoch = bumpCampaignSessionEpoch(campaignId);
+  if (sessionEpoch === null) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  const disconnected = disconnectTableSockets(campaignId);
+  res.json({ ok: true, sessionEpoch, disconnected });
+});
+
 // --- Local TTS ---
 app.post('/api/tts/speak', asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
@@ -2461,7 +2590,7 @@ app.post('/api/campaigns/:id/prep/monsters/:monsterId/spawn', (req, res) => {
   const campaignId = Number(req.params.id);
   const m = getCampaignMonster(Number(req.params.monsterId));
   const camp = getCampaign(campaignId);
-  if (!m || !camp) {
+  if (!m || !camp || m.campaignId !== campaignId) {
     res.status(404).json({ error: ht(req, 'err.monsterOrCampaignNotFound') });
     return;
   }
@@ -2646,10 +2775,10 @@ app.delete('/api/prep/beats/:id', (req, res) => {
   res.json({ ok });
 });
 
-app.post('/api/campaigns/:id/prep/beats/:id/activate', (req, res) => {
+app.post('/api/campaigns/:id/prep/beats/:beatId/activate', (req, res) => {
   const campaignId = Number(req.params.id);
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.beatActivated'));
-  const beat = activateSessionBeat(campaignId, Number(req.params.id));
+  const beat = activateSessionBeat(campaignId, Number(req.params.beatId));
   if (!beat) {
     res.status(404).json({ error: ht(req, 'err.beatNotFound') });
     return;
@@ -2949,6 +3078,11 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
     : ownPc?.name ?? tr(language, 'pc.defaultPlayer');
   const senderRole: Role = isDm && req.body?.role === 'dm' ? 'dm' : 'player';
   const characterId = isDm ? (req.body?.characterId ? Number(req.body.characterId) : null) : ownPc?.id ?? null;
+  if (isDm && characterId !== null && getCharacterBrief(characterId)?.campaignId !== campaignId) {
+    // Personaggio di un'altra campagna (o inesistente): non si attribuisce il messaggio (B1).
+    sendAuthError(req, res, 403, 'err.entityOtherCampaign', 'entity_other_campaign');
+    return;
+  }
   const deviceId = String(req.body?.deviceId ?? `${senderRole}-${speakerName}`);
   const startedAt = Number(req.body?.startedAt ?? 0);
   const endedAt = Number(req.body?.endedAt ?? 0);
@@ -3083,7 +3217,7 @@ const presenceByCampaign = new Map<number, Map<string, { displayName: string; ro
 
 // Connessione socket solo con un cookie di sessione valido nel handshake.
 io.use((socket, next) => {
-  const session = verifySession(readCookie(socket.request.headers.cookie, SESSION_COOKIE), sessionSecret);
+  const session = verifySessionCookie(socket.request.headers.cookie);
   if (!session) {
     next(new Error('unauthorized'));
     return;
@@ -3131,9 +3265,10 @@ io.on('connection', (socket) => {
       let characterId: number | null;
       let displayName: string;
       if (session.role === 'dm') {
-        // Il DM può aprire la propria cabina, la TV o l'anteprima giocatore di qualsiasi campagna.
+        // Il DM può aprire la propria cabina, la TV o l'anteprima giocatore di qualsiasi campagna sbloccata:
+        // in una campagna con PIN proprio non sbloccata non entra in nessun ruolo (niente sbirciate da player/TV).
         role = payload.role === 'dm' ? 'dm' : payload.role === 'tv' ? 'tv' : 'player';
-        if (role === 'dm' && !dmCampaignUnlocked(session, campaignId)) {
+        if (!dmCampaignUnlocked(session, campaignId)) {
           socket.emit('auth:error', { code: 'campaign_locked' });
           return;
         }

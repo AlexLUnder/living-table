@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
+import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import type { AudioMusic } from '../types.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
@@ -565,7 +566,7 @@ async function generateViaOpenAiCompat(
 
 export async function generateSceneImage(req: VisualGenRequest): Promise<string> {
   fs.mkdirSync(config.generatedDir, { recursive: true });
-  const id = `${req.kind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const id = withRandomSuffix(`${req.kind}_${Date.now()}`);
   const rt = getAiRuntimeSettings();
 
   if (rt.imageProvider === 'mock') {

@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractImages, extractText, getDocumentProxy } from 'unpdf';
+import { withRandomSuffix } from '../fileNames.js';
 import type { ExtractedDocImage } from '../types.js';
 
 type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
@@ -56,7 +56,7 @@ async function extractPdfImagesFromProxy(
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
 
-        const filename = `pdf_${Date.now()}_${page}_${crypto.randomBytes(2).toString('hex')}.png`;
+        const filename = `${withRandomSuffix(`pdf_${Date.now()}_${page}`)}.png`;
         const outPath = path.join(generatedDir, filename);
         fs.writeFileSync(outPath, Buffer.from(img.data));
         results.push({

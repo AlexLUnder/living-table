@@ -121,6 +121,7 @@ export const ROUTE_POLICIES: RoutePolicy[] = [
   { method: 'POST', path: '/api/campaigns/:id/combat/add', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/sessions/recap', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/sessions/advance', access: 'dm', campaign: C },
+  { method: 'POST', path: '/api/campaigns/:id/sessions/revoke', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/tts/speak', access: 'dm', campaign: { from: 'body' } },
   { method: 'POST', path: '/api/campaigns/:id/prep/documents', access: 'dm', campaign: C },
   { method: 'GET', path: '/api/prep/documents/:docId/chunks', access: 'dm', campaign: row('source_documents') },
@@ -195,6 +196,114 @@ export function matchRoutePolicy(method: string, urlPath: string): RouteMatch | 
     if (ok) return { policy, params };
   }
   return null;
+}
+
+/**
+ * Id secondari di entità (corpo, query, parametri del percorso) e tabella da cui risalire alla loro
+ * campagna: ognuno deve appartenere alla stessa campagna della richiesta (B1).
+ */
+export const ENTITY_ID_FIELDS: Readonly<Record<string, CampaignTable>> = {
+  characterId: 'characters',
+  npcId: 'npcs',
+  monsterId: 'campaign_monsters',
+  itemId: 'campaign_items',
+  locationId: 'locations',
+  tokenId: 'map_tokens',
+  beatId: 'session_plans',
+  threadId: 'plot_threads',
+  railId: 'sacred_rails',
+  relationId: 'entity_relations',
+  proposalId: 'pending_proposals',
+  documentId: 'source_documents',
+  sourceDocId: 'source_documents',
+  docId: 'source_documents',
+  chunkId: 'source_chunks',
+};
+
+/** `entityType` + `entityId` (token, ritratti, cast di scena). */
+const ENTITY_TYPE_TABLES: Readonly<Record<string, CampaignTable>> = {
+  pc: 'characters',
+  npc: 'npcs',
+  monster: 'campaign_monsters',
+  item: 'campaign_items',
+};
+
+/** Elenchi di id nel corpo. */
+const ENTITY_ID_ARRAYS: Readonly<Record<string, CampaignTable>> = {
+  targetCharacterIds: 'characters',
+};
+
+export interface EntityRef {
+  field: string;
+  table: CampaignTable;
+  id: number;
+}
+
+function toEntityId(v: unknown): number | null {
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  if (typeof v === 'string' && !/^\d{1,15}$/.test(v.trim())) return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function pushTyped(out: EntityRef[], field: string, obj: Record<string, unknown>): void {
+  const table = typeof obj.entityType === 'string' ? ENTITY_TYPE_TABLES[obj.entityType] : undefined;
+  const id = toEntityId(obj.entityId);
+  if (table && id !== null) out.push({ field, table, id });
+}
+
+/**
+ * Tutti gli id secondari di entità della richiesta: parametri del percorso con nome noto (escluso
+ * quello da cui la regola ricava la campagna), campi noti del corpo e della query, `entityType`/
+ * `entityId`, `sceneCast[]` e gli elenchi di id.
+ */
+export function collectEntityRefs(
+  policy: RoutePolicy | null,
+  params: string[],
+  body: unknown,
+  query: Record<string, unknown> = {}
+): EntityRef[] {
+  const out: EntityRef[] = [];
+  if (policy) {
+    const names = policy.path
+      .split('/')
+      .filter((seg) => seg.startsWith(':'))
+      .map((seg) => seg.slice(1));
+    names.forEach((name, i) => {
+      const src = policy.campaign;
+      if (src && src.from !== 'body' && src.index === i) return;
+      const table = ENTITY_ID_FIELDS[name];
+      const id = toEntityId(params[i]);
+      if (table && id !== null) out.push({ field: `:${name}`, table, id });
+    });
+  }
+  for (const [source, obj] of [
+    ['body', body],
+    ['query', query],
+  ] as const) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    const rec = obj as Record<string, unknown>;
+    for (const [field, table] of Object.entries(ENTITY_ID_FIELDS)) {
+      const id = toEntityId(rec[field]);
+      if (id !== null) out.push({ field: `${source}.${field}`, table, id });
+    }
+    if (source !== 'body') continue;
+    pushTyped(out, 'body.entityId', rec);
+    if (Array.isArray(rec.sceneCast)) {
+      for (const actor of rec.sceneCast) {
+        if (actor && typeof actor === 'object') pushTyped(out, 'body.sceneCast', actor as Record<string, unknown>);
+      }
+    }
+    for (const [field, table] of Object.entries(ENTITY_ID_ARRAYS)) {
+      const list = rec[field];
+      if (!Array.isArray(list)) continue;
+      for (const v of list.slice(0, 200)) {
+        const id = toEntityId(v);
+        if (id !== null) out.push({ field: `body.${field}`, table, id });
+      }
+    }
+  }
+  return out;
 }
 
 /** Campi della scheda che un giocatore può modificare sul proprio personaggio (come nella UI). */

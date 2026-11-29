@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import path from 'node:path';
+import { parseAllowedHosts } from './netConfig.js';
 import type { Language } from './types.js';
 
 /** Lunghezza minima di DM_PIN: un valore più corto viene trattato come non impostato. */
@@ -21,6 +22,8 @@ export const config = {
     .split(',')
     .map((o) => o.trim().replace(/\/$/, ''))
     .filter(Boolean),
+  // Nomi host (senza porta) ammessi, oltre a localhost/127.0.0.1/[::1], per il login DM senza PIN.
+  allowedHosts: parseAllowedHosts(process.env.ALLOWED_HOSTS ?? ''),
   // 'loopback' oppure un elenco di IP/CIDR (validato all'avvio). Vuoto = non fidarsi di X-Forwarded-For.
   trustProxy: (process.env.TRUST_PROXY ?? '').trim(),
   // Lingua delle nuove campagne e della campagna demo iniziale: 'it' | 'en' (valori non validi -> 'en').

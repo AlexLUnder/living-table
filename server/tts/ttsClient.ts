@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
+import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { getAiRuntimeSettings, resolveEffectiveKey } from '../ai/runtimeConfig.js';
 import type { Language, TtsPlayEvent } from '../types.js';
@@ -119,7 +120,7 @@ export async function synthesizeSpeech(params: {
         if (buf.length > 500) {
           fs.mkdirSync(config.generatedDir, { recursive: true });
           const ext = contentType.includes('mpeg') || isCloud ? 'mp3' : 'wav';
-          const filename = `tts_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
+          const filename = `${withRandomSuffix(`tts_${Date.now()}`)}.${ext}`;
           fs.writeFileSync(path.join(config.generatedDir, filename), buf);
           return {
             id,

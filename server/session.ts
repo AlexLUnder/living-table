@@ -18,8 +18,21 @@ export interface SessionPayload {
   characterId?: number;
   /** Campagne con PIN proprio sbloccate dal DM in questa sessione. */
   dmUnlocked?: number[];
+  /** DM: impronta del DM_PIN in vigore alla firma (cambiare DM_PIN fa uscire tutti i DM). */
+  pinFp?: string;
+  /** Giocatore/TV: epoca delle sessioni della campagna alla firma («fai uscire tutti» la incrementa). */
+  epoch?: number;
   iat: number;
   exp: number;
+}
+
+/** Lunghezza minima di SESSION_SECRET impostata a mano (un segreto corto si trova per forza bruta). */
+export const SESSION_SECRET_MIN_LENGTH = 32;
+
+/** Errore di configurazione se SESSION_SECRET è impostata ma troppo corta; null se va bene (o è vuota). */
+export function sessionSecretError(envSecret: string): string | null {
+  if (!envSecret || envSecret.length >= SESSION_SECRET_MIN_LENGTH) return null;
+  return `SESSION_SECRET is too short (${envSecret.length} characters, at least ${SESSION_SECRET_MIN_LENGTH} required)`;
 }
 
 /**
@@ -27,6 +40,8 @@ export interface SessionPayload {
  * salvati in `<cartella del database>/session-secret` (permessi 0600).
  */
 export function loadSessionSecret(envSecret: string, dbPath: string): Buffer {
+  const err = sessionSecretError(envSecret);
+  if (err) throw new Error(err);
   if (envSecret) return Buffer.from(envSecret, 'utf8');
   const file = path.join(path.dirname(dbPath), 'session-secret');
   try {
@@ -52,6 +67,18 @@ function b64url(buf: Buffer): string {
 
 function hmac(secret: Buffer, data: string): Buffer {
   return crypto.createHmac('sha256', secret).update(data).digest();
+}
+
+/** Marcatore dell'impronta quando DM_PIN non è impostato (solo loopback). */
+export const NO_DM_PIN_FINGERPRINT = 'nopin';
+
+/**
+ * Impronta breve del DM_PIN legata al segreto di sessione: i primi 9 byte di un HMAC, in base64url.
+ * Non rivela il PIN (serve il segreto) e cambia quando cambia il PIN.
+ */
+export function dmPinFingerprint(secret: Buffer, dmPin: string): string {
+  if (!dmPin) return NO_DM_PIN_FINGERPRINT;
+  return b64url(hmac(secret, `dm-pin:${dmPin}`).subarray(0, 9));
 }
 
 export function signSession(payload: SessionPayload, secret: Buffer): string {
@@ -86,11 +113,15 @@ export function verifySession(token: string | undefined, secret: Buffer, nowSec 
   if (p.campaignId !== undefined && !isPositiveInt(p.campaignId)) return null;
   if (p.characterId !== undefined && !isPositiveInt(p.characterId)) return null;
   if (p.dmUnlocked !== undefined && (!Array.isArray(p.dmUnlocked) || !p.dmUnlocked.every(isPositiveInt))) return null;
+  if (p.pinFp !== undefined && (typeof p.pinFp !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(p.pinFp))) return null;
+  if (p.epoch !== undefined && (typeof p.epoch !== 'number' || !Number.isInteger(p.epoch) || p.epoch < 0)) return null;
   return {
     role: p.role,
     ...(p.campaignId !== undefined ? { campaignId: p.campaignId as number } : {}),
     ...(p.characterId !== undefined ? { characterId: p.characterId as number } : {}),
     ...(p.dmUnlocked !== undefined ? { dmUnlocked: p.dmUnlocked as number[] } : {}),
+    ...(p.pinFp !== undefined ? { pinFp: p.pinFp as string } : {}),
+    ...(p.epoch !== undefined ? { epoch: p.epoch as number } : {}),
     iat: p.iat,
     exp: p.exp,
   };
@@ -116,7 +147,7 @@ export function readCookie(header: string | undefined, name: string): string | u
 
 export function newSessionPayload(
   role: SessionRole,
-  fields: { campaignId?: number; characterId?: number; dmUnlocked?: number[] } = {},
+  fields: { campaignId?: number; characterId?: number; dmUnlocked?: number[]; pinFp?: string; epoch?: number } = {},
   nowSec = Math.floor(Date.now() / 1000)
 ): SessionPayload {
   const ttl = role === 'dm' ? DM_SESSION_TTL_SEC : TABLE_SESSION_TTL_SEC;
@@ -125,6 +156,8 @@ export function newSessionPayload(
     ...(fields.campaignId !== undefined ? { campaignId: fields.campaignId } : {}),
     ...(fields.characterId !== undefined ? { characterId: fields.characterId } : {}),
     ...(fields.dmUnlocked?.length ? { dmUnlocked: fields.dmUnlocked } : {}),
+    ...(fields.pinFp !== undefined ? { pinFp: fields.pinFp } : {}),
+    ...(fields.epoch !== undefined ? { epoch: fields.epoch } : {}),
     iat: nowSec,
     exp: nowSec + ttl,
   };

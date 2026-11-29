@@ -362,6 +362,8 @@ ensureColumn('campaigns', 'secondary_ambience', "TEXT NOT NULL DEFAULT 'none'");
 ensureColumn('campaigns', 'language', "TEXT NOT NULL DEFAULT 'it'");
 // Codice di accesso al tavolo per giocatori e TV (generato all'avvio per le campagne che non lo hanno).
 ensureColumn('campaigns', 'join_code', "TEXT NOT NULL DEFAULT ''");
+// Epoca delle sessioni giocatore/TV: «fai uscire tutti» la incrementa e le sessioni più vecchie decadono.
+ensureColumn('campaigns', 'session_epoch', 'INTEGER NOT NULL DEFAULT 0');
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -954,6 +956,19 @@ export function regenerateCampaignJoinCode(campaignId: number): string | null {
   return res.changes > 0 ? code : null;
 }
 
+/** Epoca attuale delle sessioni giocatore/TV della campagna (null se la campagna non esiste). */
+export function getCampaignSessionEpoch(campaignId: number): number | null {
+  if (!Number.isInteger(campaignId) || campaignId <= 0) return null;
+  const row = db.prepare('SELECT session_epoch FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  return row ? Number(row.session_epoch ?? 0) : null;
+}
+
+/** Incrementa l'epoca: tutte le sessioni giocatore/TV già emesse per la campagna smettono di valere. */
+export function bumpCampaignSessionEpoch(campaignId: number): number | null {
+  const res = db.prepare('UPDATE campaigns SET session_epoch = session_epoch + 1 WHERE id = ?').run(campaignId);
+  return res.changes > 0 ? getCampaignSessionEpoch(campaignId) : null;
+}
+
 export interface LobbyCharacter {
   id: number;
   name: string;
@@ -1176,9 +1191,11 @@ export function getCampaignSnapshot(
     campaignItems,
     entityRelations,
     sessionPlanBeats,
-    plotThreads,
+    // Pianificazione del DM: i binari sacri solo al DM; le trame anche ai giocatori, che le vedono nel
+    // World Graph (titolo, descrizione, urgenza, stato, collegamenti); la TV non le mostra (B2).
+    plotThreads: role === 'tv' ? [] : plotThreads,
     canonicalEvents,
-    sacredRails,
+    sacredRails: includeSecrets ? sacredRails : [],
     pendingProposals,
     messages,
     ...(includeSecrets ? { history: getHistoryInfo(campaignId) } : {}),
@@ -2540,7 +2557,8 @@ export function createCampaignItem(
 export function assignCampaignItem(itemId: number, characterId: number): CampaignItem | null {
   const row = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(itemId) as Row | undefined;
   const charRow = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
-  if (!row || !charRow) return null;
+  // Oggetto e personaggio della stessa campagna, mai incrociati tra campagne (B1).
+  if (!row || !charRow || Number(row.campaign_id) !== Number(charRow.campaign_id)) return null;
 
   const inv = parseJson<string[]>(charRow.inventory_json, []);
   const itemName = String(row.name);
