@@ -31,7 +31,7 @@ const I18N = {
     'hero.pill2': 'Phone & Tablet Ready',
     'hero.pill3': 'Cloud BYOK (Gemini / OpenAI / Groq)',
     'hero.pill4': '100% Local or Table Only',
-    'hero.videoTitle': 'Real walkthrough — Le Ombre di Valdris',
+    'hero.videoTitle': 'Real walkthrough — The Shadows of Valdris',
     'hero.videoFallback': 'Your browser does not support HTML5 video.',
     'views.eyebrow': 'Built for every role at the table',
     'views.title': 'Four views, synced in real time',
@@ -277,24 +277,24 @@ const VIEWS = {
   dm: {
     key: 'view.dm',
     shots: [
-      { key: 'shot1', src: 'assets/dm-scene.webp' },
-      { key: 'shot2', src: 'assets/dm-map.webp' },
+      { key: 'shot1', src: 'assets/dm-scene.webp', srcEn: 'assets/en/dm-scene.webp' },
+      { key: 'shot2', src: 'assets/dm-map.webp', srcEn: 'assets/en/dm-map.webp' },
     ],
   },
   tv: {
     key: 'view.tv',
     shots: [
-      { key: 'shot1', src: 'assets/tv-scene.webp' },
-      { key: 'shot2', src: 'assets/tv-map.webp' },
+      { key: 'shot1', src: 'assets/tv-scene.webp', srcEn: 'assets/en/tv-scene.webp' },
+      { key: 'shot2', src: 'assets/tv-map.webp', srcEn: 'assets/en/tv-map.webp' },
     ],
   },
   'player-desktop': {
     key: 'view.playerDesktop',
-    shots: [{ key: 'shot1', src: 'assets/player-desktop.webp' }],
+    shots: [{ key: 'shot1', src: 'assets/player-desktop.webp', srcEn: 'assets/en/player-desktop.webp' }],
   },
   'player-mobile': {
     key: 'view.playerMobile',
-    shots: [{ key: 'shot1', src: 'assets/player-mobile.webp', mobile: true }],
+    shots: [{ key: 'shot1', src: 'assets/player-mobile.webp', srcEn: 'assets/en/player-mobile.webp', mobile: true }],
   },
 };
 
@@ -539,7 +539,8 @@ if (copyBtn && codeOut) {
 document.querySelectorAll('[data-zoomable-href]').forEach((link) => {
   link.addEventListener('click', (e) => {
     e.preventDefault();
-    const href = link.getAttribute('data-zoomable-href');
+    const href =
+      link.getAttribute(`data-zoomable-href-${currentLang}`) || link.getAttribute('data-zoomable-href');
     if (href) openLightbox(href, link.textContent || 'Living Table');
   });
 });

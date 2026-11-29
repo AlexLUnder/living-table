@@ -96,16 +96,17 @@
           <span class="dot red"></span>
           <span class="dot amber"></span>
           <span class="dot green"></span>
-          <span class="chrome-title" data-i18n="hero.videoTitle">Real walkthrough — Le Ombre di Valdris</span>
+          <span class="chrome-title" data-i18n="hero.videoTitle">Real walkthrough — The Shadows of Valdris</span>
         </div>
         <video
           controls
           preload="metadata"
-          poster="assets/dm-scene.webp"
+          poster="assets/en/dm-scene.webp"
+          data-poster-it="assets/dm-scene.webp"
           playsinline
           class="demo-video"
         >
-          <source src="assets/walkthrough.mp4" type="video/mp4" />
+          <source src="assets/en/walkthrough.mp4" data-src-it="assets/walkthrough.mp4" type="video/mp4" />
           <span data-i18n="hero.videoFallback">Your browser does not support HTML5 video.</span>
         </video>
       </div>
@@ -138,7 +139,8 @@
         <div class="view-media" id="view-media-box">
           <!-- Populated cleanly via JS -->
           <img
-            src="assets/dm-scene.webp"
+            src="assets/en/dm-scene.webp"
+            data-src-it="assets/dm-scene.webp"
             alt="DM Booth in Living Table, scene and cast"
             class="stage-img"
             data-zoomable
@@ -303,7 +305,7 @@ npm run dev</code></pre>
     <div class="container footer-inner">
       <span data-i18n-html="footer.brand"><strong>Living Table</strong> — AI Co-DM Studio</span>
       <div class="footer-links">
-        <a href="assets/lobby.webp" data-zoomable-href="assets/lobby.webp" data-i18n="footer.lobby">Lobby Preview</a>
+        <a href="assets/en/lobby.webp" data-zoomable-href="assets/en/lobby.webp" data-zoomable-href-it="assets/lobby.webp" data-i18n="footer.lobby">Lobby Preview</a>
         <a href="https://github.com/AlexLUnder/living-table" target="_blank" rel="noopener noreferrer" data-i18n="footer.repo">GitHub Repository</a>
       </div>
       <p class="footer-legal" data-i18n-html="footer.legal">Code licensed under the <a href="https://github.com/AlexLUnder/living-table/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a> license. Living Table is an independent project, not affiliated with, endorsed or sponsored by Wizards of the Coast. Dungeons &amp; Dragons and D&amp;D are trademarks of Wizards of the Coast LLC, mentioned here only to describe compatibility with the fifth edition rules.</p>
