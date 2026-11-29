@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { io, type Socket } from 'socket.io-client';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const serverEntry = path.join(repoRoot, 'server', 'index.ts');
@@ -40,13 +41,12 @@ async function pickPort(): Promise<number> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function startOnce(extraEnv: Record<string, string>): Promise<TestServer | null> {
-  const port = await pickPort();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living-table-test-'));
-  const env: Record<string, string> = {
+function serverEnv(port: number, tmpDir: string, extraEnv: Record<string, string>): Record<string, string> {
+  return {
     PATH: process.env.PATH ?? '',
     NODE_ENV: 'test',
     PORT: String(port),
+    HOST: '127.0.0.1',
     DB_PATH: path.join(tmpDir, 'test.db'),
     GENERATED_DIR: path.join(tmpDir, 'generated'),
     AUDIO_DIR: path.join(tmpDir, 'audio'),
@@ -69,6 +69,12 @@ async function startOnce(extraEnv: Record<string, string>): Promise<TestServer |
     CLOUD_TTS_API_KEY: '',
     ...extraEnv,
   };
+}
+
+async function startOnce(extraEnv: Record<string, string>): Promise<TestServer | null> {
+  const port = await pickPort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living-table-test-'));
+  const env = serverEnv(port, tmpDir, extraEnv);
   // cwd = cartella temporanea: nessun .env del repo viene caricato da dotenv.
   const child = spawn(process.execPath, ['--import', tsxLoader, serverEntry], {
     cwd: tmpDir,
@@ -120,6 +126,38 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
     if (srv) return srv;
   }
   throw new Error('Impossibile avviare il server di test (porte occupate)');
+}
+
+/** Avvia il server con una configurazione che deve farlo uscire all'avvio: ritorna codice di uscita e output. */
+export async function runServerUntilExit(
+  extraEnv: Record<string, string>,
+  timeoutMs = 20_000
+): Promise<{ code: number | null; output: string }> {
+  const port = await pickPort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living-table-test-'));
+  const child = spawn(process.execPath, ['--import', tsxLoader, serverEntry], {
+    cwd: tmpDir,
+    env: serverEnv(port, tmpDir, extraEnv),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout?.on('data', (d) => (out += d.toString()));
+  child.stderr?.on('data', (d) => (out += d.toString()));
+  try {
+    const code = await new Promise<number | null>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve(null);
+      }, timeoutMs);
+      child.once('exit', (c) => {
+        clearTimeout(timer);
+        resolve(c);
+      });
+    });
+    return { code, output: out };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /** Mette in ascolto un server su una porta libera in 3920-3990. */
@@ -189,11 +227,11 @@ export interface RawResponse {
   body: Record<string, unknown>;
 }
 
-/** Richiesta JSON al server di test con un indirizzo sorgente scelto (es. 127.0.0.2). */
+/** Richiesta JSON al server di test con un indirizzo sorgente scelto (es. 127.0.0.2) e un cookie opzionale. */
 export function requestFrom(
   baseUrl: string,
   urlPath: string,
-  opts: { method?: string; body?: unknown; headers?: Record<string, string>; localAddress?: string } = {}
+  opts: { method?: string; body?: unknown; headers?: Record<string, string>; localAddress?: string; cookie?: string } = {}
 ): Promise<RawResponse> {
   const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
   return new Promise((resolve, reject) => {
@@ -203,7 +241,12 @@ export function requestFrom(
         method: opts.method ?? 'GET',
         localAddress: opts.localAddress,
         headers: {
-          ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          // Content-Length esplicito: per DELETE Node non usa il chunked di default e il corpo
+          // finirebbe interpretato come inizio della richiesta successiva sulla connessione keep-alive.
+          ...(payload !== undefined
+            ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }
+            : {}),
+          ...(opts.cookie ? { Cookie: opts.cookie } : {}),
           ...(opts.headers ?? {}),
         },
       },
@@ -225,5 +268,73 @@ export function requestFrom(
     req.on('error', reject);
     if (payload !== undefined) req.write(payload);
     req.end();
+  });
+}
+
+// --- Sessioni ---
+
+/** Estrae `lt_session=<valore>` da Set-Cookie (null se assente o se il cookie viene cancellato). */
+export function sessionCookieFrom(headers: http.IncomingHttpHeaders | Headers): string | null {
+  const raw =
+    headers instanceof Headers
+      ? headers.getSetCookie()
+      : ((headers['set-cookie'] ?? []) as string[]);
+  for (const line of raw) {
+    const m = line.match(/^lt_session=([^;]*)/);
+    if (m && m[1]) return `lt_session=${m[1]}`;
+  }
+  return null;
+}
+
+/** Sessione DM con il PIN globale (o senza PIN da loopback se `pin` è vuoto). Lancia un errore se fallisce. */
+export async function loginDm(baseUrl: string, pin = '', localAddress?: string): Promise<string> {
+  const res = await requestFrom(baseUrl, '/api/auth/dm', { method: 'POST', body: { pin }, localAddress });
+  const cookie = sessionCookieFrom(res.headers);
+  if (res.status !== 200 || !cookie) throw new Error(`login DM fallito: ${res.status} ${JSON.stringify(res.body)}`);
+  return cookie;
+}
+
+/** Sessione DM da loopback senza DM_PIN. */
+export function loginDmLoopback(baseUrl: string): Promise<string> {
+  return loginDm(baseUrl, '');
+}
+
+/** Codice di accesso della campagna, letto dallo snapshot DM. */
+export async function getJoinCode(baseUrl: string, dmCookie: string, campaignId: number): Promise<string> {
+  const res = await requestFrom(baseUrl, `/api/campaigns/${campaignId}/state?role=dm`, { cookie: dmCookie });
+  const code = (res.body.campaign as { joinCode?: string } | undefined)?.joinCode;
+  if (!code) throw new Error(`joinCode assente: ${res.status}`);
+  return code;
+}
+
+/** Sessione giocatore o TV con il codice di accesso. Lancia un errore se fallisce. */
+export async function joinTable(
+  baseUrl: string,
+  opts: { campaignId: number; joinCode: string; role: 'player' | 'tv'; characterId?: number; localAddress?: string }
+): Promise<string> {
+  const res = await requestFrom(baseUrl, '/api/auth/join', {
+    method: 'POST',
+    localAddress: opts.localAddress,
+    body: { campaignId: opts.campaignId, joinCode: opts.joinCode, role: opts.role, characterId: opts.characterId },
+  });
+  const cookie = sessionCookieFrom(res.headers);
+  if (res.status !== 200 || !cookie) throw new Error(`join fallito: ${res.status} ${JSON.stringify(res.body)}`);
+  return cookie;
+}
+
+/** Socket.IO verso il server di test, con il cookie di sessione nel handshake (se indicato). */
+export function connectSocket(baseUrl: string, cookie?: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const s = io(baseUrl, {
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+      ...(cookie ? { extraHeaders: { Cookie: cookie } } : {}),
+    });
+    s.once('connect', () => resolve(s));
+    s.once('connect_error', (err) => {
+      s.close();
+      reject(err);
+    });
   });
 }

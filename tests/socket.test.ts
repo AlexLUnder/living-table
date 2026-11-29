@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { io, type Socket } from 'socket.io-client';
-import { getFirstCampaignId, startServer, type TestServer } from './helpers.ts';
+import type { Socket } from 'socket.io-client';
+import { connectSocket, getFirstCampaignId, loginDmLoopback, startServer, type TestServer } from './helpers.ts';
 
 const serverSource = fs.readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'index.ts'),
@@ -13,15 +13,14 @@ const serverSource = fs.readFileSync(
 const SOCKET_EVENTS = Array.from(serverSource.matchAll(/onSocket\(\s*socket,\s*'([^']+)'/g), (m) => m[1]);
 
 let srv: TestServer;
+let dm: string;
 const sockets: Socket[] = [];
 
-function connect(): Promise<Socket> {
-  return new Promise((resolve, reject) => {
-    const s = io(srv.baseUrl, { transports: ['websocket'], reconnection: false, forceNew: true });
-    sockets.push(s);
-    s.once('connect', () => resolve(s));
-    s.once('connect_error', reject);
-  });
+/** Socket con sessione DM: gli eventi arrivano a tutti i gestori (anche quelli solo DM). */
+async function connect(): Promise<Socket> {
+  const s = await connectSocket(srv.baseUrl, dm);
+  sockets.push(s);
+  return s;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -34,6 +33,7 @@ async function assertServerAlive(): Promise<void> {
 
 before(async () => {
   srv = await startServer();
+  dm = await loginDmLoopback(srv.baseUrl);
 });
 
 after(async () => {
@@ -47,6 +47,7 @@ test('il server registra i 16 eventi con schema', () => {
 
 test('i due payload che facevano crashare il processo vengono ignorati', async () => {
   const s = await connect();
+  s.emit('room:join', { campaignId: await getFirstCampaignId(srv.baseUrl), role: 'dm' });
   s.emit('tv:overlay_set', null);
   s.emit('audio:spatial_send', { campaignId: 1, kind: 'tts', ttsText: 5 });
   await sleep(500);
@@ -56,6 +57,7 @@ test('i due payload che facevano crashare il processo vengono ignorati', async (
 
 test('sweep: payload malformati su ogni evento socket non uccidono il processo', async () => {
   const s = await connect();
+  s.emit('room:join', { campaignId: await getFirstCampaignId(srv.baseUrl), role: 'dm' });
   const badPayloads: unknown[] = [null, undefined, 42, 'stringa', {}, [], [1, 2], { campaignId: 'x' }, { campaignId: 1 }];
   for (const event of SOCKET_EVENTS) {
     for (const p of badPayloads) {

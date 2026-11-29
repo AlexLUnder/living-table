@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { startCaptureServer, startServer, type CaptureServer, type TestServer } from './helpers.ts';
+import { loginDmLoopback, startCaptureServer, startServer, type CaptureServer, type TestServer } from './helpers.ts';
 
 const FAKE_KEY = 'sk-FAKE-0000000000000000';
 
 let srv: TestServer;
 let storedHost: CaptureServer; // URL X: quello per cui il DM ha inserito la chiave
 let otherHost: CaptureServer; // URL diverso, mai autorizzato a ricevere la chiave
+let dm: string; // cookie della sessione DM (loopback, senza DM_PIN)
 
 before(async () => {
   [srv, storedHost, otherHost] = await Promise.all([startServer(), startCaptureServer(), startCaptureServer()]);
+  dm = await loginDmLoopback(srv.baseUrl);
 });
 
 after(async () => {
@@ -23,7 +25,7 @@ function sawFakeKey(c: CaptureServer): boolean {
 async function putSettings(body: Record<string, unknown>) {
   const res = await fetch(`${srv.baseUrl}/api/ai/settings`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Cookie: dm },
     body: JSON.stringify(body),
   });
   assert.equal(res.status, 200);
@@ -33,7 +35,7 @@ async function putSettings(body: Record<string, unknown>) {
 async function testConnection(body: Record<string, unknown>) {
   const res = await fetch(`${srv.baseUrl}/api/ai/settings/test`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Cookie: dm },
     body: JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -53,7 +55,7 @@ test('la chiave salvata viene usata per l URL salvato', async () => {
 });
 
 test('GET /api/ai/settings non espone i primi caratteri della chiave', async () => {
-  const res = await fetch(`${srv.baseUrl}/api/ai/settings`);
+  const res = await fetch(`${srv.baseUrl}/api/ai/settings`, { headers: { Cookie: dm } });
   const text = await res.text();
   const json = JSON.parse(text) as Record<string, unknown>;
   assert.equal(json.hasCloudLlmApiKey, true);

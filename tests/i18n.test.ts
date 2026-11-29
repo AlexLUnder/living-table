@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { io, type Socket } from 'socket.io-client';
-import { getFirstCampaignId, startServer, type TestServer } from './helpers.ts';
+import type { Socket } from 'socket.io-client';
+import { connectSocket, getFirstCampaignId, loginDmLoopback, startServer, type TestServer } from './helpers.ts';
 
 interface CampaignJson {
   id: number;
@@ -16,6 +16,19 @@ interface SnapshotJson {
   messages: Array<{ senderName: string; source: string; content: string }>;
 }
 
+/** Cookie della sessione DM (loopback, senza DM_PIN) per server di test. */
+const dmCookies = new WeakMap<TestServer, string>();
+
+async function startWithDm(env: Record<string, string> = {}): Promise<TestServer> {
+  const srv = await startServer(env);
+  dmCookies.set(srv, await loginDmLoopback(srv.baseUrl));
+  return srv;
+}
+
+function dm(srv: TestServer): string {
+  return dmCookies.get(srv) ?? '';
+}
+
 async function json<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
@@ -23,7 +36,7 @@ async function json<T>(res: Response): Promise<T> {
 function post(srv: TestServer, path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return fetch(`${srv.baseUrl}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', Cookie: dm(srv), ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -31,13 +44,15 @@ function post(srv: TestServer, path: string, body: unknown, headers: Record<stri
 function patch(srv: TestServer, path: string, body: unknown): Promise<Response> {
   return fetch(`${srv.baseUrl}${path}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Cookie: dm(srv) },
     body: JSON.stringify(body),
   });
 }
 
 async function snapshot(srv: TestServer, campaignId: number): Promise<SnapshotJson> {
-  const res = await fetch(`${srv.baseUrl}/api/campaigns/${campaignId}/state?role=dm`);
+  const res = await fetch(`${srv.baseUrl}/api/campaigns/${campaignId}/state?role=dm`, {
+    headers: { Cookie: dm(srv) },
+  });
   assert.equal(res.status, 200);
   return json<SnapshotJson>(res);
 }
@@ -50,12 +65,8 @@ async function createCampaign(srv: TestServer, body: Record<string, unknown>): P
 
 /** Tira un dado via socket nella campagna indicata e restituisce il messaggio di chat risultante. */
 async function rollDice(srv: TestServer, campaignId: number, command: string): Promise<{ content: string }> {
-  const s: Socket = io(srv.baseUrl, { transports: ['websocket'], reconnection: false, forceNew: true });
+  const s: Socket = await connectSocket(srv.baseUrl, dm(srv));
   try {
-    await new Promise<void>((resolve, reject) => {
-      s.once('connect', () => resolve());
-      s.once('connect_error', reject);
-    });
     const presence = new Promise((resolve) => s.once('room:presence', resolve));
     s.emit('room:join', { campaignId, role: 'player', characterId: null, displayName: 'Tester' });
     await presence;
@@ -82,7 +93,7 @@ describe('DEFAULT_LANGUAGE predefinito (en)', () => {
   let srv: TestServer;
 
   before(async () => {
-    srv = await startServer();
+    srv = await startWithDm();
   });
 
   after(async () => {
@@ -142,12 +153,12 @@ describe('DEFAULT_LANGUAGE predefinito (en)', () => {
   });
 
   test('errori HTTP: inglese di default, italiano con Accept-Language: it-IT', async () => {
-    const en = await fetch(`${srv.baseUrl}/api/campaigns/999999/state`);
+    const en = await fetch(`${srv.baseUrl}/api/campaigns/999999/state`, { headers: { Cookie: dm(srv) } });
     assert.equal(en.status, 404);
     assert.equal((await json<{ error: string }>(en)).error, 'Campaign not found');
 
     const it = await fetch(`${srv.baseUrl}/api/campaigns/999999/state`, {
-      headers: { 'Accept-Language': 'it-IT,it;q=0.9,en;q=0.8' },
+      headers: { 'Accept-Language': 'it-IT,it;q=0.9,en;q=0.8', Cookie: dm(srv) },
     });
     assert.equal(it.status, 404);
     assert.equal((await json<{ error: string }>(it)).error, 'Campagna non trovata');
@@ -186,7 +197,7 @@ describe('DEFAULT_LANGUAGE=it', () => {
   let srv: TestServer;
 
   before(async () => {
-    srv = await startServer({ DEFAULT_LANGUAGE: 'it' });
+    srv = await startWithDm({ DEFAULT_LANGUAGE: 'it' });
   });
 
   after(async () => {
