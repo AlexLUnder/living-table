@@ -115,7 +115,7 @@ export const playWhisperSchema = z.object({
   campaignId: id,
   title: z.string(),
   description: z.string(),
-  sfx: z.string().optional(),
+  sfx: z.string().nullish(),
 });
 
 export const recapPresentSchema = z.object({ campaignId: id, recap: z.unknown() });
