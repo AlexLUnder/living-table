@@ -30,6 +30,7 @@ import type {
   PrepExtractionBundle,
   SourceChunk,
 } from '../types';
+import { translate, useI18n, type Lang, type TKey } from '../i18n';
 import type { InspectTarget } from './EntityInspectModal';
 
 interface PrepStudioModalProps {
@@ -48,13 +49,14 @@ interface PrepStudioModalProps {
   onRefreshState: () => void;
 }
 
-const ITEM_TYPE_LABELS: Record<CampaignItemType, string> = {
-  arma: 'Arma',
-  armatura: 'Armatura',
-  pozione: 'Pozione',
-  oggetto_magico: 'Oggetto Magico',
-  indizio: 'Indizio',
-  tesoro: 'Tesoro',
+/** Display labels for the stored item type ids. */
+const ITEM_TYPE_LABEL_KEYS: Record<CampaignItemType, TKey> = {
+  arma: 'prepStudio.itemTypeArma',
+  armatura: 'prepStudio.itemTypeArmatura',
+  pozione: 'prepStudio.itemTypePozione',
+  oggetto_magico: 'prepStudio.itemTypeOggettoMagico',
+  indizio: 'prepStudio.itemTypeIndizio',
+  tesoro: 'prepStudio.itemTypeTesoro',
 };
 
 export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
@@ -68,6 +70,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   onClose,
   onRefreshState,
 }) => {
+  const { t } = useI18n();
+  // Defaults written into game data follow the campaign language.
+  const campaignLang: Lang = snapshot.campaign.language === 'en' ? 'en' : 'it';
   const [tab, setTab] = useState<'book' | 'beats' | 'bestiary' | 'items' | 'batch'>('book');
   const campaignId = snapshot.campaign.id;
 
@@ -89,12 +94,12 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [localAutoProgress, setLocalAutoProgress] = useState<PrepAutoProgress | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [translating, setTranslating] = useState(false);
-  const [targetLanguage, setTargetLanguage] = useState('Italiano');
+  const [targetLanguage, setTargetLanguage] = useState(campaignLang === 'en' ? 'English' : 'Italiano');
   const [showTranslated, setShowTranslated] = useState(true);
   const [assignLocByImg, setAssignLocByImg] = useState<Record<number, number>>({});
   const [bundle, setBundle] = useState<PrepExtractionBundle | null>(null);
   const [committing, setCommitting] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ text: string; error: boolean } | null>(null);
 
   // Beat creator
   const [beatTitle, setBeatTitle] = useState('');
@@ -112,7 +117,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   // Item creator
   const [iName, setIName] = useState('');
   const [iType, setIType] = useState<CampaignItemType>('oggetto_magico');
-  const [iRarity, setIRarity] = useState('Non Comune');
+  const [iRarity, setIRarity] = useState(() => translate(campaignLang, 'prepStudio.defaultRarity'));
   const [iDesc, setIDesc] = useState('');
   const [iSecret, setISecret] = useState('');
   const [assignPcByItem, setAssignPcByItem] = useState<Record<number, number>>({});
@@ -213,7 +218,12 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           detail = bodyText.slice(0, 140);
         }
       }
-      setStatusMsg(`Errore avvio preparazione automatica: ${detail || `HTTP ${res.status}`}`);
+      setStatusMsg({
+        text: t('prepStudio.autoSetupError', {
+          detail: detail || t('prepStudio.httpStatus', { status: res.status }),
+        }),
+        error: true,
+      });
     }
   };
 
@@ -238,10 +248,15 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           await startAutoSetup(data.document.id);
         } else {
           const imgCount = data.document.extractedImages?.length ?? 0;
-          const imgNote = imgCount > 0 ? ` e ${imgCount} immagini/mappe dal PDF` : '';
-          setStatusMsg(
-            `Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni${imgNote}).`
-          );
+          const imgNote = imgCount > 0 ? t('prepStudio.uploadedImagesNote', { count: imgCount }) : '';
+          setStatusMsg({
+            text: t('prepStudio.uploaded', {
+              title: data.document.title,
+              count: data.document.chunkCount,
+              imgNote,
+            }),
+            error: false,
+          });
         }
       } else {
         const bodyText = await res.text().catch(() => '');
@@ -254,12 +269,20 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
             detail = bodyText.slice(0, 140);
           }
         }
-        setStatusMsg(`Errore nel caricamento del file: ${detail || `HTTP ${res.status}`}`);
+        setStatusMsg({
+          text: t('prepStudio.uploadError', {
+            detail: detail || t('prepStudio.httpStatus', { status: res.status }),
+          }),
+          error: true,
+        });
       }
     } catch (err) {
-      setStatusMsg(
-        `Errore di rete durante il caricamento: ${err instanceof Error ? err.message : 'connessione interrotta o timeout'}`
-      );
+      setStatusMsg({
+        text: t('prepStudio.uploadNetworkError', {
+          detail: err instanceof Error ? err.message : t('prepStudio.connectionLost'),
+        }),
+        error: true,
+      });
     } finally {
       setUploadingDoc(false);
     }
@@ -274,7 +297,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: pasteTitle.trim() || 'Appunti Capitolo',
+          title: pasteTitle.trim() || translate(campaignLang, 'prepStudio.defaultPasteTitle'),
           text: pasteText.trim(),
         }),
       });
@@ -283,7 +306,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         setSelectedDocId(data.document.id);
         setPasteTitle('');
         setPasteText('');
-        setStatusMsg(`Indicizzato "${data.document.title}" (${data.document.chunkCount} sezioni).`);
+        setStatusMsg({
+          text: t('prepStudio.indexed', { title: data.document.title, count: data.document.chunkCount }),
+          error: false,
+        });
         onRefreshState();
       }
     } finally {
@@ -308,12 +334,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         };
         setBundle(data.bundle);
         if (data.usedFallback) {
-          setStatusMsg(
-            'Attenzione: Qwen non disponibile — mostrata una bozza generica estratta localmente.'
-          );
+          setStatusMsg({ text: t('prepStudio.extractFallback'), error: false });
         }
       } else {
-        setStatusMsg('Errore durante analisi AI del capitolo.');
+        setStatusMsg({ text: t('prepStudio.extractError'), error: true });
       }
     } finally {
       setExtracting(false);
@@ -337,13 +361,14 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         };
         setChunks((prev) => prev.map((c) => (c.id === data.chunk.id ? data.chunk : c)));
         setShowTranslated(true);
-        setStatusMsg(
-          data.usedFallback
-            ? `Ollama offline: traduzione completa in ${targetLanguage} non eseguita (testo originale mantenuto).`
-            : `Capitolo tradotto in ${targetLanguage} e indicizzato per il Co-DM.`
-        );
+        setStatusMsg({
+          text: data.usedFallback
+            ? t('prepStudio.translateFallback', { language: targetLanguage })
+            : t('prepStudio.translateDone', { language: targetLanguage }),
+          error: false,
+        });
       } else {
-        setStatusMsg('Errore durante la traduzione del capitolo.');
+        setStatusMsg({ text: t('prepStudio.translateError'), error: true });
       }
     } finally {
       setTranslating(false);
@@ -361,13 +386,17 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
       body: JSON.stringify({ imageUrl, target }),
     });
     if (res.ok) {
-      const locName = snapshot.locations.find((l) => l.id === locId)?.name ?? `Luogo #${locId}`;
-      setStatusMsg(
-        `Immagine PDF assegnata come ${target === 'map' ? 'Mappa Tattica' : 'Scena'} per "${locName}".`
-      );
+      const locName = snapshot.locations.find((l) => l.id === locId)?.name ?? t('prepStudio.locationFallback', { id: locId });
+      setStatusMsg({
+        text: t('prepStudio.imageAssigned', {
+          target: target === 'map' ? t('prepStudio.targetMap') : t('prepStudio.targetScene'),
+          location: locName,
+        }),
+        error: false,
+      });
       onRefreshState();
     } else {
-      setStatusMsg('Errore assegnazione immagine al luogo.');
+      setStatusMsg({ text: t('prepStudio.imageAssignError'), error: true });
     }
   };
 
@@ -386,9 +415,17 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
       if (res.ok) {
         const out = (await res.json()) as { createdCounts: Record<string, number> };
         const c = out.createdCounts;
-        setStatusMsg(
-          `Importati: ${c.locations} luoghi, ${c.npcs} NPC, ${c.relations} correlazioni, ${c.monsters} mostri, ${c.items} oggetti, ${c.sessionBeats} scene scaletta.`
-        );
+        setStatusMsg({
+          text: t('prepStudio.imported', {
+            locations: c.locations,
+            npcs: c.npcs,
+            relations: c.relations,
+            monsters: c.monsters,
+            items: c.items,
+            sessionBeats: c.sessionBeats,
+          }),
+          error: false,
+        });
         setBundle(null);
         onRefreshState();
       }
@@ -429,10 +466,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
             <Wand2 className="h-5 w-5 text-amber-400" />
             <div>
               <h2 className="font-display text-base font-bold text-amber-200">
-                DM Prep Studio — Preparazione Campagna &amp; Serata
+                {t('prepStudio.title')}
               </h2>
               <p className="text-[11px] text-slate-400">
-                Carica libri PDF/Markdown, estrai mappe/NPC/mostri/oggetti con Qwen 27B e pre-genera le immagini su GPU node 4090.
+                {t('prepStudio.subtitle')}
               </p>
             </div>
           </div>
@@ -447,18 +484,18 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         {/* Navigation Tabs */}
         <div className="grid grid-cols-5 border-b border-slate-800 text-xs font-semibold bg-slate-950/60">
           {[
-            { id: 'book', label: 'Carica Manuale', icon: BookOpen },
-            { id: 'beats', label: `Scaletta (${snapshot.sessionPlanBeats.length})`, icon: Layers },
-            { id: 'bestiary', label: `Bestiario (${snapshot.campaignMonsters.length})`, icon: Skull },
-            { id: 'items', label: `Oggetti (${snapshot.campaignItems.length})`, icon: Gift },
-            { id: 'batch', label: 'Pre-Genera FLUX', icon: Flame },
-          ].map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
+            { id: 'book', label: t('prepStudio.tabBook'), icon: BookOpen },
+            { id: 'beats', label: t('prepStudio.tabBeats', { count: snapshot.sessionPlanBeats.length }), icon: Layers },
+            { id: 'bestiary', label: t('prepStudio.tabBestiary', { count: snapshot.campaignMonsters.length }), icon: Skull },
+            { id: 'items', label: t('prepStudio.tabItems', { count: snapshot.campaignItems.length }), icon: Gift },
+            { id: 'batch', label: t('prepStudio.tabBatch'), icon: Flame },
+          ].map((tabDef) => {
+            const Icon = tabDef.icon;
+            const active = tab === tabDef.id;
             return (
               <button
-                key={t.id}
-                onClick={() => setTab(t.id as typeof tab)}
+                key={tabDef.id}
+                onClick={() => setTab(tabDef.id as typeof tab)}
                 className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
                   active
                     ? 'border-amber-400 text-amber-300 bg-slate-900/70'
@@ -466,7 +503,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span className="truncate">{t.label}</span>
+                <span className="truncate">{tabDef.label}</span>
               </button>
             );
           })}
@@ -475,15 +512,15 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         {statusMsg && (
           <div
             className={`border-b px-5 py-2 text-xs flex items-center justify-between ${
-              statusMsg.startsWith('Errore')
+              statusMsg.error
                 ? 'border-rose-500/40 bg-rose-950/40 text-rose-200'
                 : 'border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
             }`}
           >
-            <span>{statusMsg}</span>
+            <span>{statusMsg.text}</span>
             <button
               onClick={() => setStatusMsg(null)}
-              className={`${statusMsg.startsWith('Errore') ? 'text-rose-400' : 'text-emerald-400'} hover:text-white cursor-pointer`}
+              className={`${statusMsg.error ? 'text-rose-400' : 'text-emerald-400'} hover:text-white cursor-pointer`}
             >
               ×
             </button>
@@ -499,10 +536,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <BookOpen className="h-4 w-4 text-amber-400 shrink-0" />
                     <span className="font-semibold text-slate-200 truncate">
-                      Manuali in campagna: {snapshot.sourceDocuments.length}
+                      {t('prepStudio.manualsInCampaign', { count: snapshot.sourceDocuments.length })}
                     </span>
                     <span className="text-[11px] text-slate-400 hidden sm:inline">
-                      — Selezionane uno qui sotto per rilanciare l'analisi o consultare i capitoli
+                      {t('prepStudio.manualsInCampaignHint')}
                     </span>
                   </div>
                   <button
@@ -511,7 +548,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1 font-semibold text-amber-200 cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    {showUploadBox ? 'Nascondi caricamento' : '+ Carica un altro manuale'}
+                    {showUploadBox ? t('prepStudio.hideUpload') : t('prepStudio.uploadAnother')}
                   </button>
                 </div>
               )}
@@ -544,16 +581,16 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   )}
                 </div>
                 <h3 className="font-display text-base font-bold text-amber-200">
-                  Trascina qui il manuale PDF / Markdown / TXT (fino a 200 MB) oppure clicca per sceglierlo
+                  {t('prepStudio.dropzoneTitle')}
                 </h3>
                 <p className="mt-1 text-xs text-slate-400 max-w-2xl mx-auto">
-                  L'AI legge i capitoli, li traduce, crea luoghi, PNG, correlazioni, bestiario, oggetti, scaletta e prepara le mappe automaticamente.
+                  {t('prepStudio.dropzoneHint')}
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
                   <label className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-lg cursor-pointer">
                     {uploadingDoc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                    {uploadingDoc ? 'Caricamento in corso...' : 'Scegli Manuale dal Computer'}
+                    {uploadingDoc ? t('prepStudio.uploading') : t('prepStudio.chooseManual')}
                     <input
                       type="file"
                       accept=".pdf,.md,.txt,application/pdf,text/markdown,text/plain"
@@ -570,7 +607,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 {/* 3 opzioni essenziali gia pronte */}
                 <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-center gap-4 text-xs">
                   <label className="flex items-center gap-2 text-slate-300">
-                    <span className="text-slate-400">Lingua campagna:</span>
+                    <span className="text-slate-400">{t('prepStudio.campaignLanguage')}</span>
                     <select
                       value={targetLanguage}
                       onChange={(e) => setTargetLanguage(e.target.value)}
@@ -585,15 +622,15 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   </label>
 
                   <label className="flex items-center gap-2 text-slate-300">
-                    <span className="text-slate-400">Copertura:</span>
+                    <span className="text-slate-400">{t('prepStudio.coverage')}</span>
                     <select
                       value={chapterCoverage}
                       onChange={(e) => setChapterCoverage(e.target.value as '5' | '12' | 'all')}
                       className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                     >
-                      <option value="5">Veloce (5 capitoli campione)</option>
-                      <option value="12">Estesa (12 capitoli)</option>
-                      <option value="all">Tutto il manuale</option>
+                      <option value="5">{t('prepStudio.coverageFast')}</option>
+                      <option value="12">{t('prepStudio.coverageExtended')}</option>
+                      <option value="all">{t('prepStudio.coverageAll')}</option>
                     </select>
                   </label>
 
@@ -604,7 +641,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       onChange={(e) => setAutoPrepare(e.target.checked)}
                       className="accent-amber-500"
                     />
-                    Prepara automaticamente tutto al caricamento
+                    {t('prepStudio.autoPrepare')}
                   </label>
 
                   <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
@@ -614,7 +651,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       onChange={(e) => setAutoGenVisuals(e.target.checked)}
                       className="accent-amber-500"
                     />
-                    Genera tutte le visuali mancanti con FLUX
+                    {t('prepStudio.autoGenVisuals')}
                   </label>
                 </div>
               </div>
@@ -646,24 +683,30 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       )}
                       <span className="font-display text-sm font-bold text-slate-100">
                         {uploadingDoc
-                          ? 'Lettura file ed estrazione capitoli/mappe PDF...'
+                          ? t('prepStudio.readingFile')
                           : activeProgress?.step === 'done' &&
                               activeProgress.fallbackChapters >= activeProgress.chaptersTotal
-                            ? `Qwen non disponibile: bozza generica (${activeProgress.documentTitle})`
+                            ? t('prepStudio.qwenUnavailableDraft', { title: activeProgress.documentTitle })
                             : activeProgress?.step === 'done' && (activeProgress.fallbackChapters ?? 0) > 0
-                              ? `Preparazione parziale con bozza generica (${activeProgress.fallbackChapters}/${activeProgress.chaptersTotal} capitoli)`
+                              ? t('prepStudio.partialDraft', {
+                                  fallback: activeProgress.fallbackChapters,
+                                  total: activeProgress.chaptersTotal,
+                                })
                               : activeProgress?.step === 'done'
-                                ? `Campagna pronta dal manuale: ${activeProgress.documentTitle}`
+                                ? t('prepStudio.campaignReady', { title: activeProgress.documentTitle })
                                 : activeProgress?.step === 'error'
-                                  ? 'Preparazione automatica interrotta'
+                                  ? t('prepStudio.autoSetupStopped')
                                   : `${activeProgress?.documentTitle}`}
                       </span>
                     </div>
                     {activeProgress && (
                       <span className="text-[11px] font-semibold text-amber-300">
-                        Capitoli {activeProgress.chaptersProcessed}/{activeProgress.chaptersTotal}
+                        {t('prepStudio.chaptersProgress', {
+                          processed: activeProgress.chaptersProcessed,
+                          total: activeProgress.chaptersTotal,
+                        })}
                         {activeProgress.totalDocumentChunks > activeProgress.chaptersTotal
-                          ? ` (su ${activeProgress.totalDocumentChunks} totali nel manuale)`
+                          ? t('prepStudio.chaptersOfTotal', { count: activeProgress.totalDocumentChunks })
                           : ''}{' '}
                         · {activeProgress.percent}%
                       </span>
@@ -687,23 +730,23 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
 
                   <div className="text-[11px] text-slate-300">
                     {uploadingDoc
-                      ? 'Estrazione testo e immagini in corso...'
+                      ? t('prepStudio.extractingTextImages')
                       : activeProgress?.error || activeProgress?.currentLabel}
                   </div>
 
                   {activeProgress && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
                       {[
-                        { label: 'Luoghi', val: activeProgress.totals.locations },
-                        { label: 'PNG', val: activeProgress.totals.npcs },
-                        { label: 'Correlazioni', val: activeProgress.totals.relations },
-                        { label: 'Mostri', val: activeProgress.totals.monsters },
-                        { label: 'Oggetti', val: activeProgress.totals.items },
-                        { label: 'Scene', val: activeProgress.totals.sessionBeats },
-                        { label: 'FLUX', val: activeProgress.totals.visualsGenerated },
+                        { id: 'locations', label: t('prepStudio.statLocations'), val: activeProgress.totals.locations },
+                        { id: 'npcs', label: t('prepStudio.statNpcs'), val: activeProgress.totals.npcs },
+                        { id: 'relations', label: t('prepStudio.statRelations'), val: activeProgress.totals.relations },
+                        { id: 'monsters', label: t('prepStudio.statMonsters'), val: activeProgress.totals.monsters },
+                        { id: 'items', label: t('prepStudio.statItems'), val: activeProgress.totals.items },
+                        { id: 'scenes', label: t('prepStudio.statScenes'), val: activeProgress.totals.sessionBeats },
+                        { id: 'flux', label: t('prepStudio.statFlux'), val: activeProgress.totals.visualsGenerated },
                       ].map((stat) => (
                         <div
-                          key={stat.label}
+                          key={stat.id}
                           className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-center"
                         >
                           <div className="text-sm font-bold text-amber-300">{stat.val}</div>
@@ -718,8 +761,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     activeProgress.totalDocumentChunks > activeProgress.chaptersTotal && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200">
                         <span>
-                          Analisi parziale: coperti <strong>{activeProgress.chaptersTotal}</strong> capitoli su{' '}
-                          <strong>{activeProgress.totalDocumentChunks}</strong> del manuale (il resto è stato saltato).
+                          {t('prepStudio.partialAnalysisBefore')}<strong>{activeProgress.chaptersTotal}</strong>
+                          {t('prepStudio.partialAnalysisMiddle')}{' '}
+                          <strong>{activeProgress.totalDocumentChunks}</strong>
+                          {t('prepStudio.partialAnalysisAfter')}
                         </span>
                         <button
                           type="button"
@@ -727,7 +772,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           className="inline-flex items-center gap-1 rounded-md bg-amber-500 hover:bg-amber-400 px-2.5 py-1 font-bold text-slate-950 cursor-pointer"
                         >
                           <RefreshCw className="h-3 w-3" />
-                          Analizza tutto il manuale ({activeProgress.totalDocumentChunks} cap.)
+                          {t('prepStudio.analyzeWholeManual', { count: activeProgress.totalDocumentChunks })}
                         </button>
                       </div>
                     )}
@@ -739,28 +784,28 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         onClick={() => setTab('beats')}
                         className="rounded-lg bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 px-3 py-1.5 font-semibold text-amber-200 cursor-pointer"
                       >
-                        Vedi Scaletta ({snapshot.sessionPlanBeats.length})
+                        {t('prepStudio.viewBeats', { count: snapshot.sessionPlanBeats.length })}
                       </button>
                       <button
                         type="button"
                         onClick={() => setTab('bestiary')}
                         className="rounded-lg bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 px-3 py-1.5 font-semibold text-rose-200 cursor-pointer"
                       >
-                        Vedi Bestiario ({snapshot.campaignMonsters.length})
+                        {t('prepStudio.viewBestiary', { count: snapshot.campaignMonsters.length })}
                       </button>
                       <button
                         type="button"
                         onClick={() => setTab('items')}
                         className="rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer"
                       >
-                        Vedi Oggetti ({snapshot.campaignItems.length})
+                        {t('prepStudio.viewItems', { count: snapshot.campaignItems.length })}
                       </button>
                       <button
                         type="button"
                         onClick={onClose}
                         className="ml-auto rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-1.5 font-bold text-white cursor-pointer"
                       >
-                        Chiudi e Gioca
+                        {t('prepStudio.closeAndPlay')}
                       </button>
                     </div>
                   )}
@@ -772,10 +817,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 <div className="grimoire-card rounded-xl p-3.5 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold uppercase tracking-wider text-slate-300">
-                      Manuali caricati ({snapshot.sourceDocuments.length})
+                      {t('prepStudio.uploadedManuals', { count: snapshot.sourceDocuments.length })}
                     </h4>
                     <span className="text-[11px] text-slate-400">
-                      Puoi rilanciare l'importazione automatica o ispezionare i capitoli sotto
+                      {t('prepStudio.uploadedManualsHint')}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -796,9 +841,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                           <span className="truncate font-semibold text-slate-100">{doc.title}</span>
                           <span className="text-[10px] text-slate-400 shrink-0">
-                            {doc.chunkCount} cap.
+                            {t('prepStudio.chaptersShort', { count: doc.chunkCount })}
                             {doc.extractedImages && doc.extractedImages.length > 0
-                              ? ` · ${doc.extractedImages.length} img`
+                              ? t('prepStudio.imagesShort', { count: doc.extractedImages.length })
                               : ''}
                           </span>
                         </button>
@@ -807,10 +852,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           onClick={() => void startAutoSetup(doc.id)}
                           disabled={Boolean(activeProgress && !activeProgress.finished)}
                           className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer disabled:opacity-50"
-                          title="Rielabora automaticamente questo manuale"
+                          title={t('prepStudio.reprocessTitle')}
                         >
                           <RefreshCw className="h-3 w-3" />
-                          Rielabora auto
+                          {t('prepStudio.reprocess')}
                         </button>
                         <button
                           type="button"
@@ -820,7 +865,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                             onRefreshState();
                           }}
                           className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
-                          title="Elimina manuale"
+                          title={t('prepStudio.deleteManual')}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -837,7 +882,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   onClick={() => setShowAdvanced((v) => !v)}
                   className="w-full flex items-center justify-between px-4 py-3 text-xs font-semibold text-slate-300 hover:text-amber-200 cursor-pointer"
                 >
-                  <span>Strumenti avanzati (singolo capitolo, traduzione testo, mappe PDF, appunti)</span>
+                  <span>{t('prepStudio.advancedTools')}</span>
                   {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                 </button>
 
@@ -846,20 +891,20 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     <div className="lg:col-span-5 space-y-4">
                       <div className="grimoire-card rounded-xl p-4 space-y-2 text-xs">
                         <h3 className="font-bold uppercase tracking-wider text-amber-300">
-                          Incolla Appunti / Capitolo Manuale
+                          {t('prepStudio.pasteNotesTitle')}
                         </h3>
                         <form onSubmit={(e) => void handleIngestPaste(e)} className="space-y-2 text-xs">
                     <input
                       value={pasteTitle}
                       onChange={(e) => setPasteTitle(e.target.value)}
-                      placeholder="Oppure titolo estratto / appunti..."
+                      placeholder={t('prepStudio.pasteTitlePlaceholder')}
                       className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100"
                     />
                     <textarea
                       rows={3}
                       value={pasteText}
                       onChange={(e) => setPasteText(e.target.value)}
-                      placeholder="Incolla testo di un capitolo o note Obsidian..."
+                      placeholder={t('prepStudio.pasteTextPlaceholder')}
                       className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100"
                     />
                     <button
@@ -867,7 +912,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       disabled={uploadingDoc || !pasteText.trim()}
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/50 py-1.5 font-semibold text-slate-200 cursor-pointer disabled:opacity-50"
                     >
-                      Indicizza Testo Incollato
+                      {t('prepStudio.indexPasted')}
                     </button>
                   </form>
                 </div>
@@ -875,7 +920,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 {/* Libreria Documenti & Capitoli */}
                 <div className="grimoire-card rounded-xl p-4 space-y-3 text-xs">
                   <h3 className="font-bold uppercase tracking-wider text-slate-300">
-                    2. Scegli Capitolo ({snapshot.sourceDocuments.length} sorgenti)
+                    {t('prepStudio.chooseChapter', { count: snapshot.sourceDocuments.length })}
                   </h3>
                   <div className="space-y-1.5">
                     {snapshot.sourceDocuments.map((doc) => (
@@ -893,7 +938,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         >
                           <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                           <span className="truncate font-semibold text-slate-100">{doc.title}</span>
-                          <span className="text-[10px] text-slate-400 shrink-0">{doc.chunkCount} sez.</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">{t('prepStudio.sectionsShort', { count: doc.chunkCount })}</span>
                         </button>
                         <button
                           onClick={async () => {
@@ -918,13 +963,14 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       >
                         {chunks.map((ch) => (
                           <option key={ch.id} value={ch.id}>
-                            {ch.chapterTitle} ({ch.content.length} car.){ch.translatedContent ? ` [${ch.translatedLanguage ?? 'Trad.'}]` : ''}
+                            {ch.chapterTitle} {t('prepStudio.charsShort', { count: ch.content.length })}
+                            {ch.translatedContent ? ` [${ch.translatedLanguage ?? t('prepStudio.translatedShort')}]` : ''}
                           </option>
                         ))}
                       </select>
 
                       <div className="flex items-center gap-2">
-                        <label className="text-[11px] text-slate-400 shrink-0">Lingua output:</label>
+                        <label className="text-[11px] text-slate-400 shrink-0">{t('prepStudio.outputLanguage')}</label>
                         <select
                           value={targetLanguage}
                           onChange={(e) => setTargetLanguage(e.target.value)}
@@ -945,7 +991,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 py-2.5 px-3 font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
                         >
                           {translating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Languages className="h-3.5 w-3.5" />}
-                          Traduci Capitolo
+                          {t('prepStudio.translateChapter')}
                         </button>
                         <button
                           onClick={() => void handleExtract()}
@@ -953,7 +999,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 py-2.5 px-3 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
                         >
                           {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                          Analizza ({targetLanguage})
+                          {t('prepStudio.analyze', { language: targetLanguage })}
                         </button>
                       </div>
 
@@ -961,8 +1007,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="font-semibold text-slate-300">
-                              Anteprima Capitolo
-                              {selectedChunk.translatedContent ? ` (${showTranslated ? `Tradotto: ${selectedChunk.translatedLanguage}` : 'Originale'})` : ''}
+                              {t('prepStudio.chapterPreview')}
+                              {selectedChunk.translatedContent
+                                ? ` (${showTranslated ? t('prepStudio.translatedLabel', { language: selectedChunk.translatedLanguage ?? '' }) : t('prepStudio.original')})`
+                                : ''}
                             </span>
                             {selectedChunk.translatedContent && (
                               <button
@@ -970,7 +1018,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                                 onClick={() => setShowTranslated((v) => !v)}
                                 className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-500/50 cursor-pointer"
                               >
-                                {showTranslated ? 'Mostra Originale' : 'Mostra Tradotto'}
+                                {showTranslated ? t('prepStudio.showOriginal') : t('prepStudio.showTranslated')}
                               </button>
                             )}
                           </div>
@@ -992,7 +1040,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   <div className="grimoire-card rounded-xl p-4 space-y-4 text-xs">
                     <div className="flex items-center justify-between">
                       <h3 className="font-display text-sm font-bold text-amber-300">
-                        Anteprima Estrazione AI (Modifica o Importa)
+                        {t('prepStudio.extractionPreview')}
                       </h3>
                       <button
                         onClick={() => void handleCommitBundle()}
@@ -1000,13 +1048,13 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 font-bold text-white cursor-pointer disabled:opacity-50"
                       >
                         <Check className="h-4 w-4" />
-                        {committing ? 'Importazione...' : 'Importa Tutto nel World Graph'}
+                        {committing ? t('prepStudio.importing') : t('prepStudio.importAll')}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-sky-300">Luoghi ({bundle.locations.length})</div>
+                        <div className="font-bold text-sky-300">{t('prepStudio.bundleLocations', { count: bundle.locations.length })}</div>
                         {bundle.locations.map((l, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
                             <span>• <strong>{l.name}</strong>: {l.description.slice(0, 70)}</span>
@@ -1019,7 +1067,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
 
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-emerald-300">NPC ({bundle.npcs.length})</div>
+                        <div className="font-bold text-emerald-300">{t('prepStudio.bundleNpcs', { count: bundle.npcs.length })}</div>
                         {bundle.npcs.map((n, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
                             <span>• <strong>{n.name}</strong> ({n.role})</span>
@@ -1032,10 +1080,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
 
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-rose-300">Mostri ({bundle.monsters.length})</div>
+                        <div className="font-bold text-rose-300">{t('prepStudio.bundleMonsters', { count: bundle.monsters.length })}</div>
                         {bundle.monsters.map((m, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
-                            <span>• <strong>{m.name}</strong> (CR {m.cr}, HP {m.hp}, CA {m.ac})</span>
+                            <span>• <strong>{m.name}</strong> {t('prepStudio.bundleMonsterStats', { cr: m.cr, hp: m.hp, ac: m.ac })}</span>
                             <button
                               onClick={() => setBundle({ ...bundle, monsters: bundle.monsters.filter((_, x) => x !== i) })}
                               className="text-slate-500 hover:text-rose-400 cursor-pointer"
@@ -1045,7 +1093,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
 
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-amber-300">Oggetti &amp; Indizi ({bundle.items.length})</div>
+                        <div className="font-bold text-amber-300">{t('prepStudio.bundleItems', { count: bundle.items.length })}</div>
                         {bundle.items.map((it, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
                             <span>• <strong>{it.name}</strong> [{it.itemType}]</span>
@@ -1058,7 +1106,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
 
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-purple-300">Correlazioni ({bundle.relations.length})</div>
+                        <div className="font-bold text-purple-300">{t('prepStudio.bundleRelations', { count: bundle.relations.length })}</div>
                         {bundle.relations.map((r, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
                             <span>• {r.sourceName} ↔ {r.targetName} ({r.relationType})</span>
@@ -1071,7 +1119,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
 
                       <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-                        <div className="font-bold text-amber-200">Scaletta Scene ({bundle.sessionBeats.length})</div>
+                        <div className="font-bold text-amber-200">{t('prepStudio.bundleBeats', { count: bundle.sessionBeats.length })}</div>
                         {bundle.sessionBeats.map((b, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[11px] text-slate-300">
                             <span>• <strong>{b.title}</strong></span>
@@ -1087,8 +1135,8 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 ) : (
                   <div className="grimoire-card rounded-xl p-10 text-center text-xs text-slate-400 space-y-2">
                     <BookOpen className="h-8 w-8 text-amber-400/70 mx-auto" />
-                    <div className="font-semibold text-slate-200">Nessuna estrazione attiva</div>
-                    <p>Carica un PDF o testo Markdown a sinistra, seleziona un capitolo e clicca "Traduci Capitolo" o "Analizza".</p>
+                    <div className="font-semibold text-slate-200">{t('prepStudio.noExtraction')}</div>
+                    <p>{t('prepStudio.noExtractionHint')}</p>
                   </div>
                 )}
 
@@ -1097,9 +1145,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     <div className="flex items-center justify-between">
                       <h3 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
                         <MapIcon className="h-4 w-4" />
-                        Immagini estratte dal PDF (assegnazione manuale) ({selectedDoc.extractedImages.length})
+                        {t('prepStudio.extractedImages', { count: selectedDoc.extractedImages.length })}
                       </h3>
-                      <span className="text-[11px] text-slate-400">Usa solo se desideri applicarla a un luogo</span>
+                      <span className="text-[11px] text-slate-400">{t('prepStudio.extractedImagesHint')}</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {selectedDoc.extractedImages.map((img, idx) => {
@@ -1112,11 +1160,11 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           >
                             <img
                               src={img.url}
-                              alt={`PDF p.${img.page}`}
+                              alt={t('prepStudio.pdfPageAlt', { page: img.page })}
                               className="w-full h-36 object-contain rounded bg-black/50 border border-slate-800"
                             />
                             <div className="flex items-center justify-between text-[10px] text-slate-400">
-                              <span>Pagina {img.page}</span>
+                              <span>{t('prepStudio.page', { page: img.page })}</span>
                               <span>{img.width}×{img.height}</span>
                             </div>
                             {snapshot.locations.length > 0 && (
@@ -1146,7 +1194,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                                     className="inline-flex items-center justify-center gap-1 rounded bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
                                   >
                                     <MapIcon className="h-3 w-3" />
-                                    Usa come Mappa
+                                    {t('prepStudio.useAsMap')}
                                   </button>
                                   <button
                                     type="button"
@@ -1156,7 +1204,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                                     className="inline-flex items-center justify-center gap-1 rounded bg-sky-500/20 border border-sky-500/40 hover:bg-sky-500/30 px-2 py-1 text-[11px] font-semibold text-sky-200 cursor-pointer"
                                   >
                                     <ImageIcon className="h-3 w-3" />
-                                    Usa come Scena
+                                    {t('prepStudio.useAsScene')}
                                   </button>
                                 </div>
                               </div>
@@ -1201,13 +1249,13 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 <input
                   value={beatTitle}
                   onChange={(e) => setBeatTitle(e.target.value)}
-                  placeholder="Titolo scena (es. Agguato al Ponte)..."
+                  placeholder={t('prepStudio.beatTitlePlaceholder')}
                   className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
                 />
                 <input
                   value={beatSummary}
                   onChange={(e) => setBeatSummary(e.target.value)}
-                  placeholder="Cosa accade / note DM..."
+                  placeholder={t('prepStudio.beatSummaryPlaceholder')}
                   className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
                 />
                 <select
@@ -1215,7 +1263,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   onChange={(e) => setBeatLocId(e.target.value)}
                   className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
                 >
-                  <option value="">Luogo collegato (opz.)...</option>
+                  <option value="">{t('prepStudio.beatLocationPlaceholder')}</option>
                   {snapshot.locations.map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
                   ))}
@@ -1224,7 +1272,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   <input
                     value={beatMonsters}
                     onChange={(e) => setBeatMonsters(e.target.value)}
-                    placeholder="Mostri (virgola)..."
+                    placeholder={t('prepStudio.beatMonstersPlaceholder')}
                     className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-slate-100"
                   />
                   <button
@@ -1254,7 +1302,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       </div>
                       <p className="text-[11px] text-slate-300">{b.summary}</p>
                       {b.monsterNames.length > 0 && (
-                        <div className="text-[10px] text-rose-300">Mostri pronti: {b.monsterNames.join(', ')}</div>
+                        <div className="text-[10px] text-rose-300">{t('prepStudio.monstersReady', { names: b.monsterNames.join(', ') })}</div>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
@@ -1263,12 +1311,12 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           await fetch(`/api/campaigns/${campaignId}/prep/beats/${b.id}/activate`, {
                             method: 'POST',
                           });
-                          setStatusMsg(`Scena "${b.title}" attivata al tavolo con party e mostri.`);
+                          setStatusMsg({ text: t('prepStudio.beatActivated', { title: b.title }), error: false });
                           onRefreshState();
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-semibold text-white cursor-pointer"
                       >
-                        <Play className="h-3.5 w-3.5" /> Attiva al Tavolo
+                        <Play className="h-3.5 w-3.5" /> {t('prepStudio.activateAtTable')}
                       </button>
                       <button
                         onClick={async () => {
@@ -1310,22 +1358,22 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 }}
                 className="grimoire-card rounded-xl p-4 flex flex-wrap items-center gap-2"
               >
-                <input value={mName} onChange={(e) => setMName(e.target.value)} placeholder="Nome creatura..." className="w-40 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={mName} onChange={(e) => setMName(e.target.value)} placeholder={t('prepStudio.creatureNamePlaceholder')} className="w-40 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                  <span>GS</span>
-                  <input value={mCr} onChange={(e) => setMCr(e.target.value)} placeholder="GS" className="w-14 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                  <span>{t('prepStudio.cr')}</span>
+                  <input value={mCr} onChange={(e) => setMCr(e.target.value)} placeholder={t('prepStudio.cr')} className="w-14 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
                 </label>
                 <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                  <span>HP</span>
-                  <input type="number" value={mHp} onChange={(e) => setMHp(Number(e.target.value))} placeholder="HP" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                  <span>{t('prepStudio.hp')}</span>
+                  <input type="number" value={mHp} onChange={(e) => setMHp(Number(e.target.value))} placeholder={t('prepStudio.hp')} className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
                 </label>
                 <label className="flex items-center gap-1 text-[11px] text-slate-400">
-                  <span>CA</span>
-                  <input type="number" value={mAc} onChange={(e) => setMAc(Number(e.target.value))} placeholder="CA" className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                  <span>{t('prepStudio.ac')}</span>
+                  <input type="number" value={mAc} onChange={(e) => setMAc(Number(e.target.value))} placeholder={t('prepStudio.ac')} className="w-16 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
                 </label>
-                <input value={mAttacks} onChange={(e) => setMAttacks(e.target.value)} placeholder="Attacchi e danni..." className="flex-1 min-w-[180px] rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={mAttacks} onChange={(e) => setMAttacks(e.target.value)} placeholder={t('prepStudio.attacksPlaceholder')} className="flex-1 min-w-[180px] rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 <button type="submit" className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 font-semibold text-white cursor-pointer">
-                  + Aggiungi Mostro
+                  {t('prepStudio.addMonster')}
                 </button>
               </form>
 
@@ -1337,7 +1385,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         type="button"
                         onClick={() => onInspectEntity?.({ kind: 'monster', data: m })}
                         className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 cursor-pointer"
-                        title="Vedi scheda e immagine creatura"
+                        title={t('prepStudio.viewCreatureTitle')}
                       >
                         {m.imageUrl || m.fullBodyImageUrl ? (
                           <img
@@ -1352,7 +1400,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         )}
                         <div className="min-w-0">
                           <div className="font-bold text-slate-100 truncate">{m.name}</div>
-                          <div className="text-[11px] text-rose-300">GS {m.cr} • HP {m.hp} • CA {m.ac}</div>
+                          <div className="text-[11px] text-rose-300">{t('prepStudio.monsterStats', { cr: m.cr, hp: m.hp, ac: m.ac })}</div>
                         </div>
                       </button>
                       <div className="flex items-center gap-1 shrink-0">
@@ -1361,7 +1409,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                             type="button"
                             onClick={() => onInspectEntity({ kind: 'monster', data: m })}
                             className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
-                            title="Scheda e Immagine"
+                            title={t('prepStudio.sheetAndImage')}
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
@@ -1372,7 +1420,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                             disabled={generatingVisualKey === `monster-${m.id}-portrait`}
                             onClick={() => void onGenerateEntityVisual('monster', m.id, 'portrait')}
                             className="p-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
-                            title="Genera Ritratto FLUX"
+                            title={t('prepStudio.generatePortrait')}
                           >
                             {generatingVisualKey === `monster-${m.id}-portrait` ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1392,7 +1440,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         </button>
                       </div>
                     </div>
-                    {m.attacks && <p className="text-[11px] text-slate-300"><strong>Attacchi:</strong> {m.attacks}</p>}
+                    {m.attacks && <p className="text-[11px] text-slate-300"><strong>{t('prepStudio.attacks')}</strong> {m.attacks}</p>}
                     {m.abilities && <p className="text-[11px] text-slate-400">{m.abilities}</p>}
                     <button
                       onClick={async () => {
@@ -1401,12 +1449,12 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({ hiddenFromPlayers: true }),
                         });
-                        setStatusMsg(`"${m.name}" inserito sulla mappa attiva (nascosto ai giocatori).`);
+                        setStatusMsg({ text: t('prepStudio.monsterSpawned', { name: m.name }), error: false });
                         onRefreshState();
                       }}
                       className="w-full rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 py-1.5 font-semibold text-rose-200 cursor-pointer"
                     >
-                      Spawna su Mappa (Nascosto)
+                      {t('prepStudio.spawnHidden')}
                     </button>
                   </div>
                 ))}
@@ -1439,18 +1487,18 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                 }}
                 className="grimoire-card rounded-xl p-4 grid grid-cols-1 md:grid-cols-5 gap-2"
               >
-                <input value={iName} onChange={(e) => setIName(e.target.value)} placeholder="Nome oggetto/indizio..." className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={iName} onChange={(e) => setIName(e.target.value)} placeholder={t('prepStudio.itemNamePlaceholder')} className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 <select value={iType} onChange={(e) => setIType(e.target.value as CampaignItemType)} className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100">
-                  <option value="oggetto_magico">Oggetto Magico</option>
-                  <option value="indizio">Indizio</option>
-                  <option value="arma">Arma</option>
-                  <option value="pozione">Pozione</option>
-                  <option value="tesoro">Tesoro</option>
+                  <option value="oggetto_magico">{t('prepStudio.itemTypeOggettoMagico')}</option>
+                  <option value="indizio">{t('prepStudio.itemTypeIndizio')}</option>
+                  <option value="arma">{t('prepStudio.itemTypeArma')}</option>
+                  <option value="pozione">{t('prepStudio.itemTypePozione')}</option>
+                  <option value="tesoro">{t('prepStudio.itemTypeTesoro')}</option>
                 </select>
-                <input value={iRarity} onChange={(e) => setIRarity(e.target.value)} placeholder="Rarità" className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
-                <input value={iDesc} onChange={(e) => setIDesc(e.target.value)} placeholder="Descrizione pubblica..." className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={iRarity} onChange={(e) => setIRarity(e.target.value)} placeholder={t('prepStudio.rarityPlaceholder')} className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
+                <input value={iDesc} onChange={(e) => setIDesc(e.target.value)} placeholder={t('prepStudio.publicDescriptionPlaceholder')} className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-slate-100" />
                 <div className="flex gap-1.5">
-                  <input value={iSecret} onChange={(e) => setISecret(e.target.value)} placeholder="Segreto DM..." className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
+                  <input value={iSecret} onChange={(e) => setISecret(e.target.value)} placeholder={t('prepStudio.dmSecretPlaceholder')} className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100" />
                   <button type="submit" className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 font-bold text-slate-950 cursor-pointer">
                     <Plus className="h-4 w-4" />
                   </button>
@@ -1467,7 +1515,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           type="button"
                           onClick={() => onInspectEntity?.({ kind: 'item', data: it })}
                           className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 cursor-pointer"
-                          title="Vedi scheda e illustrazione oggetto"
+                          title={t('prepStudio.viewItemTitle')}
                         >
                           {it.imageUrl ? (
                             <img
@@ -1483,7 +1531,8 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           <div className="min-w-0">
                             <div className="font-bold text-slate-100 truncate">{it.name}</div>
                             <div className="text-[10px] text-amber-300 uppercase">
-                              {ITEM_TYPE_LABELS[it.itemType] ?? it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
+                              {ITEM_TYPE_LABEL_KEYS[it.itemType] ? t(ITEM_TYPE_LABEL_KEYS[it.itemType]) : it.itemType} • {it.rarity}{' '}
+                              {it.revealedToPlayers ? t('prepStudio.revealed') : t('prepStudio.secret')}
                             </div>
                           </div>
                         </button>
@@ -1493,7 +1542,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                               type="button"
                               onClick={() => onInspectEntity({ kind: 'item', data: it })}
                               className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
-                              title="Scheda e Immagine"
+                              title={t('prepStudio.sheetAndImage')}
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
@@ -1504,7 +1553,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                               disabled={generatingVisualKey === `item-${it.id}-portrait`}
                               onClick={() => void onGenerateEntityVisual('item', it.id, 'portrait')}
                               className="p-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
-                              title="Genera Illustrazione FLUX"
+                              title={t('prepStudio.generateIllustration')}
                             >
                               {generatingVisualKey === `item-${it.id}-portrait` ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1527,7 +1576,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       <p className="text-[11px] text-slate-300">{it.description}</p>
                       {it.dmSecret && (
                         <div className="rounded bg-amber-950/30 border border-amber-500/25 px-2 py-1 text-[10px] text-amber-200">
-                          <strong>Segreto DM:</strong> {it.dmSecret}
+                          <strong>{t('prepStudio.dmSecret')}</strong> {it.dmSecret}
                         </div>
                       )}
                       <div className="flex items-center gap-1.5 pt-1">
@@ -1554,7 +1603,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           }}
                           className="rounded-lg bg-sky-600 hover:bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
                         >
-                          Assegna
+                          {t('prepStudio.assign')}
                         </button>
                         {!it.revealedToPlayers && (
                           <button
@@ -1564,7 +1613,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                             }}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-amber-200 cursor-pointer"
                           >
-                            <Eye className="h-3 w-3" /> Rivela
+                            <Eye className="h-3 w-3" /> {t('prepStudio.reveal')}
                           </button>
                         )}
                       </div>
@@ -1579,10 +1628,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           {tab === 'batch' && (
             <div className="max-w-xl mx-auto grimoire-card rounded-2xl p-6 space-y-4 text-xs">
               <h3 className="font-display text-base font-bold text-amber-200">
-                Pre-Generazione Visiva su GPU node RTX 4090
+                {t('prepStudio.batchTitle')}
               </h3>
               <p className="text-slate-300 leading-relaxed">
-                Genera in sequenza tutte le illustrazioni mancanti (o ancora salvate come placeholder SVG) prima che inizi la sessione.
+                {t('prepStudio.batchDescription')}
               </p>
 
               <label className="flex items-center justify-between rounded-xl border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 cursor-pointer">
@@ -1593,51 +1642,51 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     onChange={(e) => setRegeneratePlaceholders(e.target.checked)}
                     className="accent-amber-500"
                   />
-                  Includi e rigenera anche i placeholder SVG
+                  {t('prepStudio.regeneratePlaceholders')}
                 </span>
-                <span className="text-[10px] text-amber-300/80 uppercase">Consigliato</span>
+                <span className="text-[10px] text-amber-300/80 uppercase">{t('prepStudio.recommended')}</span>
               </label>
 
               <div className="space-y-2">
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incScenes} onChange={(e) => setIncScenes(e.target.checked)} className="accent-amber-500" />
-                    Scenari mancanti
+                    {t('prepStudio.missingScenes')}
                   </span>
                   <span className="font-mono-num text-amber-300">{missingScenes}</span>
                 </label>
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incMaps} onChange={(e) => setIncMaps(e.target.checked)} className="accent-amber-500" />
-                    Mappe Tattiche 2D mancanti
+                    {t('prepStudio.missingMaps')}
                   </span>
                   <span className="font-mono-num text-sky-300">{missingMaps}</span>
                 </label>
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incPortraits} onChange={(e) => setIncPortraits(e.target.checked)} className="accent-amber-500" />
-                    Ritratti PG &amp; NPC mancanti
+                    {t('prepStudio.missingPortraits')}
                   </span>
                   <span className="font-mono-num text-emerald-300">{missingPortraits}</span>
                 </label>
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incMonsters} onChange={(e) => setIncMonsters(e.target.checked)} className="accent-amber-500" />
-                    Ritratti Bestiario / Mostri mancanti
+                    {t('prepStudio.missingMonsters')}
                   </span>
                   <span className="font-mono-num text-rose-300">{missingMonsters}</span>
                 </label>
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incItems} onChange={(e) => setIncItems(e.target.checked)} className="accent-amber-500" />
-                    Illustrazioni Oggetti &amp; Loot mancanti
+                    {t('prepStudio.missingItems')}
                   </span>
                   <span className="font-mono-num text-violet-300">{missingItems}</span>
                 </label>
                 <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 cursor-pointer">
                   <span className="flex items-center gap-2 text-slate-200">
                     <input type="checkbox" checked={incStandees} onChange={(e) => setIncStandees(e.target.checked)} className="accent-amber-500" />
-                    Figure Intere (Standee per Scena) PG, NPC &amp; Mostri
+                    {t('prepStudio.missingStandees')}
                   </span>
                   <span className="font-mono-num text-cyan-300">{missingStandees}</span>
                 </label>
@@ -1679,9 +1728,12 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       const out = (await res.json()) as { generated: number; fallbackCount?: number };
                       const warn =
                         out.fallbackCount && out.fallbackCount > 0
-                          ? ` (${out.fallbackCount} salvati come SVG di ripiego: controlla FLUX su GPU node)`
+                          ? t('prepStudio.batchFallbackWarn', { count: out.fallbackCount })
                           : '';
-                      setStatusMsg(`Batch FLUX completato: ${out.generated} asset elaborati.${warn}`);
+                      setStatusMsg({
+                        text: t('prepStudio.batchDone', { generated: out.generated, warn }),
+                        error: false,
+                      });
                       onRefreshState();
                     }
                   } finally {
@@ -1693,10 +1745,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
               >
                 {runningBatch ? <Loader2 className="h-4 w-4 animate-spin" /> : totalSelectedMissing === 0 ? <Check className="h-4 w-4 text-emerald-300" /> : <Flame className="h-4 w-4" />}
                 {runningBatch
-                  ? 'Generazione Batch in corso...'
+                  ? t('prepStudio.batchRunning')
                   : totalSelectedMissing === 0
-                    ? 'Tutti gli asset selezionati sono già generati ✓'
-                    : `Avvia Batch su GPU node 4090 (${totalSelectedMissing} asset)`}
+                    ? t('prepStudio.allGenerated')
+                    : t('prepStudio.startBatch', { count: totalSelectedMissing })}
               </button>
             </div>
           )}
