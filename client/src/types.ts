@@ -555,6 +555,7 @@ export type ImageProvider = 'local' | 'cloud' | 'mock';
 export type SttProvider = 'local' | 'cloud' | 'none';
 export type TtsProvider = 'local' | 'cloud' | 'browser';
 
+/** Le chiavi API non vengono mai restituite: solo `has*ApiKey` e un'anteprima `••••` + ultime 4 cifre. */
 export interface AiSettingsPublic {
   aiMode: AiMode;
   presetId: string;

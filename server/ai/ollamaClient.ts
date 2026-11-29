@@ -12,6 +12,7 @@ import {
 import {
   getAiRuntimeSettings,
   getArchitectureLabel,
+  logUpstreamError,
   mergeAiSettings,
   resolveEffectiveKey,
 } from './runtimeConfig.js';
@@ -125,7 +126,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
                   : 'Online via Tailscale',
           };
 
-  const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudSttBaseUrl));
+  const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudSttBaseUrl));
   const whisperStt: NodeServiceHealth =
     rt.sttProvider === 'none'
       ? { online: false, label: 'Voce STT (Disattivata)', detail: 'Usa chat, dadi o PTT locale' }
@@ -141,7 +142,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
             detail: whisperOk ? 'Pronto (IT)' : 'Offline (usa chat o simula parlato)',
           };
 
-  const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudImageBaseUrl));
+  const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey, rt.cloudImageBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudImageBaseUrl));
   const gpuNodeFlux: NodeServiceHealth =
     rt.imageProvider === 'mock'
       ? { online: true, label: 'Immagini (Mock SVG)', detail: 'Segnaposto SVG rapidi attivi' }
@@ -166,7 +167,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
                       : 'HTTP Worker pronto',
           };
 
-  const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudTtsBaseUrl));
+  const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudTtsBaseUrl));
   const localTts: NodeServiceHealth =
     rt.ttsProvider === 'browser'
       ? { online: true, label: 'Voce TTS (Browser IT)', detail: 'Sintesi vocale gratuita nel browser' }
@@ -363,11 +364,13 @@ async function callOpenAiCompatChat(
           useJsonResponseFormat = false;
           continue;
         }
-        throw new Error(`Cloud LLM ${model} HTTP 400: ${errBody.slice(0, 160)}`);
+        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
+        throw new Error(`Cloud LLM ${model} HTTP 400`);
       }
       if (res.status === 429 || res.status === 503) {
         const errBody = await res.text().catch(() => '');
-        lastError = new Error(`Cloud LLM ${model} rate/busy (${res.status}): ${errBody.slice(0, 140)}`);
+        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
+        lastError = new Error(`Cloud LLM ${model} rate/busy (${res.status})`);
         if (attemptIdx < retryDelays.length) {
           await sleep(retryDelays[attemptIdx]);
           continue;
@@ -376,7 +379,8 @@ async function callOpenAiCompatChat(
       }
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
-        throw new Error(`Cloud LLM ${model} HTTP ${res.status}: ${errBody.slice(0, 160)}`);
+        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
+        throw new Error(`Cloud LLM ${model} HTTP ${res.status}`);
       }
       const payload = await res.json();
       return extractOpenAiContent(payload);
@@ -654,6 +658,19 @@ export async function describeImageWithFastVision(
       return null;
     }
   }, 'high');
+}
+
+/**
+ * True se il test punta a un URL LLM diverso da quello salvato senza fornire una chiave propria
+ * (la chiave salvata non viene mai inviata a un altro host).
+ */
+export function testDraftNeedsOwnKey(draft: AiSettingsUpdatePayload): boolean {
+  const current = getAiRuntimeSettings();
+  const merged = mergeAiSettings(current, draft);
+  if (merged.llmProvider !== 'cloud') return false;
+  if (merged.cloudLlmBaseUrl === current.cloudLlmBaseUrl) return false;
+  if (typeof draft.cloudLlmApiKey === 'string' && draft.cloudLlmApiKey.trim()) return false;
+  return !isLocalUrl(merged.cloudLlmBaseUrl);
 }
 
 export async function testAiConnection(

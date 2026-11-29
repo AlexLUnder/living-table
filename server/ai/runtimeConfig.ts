@@ -120,12 +120,53 @@ export function maskApiKey(key: string): string {
   const k = key.trim();
   if (!k) return '';
   if (k.length < 10) return '••••';
-  return `${k.slice(0, 4)}...${k.slice(-4)}`;
+  return `••••${k.slice(-4)}`;
 }
 
-export function resolveEffectiveKey(specificKey: string, fallbackLlmKey: string): string {
+/** Logga lato server il corpo di errore di un provider esterno, senza la API key. */
+export function logUpstreamError(label: string, status: number, body: string, apiKey = ''): void {
+  let text = body.slice(0, 500);
+  if (apiKey) text = text.split(apiKey).join('[redacted]');
+  console.warn(`[${label}] HTTP ${status}: ${text}`);
+}
+
+function urlHost(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Chiave effettiva per un servizio: la sua chiave dedicata, altrimenti quella LLM
+ * solo se il servizio punta allo stesso host del provider LLM.
+ */
+export function resolveEffectiveKey(
+  specificKey: string,
+  fallbackLlmKey: string,
+  baseUrl: string,
+  llmBaseUrl: string
+): string {
   const s = specificKey.trim();
-  return s || fallbackLlmKey.trim();
+  if (s) return s;
+  const host = urlHost(baseUrl);
+  if (!host || host !== urlHost(llmBaseUrl)) return '';
+  return fallbackLlmKey.trim();
+}
+
+/** Una chiave salvata resta valida solo per l'URL per cui è stata inserita. */
+function mergeApiKey(
+  currentKey: string,
+  currentUrl: string,
+  nextUrl: string,
+  patchKey: unknown,
+  clear: boolean | undefined
+): string {
+  if (clear) return '';
+  if (typeof patchKey === 'string' && patchKey.trim().length > 0) return patchKey.trim();
+  if (nextUrl !== currentUrl) return '';
+  return currentKey;
 }
 
 export function mergeAiSettings(
@@ -133,14 +174,27 @@ export function mergeAiSettings(
   patch: AiSettingsUpdatePayload
 ): AiRuntimeSettings {
   const nextMode: AiMode = patch.aiMode ?? current.aiMode;
+  const cloudLlmBaseUrl =
+    typeof patch.cloudLlmBaseUrl === 'string'
+      ? normalizeBaseUrl(patch.cloudLlmBaseUrl, current.cloudLlmBaseUrl)
+      : current.cloudLlmBaseUrl;
+  const cloudImageBaseUrl =
+    typeof patch.cloudImageBaseUrl === 'string'
+      ? normalizeBaseUrl(patch.cloudImageBaseUrl, current.cloudImageBaseUrl)
+      : current.cloudImageBaseUrl;
+  const cloudSttBaseUrl =
+    typeof patch.cloudSttBaseUrl === 'string'
+      ? normalizeBaseUrl(patch.cloudSttBaseUrl, current.cloudSttBaseUrl)
+      : current.cloudSttBaseUrl;
+  const cloudTtsBaseUrl =
+    typeof patch.cloudTtsBaseUrl === 'string'
+      ? normalizeBaseUrl(patch.cloudTtsBaseUrl, current.cloudTtsBaseUrl)
+      : current.cloudTtsBaseUrl;
   const next: AiRuntimeSettings = {
     aiMode: nextMode,
     presetId: typeof patch.presetId === 'string' ? patch.presetId.trim() || nextMode : current.presetId,
     llmProvider: patch.llmProvider ?? current.llmProvider,
-    cloudLlmBaseUrl:
-      typeof patch.cloudLlmBaseUrl === 'string'
-        ? normalizeBaseUrl(patch.cloudLlmBaseUrl, current.cloudLlmBaseUrl)
-        : current.cloudLlmBaseUrl,
+    cloudLlmBaseUrl,
     cloudLlmFastModel:
       typeof patch.cloudLlmFastModel === 'string'
         ? patch.cloudLlmFastModel.trim()
@@ -153,44 +207,41 @@ export function mergeAiSettings(
       typeof patch.cloudLlmEmbedModel === 'string'
         ? patch.cloudLlmEmbedModel.trim()
         : current.cloudLlmEmbedModel,
-    cloudLlmApiKey: patch.clearCloudLlmApiKey
-      ? ''
-      : typeof patch.cloudLlmApiKey === 'string' && patch.cloudLlmApiKey.trim().length > 0
-        ? patch.cloudLlmApiKey.trim()
-        : current.cloudLlmApiKey,
+    cloudLlmApiKey: mergeApiKey(
+      current.cloudLlmApiKey,
+      current.cloudLlmBaseUrl,
+      cloudLlmBaseUrl,
+      patch.cloudLlmApiKey,
+      patch.clearCloudLlmApiKey
+    ),
     imageProvider: patch.imageProvider ?? current.imageProvider,
-    cloudImageBaseUrl:
-      typeof patch.cloudImageBaseUrl === 'string'
-        ? normalizeBaseUrl(patch.cloudImageBaseUrl, current.cloudImageBaseUrl)
-        : current.cloudImageBaseUrl,
+    cloudImageBaseUrl,
     cloudImageModel:
       typeof patch.cloudImageModel === 'string'
         ? patch.cloudImageModel.trim()
         : current.cloudImageModel,
-    cloudImageApiKey: patch.clearCloudImageApiKey
-      ? ''
-      : typeof patch.cloudImageApiKey === 'string' && patch.cloudImageApiKey.trim().length > 0
-        ? patch.cloudImageApiKey.trim()
-        : current.cloudImageApiKey,
+    cloudImageApiKey: mergeApiKey(
+      current.cloudImageApiKey,
+      current.cloudImageBaseUrl,
+      cloudImageBaseUrl,
+      patch.cloudImageApiKey,
+      patch.clearCloudImageApiKey
+    ),
     sttProvider: patch.sttProvider ?? current.sttProvider,
-    cloudSttBaseUrl:
-      typeof patch.cloudSttBaseUrl === 'string'
-        ? normalizeBaseUrl(patch.cloudSttBaseUrl, current.cloudSttBaseUrl)
-        : current.cloudSttBaseUrl,
+    cloudSttBaseUrl,
     cloudSttModel:
       typeof patch.cloudSttModel === 'string'
         ? patch.cloudSttModel.trim()
         : current.cloudSttModel,
-    cloudSttApiKey: patch.clearCloudSttApiKey
-      ? ''
-      : typeof patch.cloudSttApiKey === 'string' && patch.cloudSttApiKey.trim().length > 0
-        ? patch.cloudSttApiKey.trim()
-        : current.cloudSttApiKey,
+    cloudSttApiKey: mergeApiKey(
+      current.cloudSttApiKey,
+      current.cloudSttBaseUrl,
+      cloudSttBaseUrl,
+      patch.cloudSttApiKey,
+      patch.clearCloudSttApiKey
+    ),
     ttsProvider: patch.ttsProvider ?? current.ttsProvider,
-    cloudTtsBaseUrl:
-      typeof patch.cloudTtsBaseUrl === 'string'
-        ? normalizeBaseUrl(patch.cloudTtsBaseUrl, current.cloudTtsBaseUrl)
-        : current.cloudTtsBaseUrl,
+    cloudTtsBaseUrl,
     cloudTtsModel:
       typeof patch.cloudTtsModel === 'string'
         ? patch.cloudTtsModel.trim()
@@ -199,11 +250,13 @@ export function mergeAiSettings(
       typeof patch.cloudTtsVoice === 'string'
         ? patch.cloudTtsVoice.trim() || 'alloy'
         : current.cloudTtsVoice,
-    cloudTtsApiKey: patch.clearCloudTtsApiKey
-      ? ''
-      : typeof patch.cloudTtsApiKey === 'string' && patch.cloudTtsApiKey.trim().length > 0
-        ? patch.cloudTtsApiKey.trim()
-        : current.cloudTtsApiKey,
+    cloudTtsApiKey: mergeApiKey(
+      current.cloudTtsApiKey,
+      current.cloudTtsBaseUrl,
+      cloudTtsBaseUrl,
+      patch.cloudTtsApiKey,
+      patch.clearCloudTtsApiKey
+    ),
   };
   return next;
 }

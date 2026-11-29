@@ -51,7 +51,7 @@ export async function synthesizeSpeech(params: {
 
   const isCloud = rt.ttsProvider === 'cloud';
   const endpoint = isCloud ? buildSpeechUrl(rt.cloudTtsBaseUrl) : `${config.ttsUrl}/v1/audio/speech`;
-  const apiKey = isCloud ? resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey) : '';
+  const apiKey = isCloud ? resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) : '';
 
   if (isCloud && !apiKey && !endpoint.includes('127.0.0.1') && !endpoint.includes('localhost')) {
     return {
