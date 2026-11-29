@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { io } from 'socket.io-client';
-import { collectEntityRefs, matchRoutePolicy } from '../server/authz.ts';
+import {
+  ENTITY_ID_FIELDS,
+  ROUTE_POLICIES,
+  collectEntityRefs,
+  findNonCanonicalId,
+  isCanonicalId,
+  matchRoutePolicy,
+} from '../server/authz.ts';
 import { FILE_SUFFIX_BYTES, randomFileSuffix, withRandomSuffix } from '../server/fileNames.ts';
 import { hostnameOf, loopbackHostsAllowed, parseAllowedHosts } from '../server/netConfig.ts';
 import {
@@ -109,6 +116,82 @@ describe('unità: host, nomi file, segreto, impronta del PIN, id secondari', () 
       refs.map((r) => `${r.table}:${r.id}`).sort(),
       ['campaign_monsters:8', 'characters:11', 'characters:6', 'locations:2', 'npcs:3'].sort()
     );
+  });
+});
+
+describe('unità: id in forma canonica (B1-bis)', () => {
+  /** Grafie che Number() accetta (o quasi) ma che non sono un id canonico. */
+  const BAD: unknown[] = ['1e0', [1], '+1', '0x1', '01', ' 1', '1 ', '1.0', 1.5, true, {}, '', 0, -1, '-1', 2 ** 53, 'abc'];
+  const GOOD: unknown[] = [1, '1', 42, '42'];
+  const SCALAR_FIELDS = [...Object.keys(ENTITY_ID_FIELDS), 'campaignId'];
+
+  test('isCanonicalId', () => {
+    for (const v of GOOD) assert.equal(isCanonicalId(v), true, JSON.stringify(v));
+    for (const v of BAD) assert.equal(isCanonicalId(v), false, JSON.stringify(v));
+  });
+
+  test('campi id di corpo e query: non canonico -> campo segnalato; canonico, null o assente -> ok', () => {
+    for (const field of [...SCALAR_FIELDS, 'entityId']) {
+      for (const bad of BAD) {
+        assert.equal(findNonCanonicalId(null, [], { [field]: bad }), `body.${field}`, `${field}=${JSON.stringify(bad)}`);
+      }
+      for (const good of [...GOOD, null, undefined]) {
+        assert.equal(findNonCanonicalId(null, [], { [field]: good }), null, `${field}=${JSON.stringify(good)}`);
+      }
+    }
+    for (const field of SCALAR_FIELDS) {
+      for (const bad of BAD) {
+        assert.equal(findNonCanonicalId(null, [], {}, { [field]: bad }), `query.${field}`, `${field}=${JSON.stringify(bad)}`);
+      }
+      for (const good of GOOD) assert.equal(findNonCanonicalId(null, [], {}, { [field]: good }), null);
+    }
+  });
+
+  test('sceneCast[].entityId e targetCharacterIds[]', () => {
+    for (const bad of BAD) {
+      const actor = { id: 'a', entityType: 'npc', entityId: bad };
+      assert.notEqual(findNonCanonicalId(null, [], { sceneCast: [actor] }), null, JSON.stringify(bad));
+      assert.notEqual(findNonCanonicalId(null, [], { targetCharacterIds: [3, bad] }), null, JSON.stringify(bad));
+    }
+    // Un elenco dove serve un elenco, uno scalare dove serve un elenco no.
+    assert.equal(findNonCanonicalId(null, [], { targetCharacterIds: 3 }), 'body.targetCharacterIds');
+    assert.equal(findNonCanonicalId(null, [], { sceneCast: {} }), 'body.sceneCast');
+    assert.equal(findNonCanonicalId(null, [], { targetCharacterIds: Array(201).fill(1) }), 'body.targetCharacterIds');
+    assert.equal(
+      findNonCanonicalId(null, [], {
+        sceneCast: [{ id: 'a', entityType: 'npc', entityId: 3 }, { id: 'b', entityType: 'npc', entityId: null }],
+        targetCharacterIds: [1, '2'],
+      }),
+      null
+    );
+  });
+
+  test('parametri id di ogni route della tabella: grafie non canoniche -> segnalate', () => {
+    const badPath = ['1e0', '+1', '0x1', '01', ' 1', '1.0', '1.5', 'true', '-1', '0'];
+    let checked = 0;
+    for (const policy of ROUTE_POLICIES) {
+      const names = policy.path.split('/').filter((seg) => seg.startsWith(':')).map((seg) => seg.slice(1));
+      const idNames = names.filter((n) => n === 'id' || n in ENTITY_ID_FIELDS);
+      if (idNames.length === 0) continue;
+      for (const target of idNames) {
+        for (const bad of [...badPath, 'OK']) {
+          const urlPath = policy.path
+            .split('/')
+            .map((seg) => (seg.startsWith(':') ? encodeURIComponent(seg.slice(1) === target && bad !== 'OK' ? bad : '7') : seg))
+            .join('/');
+          const m = matchRoutePolicy(policy.method, urlPath);
+          assert.equal(m?.policy, policy, urlPath);
+          const found = findNonCanonicalId(m!.policy, m!.params, {});
+          if (bad === 'OK') assert.equal(found, null, urlPath);
+          else assert.equal(found, `:${target}`, `${policy.method} ${urlPath}`);
+          checked++;
+        }
+      }
+    }
+    assert.ok(checked > 400, `controllati ${checked}`);
+    // :category / :slot non sono id.
+    const audio = matchRoutePolicy('DELETE', '/api/audio/music/battle-01')!;
+    assert.equal(findNonCanonicalId(audio.policy, audio.params, {}), null);
   });
 });
 

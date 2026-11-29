@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, test } from 'node:test';
 import type { Socket } from 'socket.io-client';
+import { ENTITY_ID_FIELDS } from '../server/authz.ts';
 import {
   connectSocket,
   getFirstCampaignId,
@@ -292,6 +293,132 @@ describe('B1: id di un altra campagna (DM sbloccato solo sulla campagna A)', () 
     // Controllo: le stesse route con id di A funzionano per dm2.
     const ok = await api(`/api/campaigns/${A}/tokens`, { method: 'POST', cookie: dm2, body: { label: 'ok', locationId: ids.locA } });
     assert.equal(ok.status, 200);
+  });
+
+  /** Grafie dello stesso id che Number() accetta (o quasi) ma che non sono canoniche (B1-bis). */
+  const spellings = (n: number): unknown[] => [
+    `${n}e0`,
+    [n],
+    `+${n}`,
+    `0x${n.toString(16)}`,
+    `0${n}`,
+    ` ${n}`,
+    `${n}.0`,
+    n + 0.5,
+    true,
+    {},
+  ];
+  /** Le stesse grafie come stringhe di query (elenco e oggetto con la sintassi di qs). */
+  const querySpellings = (field: string, n: number): string[] => [
+    `${field}=${n}e0`,
+    `${field}[0]=${n}`,
+    `${field}=%2B${n}`,
+    `${field}=0x${n.toString(16)}`,
+    `${field}=0${n}`,
+    `${field}=%20${n}`,
+    `${field}=${n}.0`,
+    `${field}=${n}.5`,
+    `${field}=true`,
+    `${field}[a]=${n}`,
+  ];
+  const BODY_ID_FIELDS = [...Object.keys(ENTITY_ID_FIELDS), 'campaignId', 'entityId'];
+
+  test('B1-bis tabella: ogni campo id con una grafia non canonica -> 400 invalid_id; canonico -> non 400', async () => {
+    const route = `/api/campaigns/${A}/prep/auto-status`;
+    const missing = 999999;
+    for (const field of BODY_ID_FIELDS) {
+      for (const bad of spellings(missing)) {
+        const res = await api(route, { method: 'GET', cookie: dm2, body: { [field]: bad } });
+        assert.equal(res.status, 400, `body.${field}=${JSON.stringify(bad)} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+        assert.equal(typeof res.body.error, 'string');
+      }
+      for (const good of [missing, String(missing), null]) {
+        const res = await api(route, { method: 'GET', cookie: dm2, body: { [field]: good } });
+        assert.notEqual(res.status, 400, `body.${field}=${JSON.stringify(good)}`);
+      }
+    }
+    for (const field of [...Object.keys(ENTITY_ID_FIELDS), 'campaignId']) {
+      for (const qs of querySpellings(field, missing)) {
+        const res = await api(`${route}?${qs}`, { cookie: dm2 });
+        assert.equal(res.status, 400, `?${qs} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+      }
+      assert.notEqual((await api(`${route}?${field}=${missing}`, { cookie: dm2 })).status, 400, field);
+    }
+    for (const bad of spellings(missing)) {
+      const cast = { sceneCast: [{ id: 'x', entityType: 'npc', entityId: bad }] };
+      assert.equal((await api(route, { method: 'GET', cookie: dm2, body: cast })).status, 400, `sceneCast ${JSON.stringify(bad)}`);
+      const list = { targetCharacterIds: [bad] };
+      assert.equal((await api(route, { method: 'GET', cookie: dm2, body: list })).status, 400, `targetCharacterIds ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await api(route, { method: 'GET', cookie: dm2, body: { targetCharacterIds: missing } })).status, 400);
+    // Parametri del percorso.
+    const paths = (v: string) => [
+      ['GET', `/api/campaigns/${v}/prep/auto-status`],
+      ['GET', `/api/prep/documents/${v}/chunks`],
+      ['POST', `/api/prep/chunks/${v}/translate`],
+      ['POST', `/api/campaigns/${A}/prep/monsters/${v}/spawn`],
+      ['POST', `/api/campaigns/${A}/prep/beats/${v}/activate`],
+    ];
+    for (const raw of ['1e0', '%2B1', '0x1', '01', '%201', '1.0', '1.5', 'true']) {
+      for (const [method, urlPath] of paths(raw)) {
+        const res = await api(urlPath, { method, cookie: dm2, body: {} });
+        assert.equal(res.status, 400, `${method} ${urlPath} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+      }
+    }
+    for (const [method, urlPath] of paths(String(missing))) {
+      assert.notEqual((await api(urlPath, { method, cookie: dm2, body: {} })).status, 400, urlPath);
+    }
+    // STT: corpo multipart (letto dopo il middleware), stesso controllo nel gestore.
+    for (const [field, value] of [
+      ['campaignId', `${A}e0`],
+      ['campaignId', `0${A}`],
+      ['characterId', `+${ids.pcB}`],
+    ]) {
+      const form = new FormData();
+      form.append(field, value);
+      const res = await fetch(`${srv.baseUrl}/api/stt/transcribe`, { method: 'POST', body: form, headers: { Cookie: dm2 } });
+      assert.equal(res.status, 400, `${field}=${value}`);
+      assert.equal(((await res.json()) as { code?: string }).code, 'invalid_id');
+    }
+  });
+
+  test('B1-bis caso provato: prep/extract con un capitolo di B in ogni grafia -> nessun testo di B', async () => {
+    const leaks = (res: RawResponse) => JSON.stringify(res.body).includes('Capitolo uno');
+    for (const cookie of [dm2, owner]) {
+      for (const chunkId of spellings(ids.chunkB)) {
+        const res = await api(`/api/campaigns/${A}/prep/extract`, { method: 'POST', cookie, body: { chunkId } });
+        assert.equal(res.status, 400, `${JSON.stringify(chunkId)} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+        assert.ok(!leaks(res), JSON.stringify(chunkId));
+      }
+      for (const chunkId of [ids.chunkB, String(ids.chunkB)]) {
+        const res = await api(`/api/campaigns/${A}/prep/extract`, { method: 'POST', cookie, body: { chunkId } });
+        assert.equal(res.status, 403, `${JSON.stringify(chunkId)} -> ${res.status}`);
+        assert.ok(!leaks(res));
+      }
+    }
+  });
+
+  test('B1-bis caso provato: items/:id/assign con ogni grafia -> 400 prima del database, inventario di B invariato', async () => {
+    const before = stableState(await state(B));
+    const beforeA = (await state(A)).messages.length;
+    for (const cookie of [dm2, owner]) {
+      for (const characterId of spellings(ids.pcB)) {
+        const res = await api(`/api/prep/items/${ids.itemA}/assign`, { method: 'POST', cookie, body: { characterId } });
+        assert.equal(res.status, 400, `${JSON.stringify(characterId)} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+      }
+      for (const itemPath of [`${ids.itemA}e0`, `0${ids.itemA}`, `%2B${ids.itemA}`, `0x${ids.itemA.toString(16)}`]) {
+        const res = await api(`/api/prep/items/${itemPath}/assign`, { method: 'POST', cookie, body: { characterId: ids.pcB } });
+        assert.equal(res.status, 400, `${itemPath} -> ${res.status}`);
+        assert.equal(res.body.code, 'invalid_id');
+      }
+    }
+    assert.equal(stableState(await state(B)), before, 'B invariata');
+    assert.equal((await state(A)).messages.length, beforeA, 'nessun messaggio di sistema in A');
   });
 
   test('un giocatore non può usare id di un altra campagna nelle proprie route', async () => {
