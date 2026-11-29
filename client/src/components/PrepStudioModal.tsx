@@ -30,11 +30,19 @@ import type {
   PrepExtractionBundle,
   SourceChunk,
 } from '../types';
+import type { InspectTarget } from './EntityInspectModal';
 
 interface PrepStudioModalProps {
   snapshot: CampaignSnapshot;
   batchProgress: { done: number; total: number; currentLabel: string; finished: boolean } | null;
   autoProgress: PrepAutoProgress | null;
+  generatingVisualKey?: string | null;
+  onInspectEntity?: (target: InspectTarget) => void;
+  onGenerateEntityVisual?: (
+    entityType: 'pc' | 'npc' | 'monster' | 'item',
+    entityId: number,
+    variant?: 'portrait' | 'standee'
+  ) => Promise<void>;
   onClearAutoProgress: () => void;
   onClose: () => void;
   onRefreshState: () => void;
@@ -44,6 +52,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   snapshot,
   batchProgress,
   autoProgress,
+  generatingVisualKey,
+  onInspectEntity,
+  onGenerateEntityVisual,
   onClearAutoProgress,
   onClose,
   onRefreshState,
@@ -1256,20 +1267,65 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {snapshot.campaignMonsters.map((m) => (
                   <div key={m.id} className="grimoire-card rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-bold text-slate-100">{m.name}</div>
-                        <div className="text-[11px] text-rose-300">GS {m.cr} • HP {m.hp} • CA {m.ac}</div>
-                      </div>
+                    <div className="flex items-center justify-between gap-2">
                       <button
-                        onClick={async () => {
-                          await fetch(`/api/prep/monsters/${m.id}`, { method: 'DELETE' });
-                          onRefreshState();
-                        }}
-                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        type="button"
+                        onClick={() => onInspectEntity?.({ kind: 'monster', data: m })}
+                        className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 cursor-pointer"
+                        title="Vedi scheda e immagine creatura"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        {m.imageUrl || m.fullBodyImageUrl ? (
+                          <img
+                            src={m.imageUrl || m.fullBodyImageUrl || ''}
+                            alt={m.name}
+                            className="h-10 w-10 rounded-lg object-cover border border-rose-500/40 shrink-0"
+                          />
+                        ) : (
+                          <span className="h-10 w-10 rounded-lg bg-rose-950/50 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
+                            <Skull className="h-4 w-4" />
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-100 truncate">{m.name}</div>
+                          <div className="text-[11px] text-rose-300">GS {m.cr} • HP {m.hp} • CA {m.ac}</div>
+                        </div>
                       </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onInspectEntity && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectEntity({ kind: 'monster', data: m })}
+                            className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
+                            title="Scheda e Immagine"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {onGenerateEntityVisual && (
+                          <button
+                            type="button"
+                            disabled={generatingVisualKey === `monster-${m.id}-portrait`}
+                            onClick={() => void onGenerateEntityVisual('monster', m.id, 'portrait')}
+                            className="p-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                            title="Genera Ritratto FLUX"
+                          >
+                            {generatingVisualKey === `monster-${m.id}-portrait` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Wand2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          onClick={async () => {
+                            await fetch(`/api/prep/monsters/${m.id}`, { method: 'DELETE' });
+                            onRefreshState();
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     {m.attacks && <p className="text-[11px] text-slate-300"><strong>Attacchi:</strong> {m.attacks}</p>}
                     {m.abilities && <p className="text-[11px] text-slate-400">{m.abilities}</p>}
@@ -1341,22 +1397,67 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   const targetPcId = assignPcByItem[it.id] ?? snapshot.characters[0]?.id;
                   return (
                     <div key={it.id} className="grimoire-card rounded-xl p-3.5 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="font-bold text-slate-100">{it.name}</div>
-                          <div className="text-[10px] text-amber-300 uppercase">
-                            {it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
-                          </div>
-                        </div>
+                      <div className="flex items-center justify-between gap-2">
                         <button
-                          onClick={async () => {
-                            await fetch(`/api/prep/items/${it.id}`, { method: 'DELETE' });
-                            onRefreshState();
-                          }}
-                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          type="button"
+                          onClick={() => onInspectEntity?.({ kind: 'item', data: it })}
+                          className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 cursor-pointer"
+                          title="Vedi scheda e illustrazione oggetto"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          {it.imageUrl ? (
+                            <img
+                              src={it.imageUrl}
+                              alt={it.name}
+                              className="h-10 w-10 rounded-lg object-cover border border-amber-500/40 shrink-0"
+                            />
+                          ) : (
+                            <span className="h-10 w-10 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0">
+                              <Gift className="h-4 w-4" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">{it.name}</div>
+                            <div className="text-[10px] text-amber-300 uppercase">
+                              {it.itemType} • {it.rarity} {it.revealedToPlayers ? '• Rivelato' : '• Segreto'}
+                            </div>
+                          </div>
                         </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onInspectEntity && (
+                            <button
+                              type="button"
+                              onClick={() => onInspectEntity({ kind: 'item', data: it })}
+                              className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
+                              title="Scheda e Immagine"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {onGenerateEntityVisual && (
+                            <button
+                              type="button"
+                              disabled={generatingVisualKey === `item-${it.id}-portrait`}
+                              onClick={() => void onGenerateEntityVisual('item', it.id, 'portrait')}
+                              className="p-1 text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                              title="Genera Illustrazione FLUX"
+                            >
+                              {generatingVisualKey === `item-${it.id}-portrait` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Wand2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                          <button
+                            onClick={async () => {
+                              await fetch(`/api/prep/items/${it.id}`, { method: 'DELETE' });
+                              onRefreshState();
+                            }}
+                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <p className="text-[11px] text-slate-300">{it.description}</p>
                       {it.dmSecret && (

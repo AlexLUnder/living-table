@@ -3,23 +3,35 @@ import {
   BookOpen,
   Coffee,
   Edit3,
+  Eye,
   Flame,
+  Maximize2,
   MessageSquare,
   Minus,
+  Package,
   Plus,
   Shield,
   Sparkles,
   Star,
   User,
 } from 'lucide-react';
-import type { CanonicalEvent, Character, ChatMessage, SpellSlotLevel } from '../types';
+import type {
+  CampaignItem,
+  CanonicalEvent,
+  Character,
+  ChatMessage,
+  SpellSlotLevel,
+} from '../types';
+import type { InspectTarget } from './EntityInspectModal';
 
 interface PlayerDrawerProps {
   character: Character | null;
+  campaignItems?: CampaignItem[];
   events: CanonicalEvent[];
   messages: ChatMessage[];
   onAdjustHp: (characterId: number, nextHp: number) => void;
   onEditCharacter: (character: Character) => void;
+  onInspectEntity?: (target: InspectTarget) => void;
   onRollExpression: (expr: string) => void;
   onToggleInspiration: (characterId: number, inspiration: boolean) => void;
   onUpdateSpellSlots: (characterId: number, spellSlots: Record<string, SpellSlotLevel>) => void;
@@ -33,19 +45,80 @@ function abilityMod(score: number): string {
 
 export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
   character,
+  campaignItems = [],
   events,
   messages,
   onAdjustHp,
   onEditCharacter,
+  onInspectEntity,
   onRollExpression,
   onToggleInspiration,
   onUpdateSpellSlots,
   onRest,
 }) => {
   const [tab, setTab] = useState<'sheet' | 'diary' | 'log'>('log');
+  const heroImg = character?.referenceImagePath || character?.fullBodyImageUrl || null;
+  const sheetHeroImg = character?.fullBodyImageUrl || character?.referenceImagePath || null;
+  const visibleItems = campaignItems.filter(
+    (it) => it.revealedToPlayers || (character && it.assignedCharacterId === character.id)
+  );
 
   return (
     <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800">
+      {character && (
+        <div className="border-b border-slate-800/90 bg-gradient-to-r from-slate-950 via-slate-900/90 to-slate-950 p-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onInspectEntity?.({ kind: 'pc', data: character })}
+              className="relative h-16 w-16 rounded-xl overflow-hidden border-2 border-amber-500/50 bg-slate-900 shrink-0 group cursor-pointer shadow-lg"
+              title="Clicca per ingrandire immagine e scheda completa"
+            >
+              {heroImg ? (
+                <img
+                  src={heroImg}
+                  alt={character.name}
+                  className="h-full w-full object-cover group-hover:scale-105 transition"
+                />
+              ) : (
+                <div className="h-full w-full flex items-center justify-center text-sm font-bold text-amber-200">
+                  {character.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <span className="absolute bottom-1 right-1 rounded bg-slate-950/85 p-0.5 text-amber-300 opacity-85 group-hover:opacity-100">
+                <Maximize2 className="h-2.5 w-2.5" />
+              </span>
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-sm font-bold text-amber-200 truncate">
+                {character.name}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {character.race} • {character.charClass} Lv.{character.level}
+              </div>
+              <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-semibold">
+                <span className="rounded bg-emerald-950/60 border border-emerald-500/35 px-1.5 py-0.5 text-emerald-300 font-mono-num">
+                  HP {character.hp}/{character.maxHp}
+                </span>
+                <span className="rounded bg-sky-950/60 border border-sky-500/35 px-1.5 py-0.5 text-sky-300 font-mono-num">
+                  CA {character.ac}
+                </span>
+                {onInspectEntity && (
+                  <button
+                    type="button"
+                    onClick={() => onInspectEntity({ kind: 'pc', data: character })}
+                    className="ml-auto inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-1.5 py-0.5 text-amber-200 cursor-pointer"
+                    title="Apri scheda e immagine completa"
+                  >
+                    <Eye className="h-2.5 w-2.5" /> Vedi
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
         {[
           { id: 'log', label: 'Tavolo', icon: MessageSquare },
@@ -111,6 +184,26 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
 
         {tab === 'sheet' && character && (
           <div className="space-y-4">
+            {sheetHeroImg && (
+              <button
+                type="button"
+                onClick={() => onInspectEntity?.({ kind: 'pc', data: character })}
+                className="relative w-full h-52 rounded-xl overflow-hidden border border-amber-500/35 bg-slate-950 group cursor-pointer block"
+                title="Clicca per aprire ritratto e figura intera a schermo intero"
+              >
+                <img
+                  src={sheetHeroImg}
+                  alt={character.name}
+                  className={`h-full w-full transition duration-300 group-hover:scale-105 ${
+                    character.fullBodyImageUrl ? 'object-contain' : 'object-cover'
+                  }`}
+                />
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/85 px-2 py-1 text-[10px] font-semibold text-amber-200">
+                  <Maximize2 className="h-3 w-3" /> Ingrandisci
+                </span>
+              </button>
+            )}
+
             <div className="grimoire-card rounded-xl p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -303,6 +396,43 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                 ))}
               </ul>
             </div>
+
+            {visibleItems.length > 0 && (
+              <div className="rounded-xl border border-amber-500/25 bg-slate-950/80 p-3.5 space-y-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Package className="h-3.5 w-3.5" /> Oggetti &amp; Indizi
+                </h4>
+                <div className="space-y-1.5">
+                  {visibleItems.map((it) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => onInspectEntity?.({ kind: 'item', data: it })}
+                      className="w-full flex items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-900/75 hover:border-amber-500/45 p-2 text-left transition cursor-pointer"
+                    >
+                      {it.imageUrl ? (
+                        <img
+                          src={it.imageUrl}
+                          alt={it.name}
+                          className="h-9 w-9 rounded-md object-cover border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <span className="h-9 w-9 rounded-md bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-300 shrink-0">
+                          <Package className="h-4 w-4" />
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-slate-100 truncate">{it.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {it.itemType.replace('_', ' ')} • {it.rarity}
+                        </div>
+                      </div>
+                      <Eye className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

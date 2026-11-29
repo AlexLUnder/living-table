@@ -36,6 +36,7 @@ import {
   createNpc,
   createSessionBeat,
   createSourceDocument,
+  db,
   deleteCampaign,
   deleteCampaignItem,
   deleteCampaignMonster,
@@ -60,22 +61,30 @@ import {
   getSourceDocumentById,
   listCampaigns,
   moveMapToken,
+  pushUndoSnapshot,
+  redoCampaign,
   resolveProposal,
   restCharacter,
   revealCampaignItem,
   seedDefaultCampaignIfEmpty,
   setActiveLocation,
+  setCampaignItemImage,
+  setCampaignMonsterImage,
+  setCharacterFullBody,
   setCharacterPortrait,
   setLocationImage,
+  setNpcFullBody,
   setNpcPortrait,
   setStageMode,
   startCombat,
   toggleSacredRail,
+  undoCampaign,
   updateCampaign,
   updateCampaignAudio,
   updateCharacter,
   updateCombatEntry,
   updateLocationMap,
+  updateLocationSceneCast,
   updateMapToken,
   updateNpc,
   updatePlotThreadStatus,
@@ -98,6 +107,7 @@ import type {
   MapAoeTemplate,
   PrepAutoProgress,
   Role,
+  SceneActor,
   StageMode,
 } from './types.js';
 
@@ -167,6 +177,29 @@ function broadcastSnapshotRefresh(campaignId: number) {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   }
 }
+
+const CAMPAIGN_ID_TABLES = {
+  locations: 'locations',
+  characters: 'characters',
+  npcs: 'npcs',
+  sacred_rails: 'sacred_rails',
+  plot_threads: 'plot_threads',
+  campaign_monsters: 'campaign_monsters',
+  campaign_items: 'campaign_items',
+  session_beats: 'session_beats',
+  combat_entries: 'combat_entries',
+  map_tokens: 'map_tokens',
+} as const;
+
+function getRowCampaignId(table: keyof typeof CAMPAIGN_ID_TABLES, id: number): number | null {
+  const safeTable = CAMPAIGN_ID_TABLES[table];
+  const row = db.prepare(`SELECT campaign_id FROM ${safeTable} WHERE id = ?`).get(id) as
+    | { campaign_id?: number }
+    | undefined;
+  return typeof row?.campaign_id === 'number' ? row.campaign_id : null;
+}
+
+const lastTokenMoveUndoAt = new Map<number, number>();
 
 // --- Health & Campaigns ---
 app.get('/api/health', async (_req, res) => {
@@ -278,6 +311,32 @@ app.get('/api/campaigns/:id/state', (req, res) => {
   res.json(snapshot);
 });
 
+app.post('/api/campaigns/:id/undo', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const result = undoCampaign(campaignId);
+  if (result.ok) {
+    const camp = getCampaign(campaignId);
+    if (camp) {
+      io.to(`campaign:${campaignId}`).emit('stage:mode_updated', { stageMode: camp.stageMode });
+    }
+    io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  }
+  res.json(result);
+});
+
+app.post('/api/campaigns/:id/redo', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const result = redoCampaign(campaignId);
+  if (result.ok) {
+    const camp = getCampaign(campaignId);
+    if (camp) {
+      io.to(`campaign:${campaignId}`).emit('stage:mode_updated', { stageMode: camp.stageMode });
+    }
+    io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  }
+  res.json(result);
+});
+
 // --- Locations, Portraits & Tactical Map ---
 app.post('/api/campaigns/:id/locations', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -286,6 +345,7 @@ app.post('/api/campaigns/:id/locations', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo luogo: ${name}`);
   const location = createLocation(campaignId, {
     name,
     description: String(req.body?.description ?? ''),
@@ -298,7 +358,30 @@ app.post('/api/campaigns/:id/locations', (req, res) => {
 
 app.patch('/api/locations/:id/map', (req, res) => {
   const locationId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('locations', locationId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica mappa');
   const loc = updateLocationMap(locationId, req.body ?? {});
+  if (!loc) {
+    res.status(404).json({ error: 'Luogo non trovato' });
+    return;
+  }
+  io.to(`campaign:${loc.campaignId}`).emit('state:invalidate', { campaignId: loc.campaignId });
+  res.json({ location: loc });
+});
+
+app.patch('/api/locations/:id/scene-cast', (req, res) => {
+  const locationId = Number(req.params.id);
+  if (!Array.isArray(req.body?.sceneCast)) {
+    res.status(400).json({ error: 'sceneCast deve essere un array' });
+    return;
+  }
+  const existingCampId = getRowCampaignId('locations', locationId);
+  if (existingCampId === null) {
+    res.status(404).json({ error: 'Luogo non trovato' });
+    return;
+  }
+  pushUndoSnapshot(existingCampId, 'Cast in scena');
+  const loc = updateLocationSceneCast(locationId, req.body.sceneCast as SceneActor[]);
   if (!loc) {
     res.status(404).json({ error: 'Luogo non trovato' });
     return;
@@ -313,6 +396,12 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
     res.status(400).json({ error: 'Immagine mancante' });
     return;
   }
+  const existingCampId = getRowCampaignId('locations', locationId);
+  if (existingCampId === null) {
+    res.status(404).json({ error: 'Luogo non trovato' });
+    return;
+  }
+  pushUndoSnapshot(existingCampId, 'Caricamento mappa');
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   const filename = `map_upload_${locationId}_${Date.now()}${ext}`;
   fs.writeFileSync(path.join(config.generatedDir, filename), req.file.buffer);
@@ -371,12 +460,119 @@ app.post('/api/campaigns/:id/visuals/portrait', async (req, res) => {
         kind: 'portrait',
       })
     );
+    pushUndoSnapshot(campaignId, `Ritratto ${entityName}`);
     if (entityType === 'pc') setCharacterPortrait(entityId, imageUrl);
     else setNpcPortrait(entityId, imageUrl);
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ imageUrl });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore ritratto' });
+  }
+});
+
+app.post('/api/campaigns/:id/visuals/entity', async (req, res) => {
+  const campaignId = Number(req.params.id);
+  const camp = getCampaign(campaignId);
+  const snap = getCampaignSnapshot(campaignId, 'dm');
+  if (!camp || !snap) {
+    res.status(404).json({ error: 'Campagna non trovata' });
+    return;
+  }
+
+  const rawType = String(req.body?.entityType ?? 'pc');
+  const entityType: 'pc' | 'npc' | 'monster' | 'item' =
+    rawType === 'npc' || rawType === 'monster' || rawType === 'item' ? rawType : 'pc';
+  const entityId = Number(req.body?.entityId);
+  const variant: 'portrait' | 'standee' = req.body?.variant === 'standee' ? 'standee' : 'portrait';
+  const customPrompt = typeof req.body?.customPrompt === 'string' ? req.body.customPrompt.trim() : '';
+
+  let entityName = '';
+  let promptDesc = '';
+  if (entityType === 'pc') {
+    const pc = snap.characters.find((c) => c.id === entityId);
+    if (!pc) {
+      res.status(404).json({ error: 'PG non trovato' });
+      return;
+    }
+    entityName = pc.name;
+    promptDesc =
+      variant === 'standee'
+        ? `full body heroic character standee from head to boots, ${pc.race} ${pc.charClass}, ${pc.traits}`
+        : `fantasy character portrait, head and shoulders, ${pc.race} ${pc.charClass}, ${pc.traits}`;
+  } else if (entityType === 'npc') {
+    const npc = snap.npcs.find((n) => n.id === entityId);
+    if (!npc) {
+      res.status(404).json({ error: 'NPC non trovato' });
+      return;
+    }
+    entityName = npc.name;
+    promptDesc =
+      variant === 'standee'
+        ? `full body character standee from head to boots, ${npc.role}, ${npc.personality}`
+        : `fantasy character portrait, head and shoulders, ${npc.role}, ${npc.personality}`;
+  } else if (entityType === 'monster') {
+    const monster = snap.campaignMonsters.find((m) => m.id === entityId);
+    if (!monster) {
+      res.status(404).json({ error: 'Creatura non trovata' });
+      return;
+    }
+    entityName = monster.name;
+    const monsterDesc =
+      [monster.abilities, monster.attacks, monster.notes].filter(Boolean).join(', ') || monster.name;
+    promptDesc =
+      variant === 'standee'
+        ? `full body RPG monster standee from head to ground, ${monster.name}, ${monsterDesc}`
+        : `fantasy creature portrait bust, ${monster.name}, ${monsterDesc}`;
+  } else {
+    const item = snap.campaignItems.find((it) => it.id === entityId);
+    if (!item) {
+      res.status(404).json({ error: 'Oggetto non trovato' });
+      return;
+    }
+    entityName = item.name;
+    promptDesc = `detailed RPG artifact illustration, ${item.itemType}, ${item.name}, ${item.description}`;
+  }
+
+  const finalPrompt = customPrompt ? `${promptDesc}, ${customPrompt}` : promptDesc;
+  const kind = entityType === 'item' ? 'item' : variant === 'standee' ? 'standee' : 'portrait';
+
+  try {
+    const imageUrl = await gpuArbiter.runFluxJob(() =>
+      generateSceneImage({
+        campaignTitle: camp.title,
+        stylePrompt: camp.stylePrompt,
+        loraName: camp.loraName,
+        prompt: finalPrompt,
+        locationName: entityName,
+        mood: camp.currentMusic,
+        kind,
+      })
+    );
+
+    const actionLabel =
+      entityType === 'item'
+        ? `Illustrazione oggetto: ${entityName}`
+        : variant === 'standee'
+          ? `Figura intera: ${entityName}`
+          : `Ritratto: ${entityName}`;
+    pushUndoSnapshot(campaignId, actionLabel);
+
+    if (entityType === 'pc') {
+      if (variant === 'standee') setCharacterFullBody(entityId, imageUrl);
+      else setCharacterPortrait(entityId, imageUrl);
+    } else if (entityType === 'npc') {
+      if (variant === 'standee') setNpcFullBody(entityId, imageUrl);
+      else setNpcPortrait(entityId, imageUrl);
+    } else if (entityType === 'monster') {
+      setCampaignMonsterImage(entityId, imageUrl, variant);
+    } else {
+      setCampaignItemImage(entityId, imageUrl);
+    }
+
+    io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+    res.json({ imageUrl, variant, kind });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione visuale entità' });
   }
 });
 
@@ -410,6 +606,7 @@ app.post('/api/campaigns/:id/visuals/map', async (req, res) => {
         kind: 'map',
       })
     );
+    pushUndoSnapshot(campaignId, `Mappa FLUX: ${loc.name}`);
     updateLocationMap(loc.id, { mapImageUrl });
     setStageMode(campaignId, 'map');
     io.to(`campaign:${campaignId}`).emit('stage:mode_updated', { stageMode: 'map' });
@@ -428,6 +625,7 @@ app.post('/api/campaigns/:id/tokens', (req, res) => {
     res.status(400).json({ error: 'label o locationId mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo token: ${label}`);
   const token = createMapToken({
     campaignId,
     locationId,
@@ -456,13 +654,17 @@ app.post('/api/campaigns/:id/tokens/bring-party', (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const locationId = Number(req.body?.locationId ?? camp?.activeLocationId ?? 1);
+  pushUndoSnapshot(campaignId, 'Porta party in mappa');
   const tokens = bringPartyToLocation(campaignId, locationId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ tokens });
 });
 
 app.patch('/api/tokens/:id', (req, res) => {
-  const token = updateMapToken(Number(req.params.id), req.body ?? {});
+  const tokenId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('map_tokens', tokenId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica token');
+  const token = updateMapToken(tokenId, req.body ?? {});
   if (!token) {
     res.status(404).json({ error: 'Token non trovato' });
     return;
@@ -473,6 +675,7 @@ app.patch('/api/tokens/:id', (req, res) => {
 
 app.delete('/api/tokens/:id', (req, res) => {
   const existing = getMapToken(Number(req.params.id));
+  if (existing) pushUndoSnapshot(existing.campaignId, `Rimosso token: ${existing.label}`);
   const ok = deleteMapToken(Number(req.params.id));
   if (existing) {
     io.to(`campaign:${existing.campaignId}`).emit('state:invalidate', { campaignId: existing.campaignId });
@@ -481,7 +684,10 @@ app.delete('/api/tokens/:id', (req, res) => {
 });
 
 app.delete('/api/locations/:id', (req, res) => {
-  const result = deleteLocation(Number(req.params.id));
+  const locId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('locations', locId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato luogo');
+  const result = deleteLocation(locId);
   if (!result.ok || result.campaignId === null) {
     res.status(404).json({ error: 'Luogo non trovato' });
     return;
@@ -493,6 +699,7 @@ app.delete('/api/locations/:id', (req, res) => {
 app.post('/api/campaigns/:id/locations/active', (req, res) => {
   const campaignId = Number(req.params.id);
   const locationId = Number(req.body?.locationId);
+  pushUndoSnapshot(campaignId, 'Cambio luogo attivo');
   const loc = setActiveLocation(campaignId, locationId);
   if (!loc) {
     res.status(404).json({ error: 'Luogo non trovato' });
@@ -538,6 +745,7 @@ app.post('/api/campaigns/:id/visuals/generate', async (req, res) => {
       })
     );
     if (activeLoc) {
+      pushUndoSnapshot(campaignId, `Scena FLUX: ${activeLoc.name}`);
       setLocationImage(activeLoc.id, imageUrl);
     }
     io.to(`campaign:${campaignId}`).emit('stage:image_updated', {
@@ -560,18 +768,27 @@ app.post('/api/campaigns/:id/characters', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo PG: ${name}`);
   const character = createCharacter(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ character });
 });
 
 app.delete('/api/characters/:id', (req, res) => {
-  const ok = deleteCharacter(Number(req.params.id));
+  const charId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('characters', charId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato PG');
+  const ok = deleteCharacter(charId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
+  }
   res.json({ ok });
 });
 
 app.patch('/api/characters/:id', (req, res) => {
   const id = Number(req.params.id);
+  const existingCampId = getRowCampaignId('characters', id);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica PG');
   const updated = updateCharacter(id, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'Personaggio non trovato' });
@@ -583,6 +800,8 @@ app.patch('/api/characters/:id', (req, res) => {
 
 app.post('/api/characters/:id/rest', (req, res) => {
   const id = Number(req.params.id);
+  const existingCampId = getRowCampaignId('characters', id);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Riposo PG');
   const kind = req.body?.kind === 'short' ? 'short' : 'long';
   const updated = restCharacter(id, kind);
   if (!updated) {
@@ -611,18 +830,27 @@ app.post('/api/campaigns/:id/npcs', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo NPC: ${name}`);
   const npc = createNpc(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ npc });
 });
 
 app.delete('/api/npcs/:id', (req, res) => {
-  const ok = deleteNpc(Number(req.params.id));
+  const npcId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('npcs', npcId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato NPC');
+  const ok = deleteNpc(npcId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
+  }
   res.json({ ok });
 });
 
 app.patch('/api/npcs/:id', (req, res) => {
   const id = Number(req.params.id);
+  const existingCampId = getRowCampaignId('npcs', id);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica NPC');
   const updated = updateNpc(id, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'NPC non trovato' });
@@ -640,6 +868,7 @@ app.post('/api/campaigns/:id/rails', (req, res) => {
     res.status(400).json({ error: 'ruleText mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, 'Nuova regola DM');
   const rail = addSacredRail(campaignId, ruleText);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ rail });
@@ -647,6 +876,8 @@ app.post('/api/campaigns/:id/rails', (req, res) => {
 
 app.patch('/api/rails/:id', (req, res) => {
   const railId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('sacred_rails', railId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Regola DM aggiornata');
   const enabled = Boolean(req.body?.enabled);
   const rail = toggleSacredRail(railId, enabled);
   if (!rail) {
@@ -659,7 +890,12 @@ app.patch('/api/rails/:id', (req, res) => {
 
 app.delete('/api/rails/:id', (req, res) => {
   const railId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('sacred_rails', railId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Regola DM eliminata');
   const ok = deleteSacredRail(railId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
+  }
   res.json({ ok });
 });
 
@@ -671,6 +907,7 @@ app.post('/api/campaigns/:id/threads', (req, res) => {
     res.status(400).json({ error: 'title mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo filo narrativo: ${title}`);
   const thread = addPlotThread(campaignId, {
     title,
     description: description || title,
@@ -688,6 +925,8 @@ app.patch('/api/threads/:id', (req, res) => {
     res.status(400).json({ error: 'status non valido' });
     return;
   }
+  const existingCampId = getRowCampaignId('plot_threads', threadId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Stato filo narrativo');
   const thread = updatePlotThreadStatus(threadId, status);
   if (!thread) {
     res.status(404).json({ error: 'Filo non trovato' });
@@ -698,7 +937,10 @@ app.patch('/api/threads/:id', (req, res) => {
 });
 
 app.delete('/api/threads/:id', (req, res) => {
-  const result = deletePlotThread(Number(req.params.id));
+  const threadId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('plot_threads', threadId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato filo narrativo');
+  const result = deletePlotThread(threadId);
   if (!result.ok || result.campaignId === null) {
     res.status(404).json({ error: 'Filo narrativo non trovato' });
     return;
@@ -748,6 +990,7 @@ app.post('/api/campaigns/:id/director/blind-drop', async (req, res) => {
 // --- Combat Initiative Tracker ---
 app.post('/api/campaigns/:id/combat/start', (req, res) => {
   const campaignId = Number(req.params.id);
+  pushUndoSnapshot(campaignId, 'Inizio combattimento');
   const entries = startCombat(campaignId);
   const camp = getCampaign(campaignId);
   if (camp && camp.audioMode === 'auto') {
@@ -777,6 +1020,7 @@ app.post('/api/campaigns/:id/combat/next-turn', (req, res) => {
 
 app.post('/api/campaigns/:id/combat/end', (req, res) => {
   const campaignId = Number(req.params.id);
+  pushUndoSnapshot(campaignId, 'Fine combattimento');
   const camp = endCombat(campaignId);
   if (!camp) {
     res.status(404).json({ error: 'Campagna non trovata' });
@@ -787,7 +1031,10 @@ app.post('/api/campaigns/:id/combat/end', (req, res) => {
 });
 
 app.patch('/api/combat/:id', (req, res) => {
-  const entry = updateCombatEntry(Number(req.params.id), req.body ?? {});
+  const entryId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('combat_entries', entryId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Modifica combattente');
+  const entry = updateCombatEntry(entryId, req.body ?? {});
   if (!entry) {
     res.status(404).json({ error: 'Combattente non trovato' });
     return;
@@ -803,6 +1050,7 @@ app.post('/api/campaigns/:id/combat/add', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Rinforzo: ${name}`);
   const entry = addCombatReinforcement(campaignId, {
     name,
     hp: req.body?.hp ? Number(req.body.hp) : undefined,
@@ -1008,6 +1256,7 @@ app.post('/api/locations/:id/assign-image', (req, res) => {
     return;
   }
 
+  pushUndoSnapshot(existing.campaignId, 'Assegna immagine luogo');
   let updated = existing;
   if (target === 'scene') {
     setLocationImage(locId, imageUrl);
@@ -1033,6 +1282,7 @@ app.post('/api/campaigns/:id/prep/commit', (req, res) => {
     return;
   }
   const sourceDocId = req.body?.sourceDocId ? Number(req.body.sourceDocId) : null;
+  pushUndoSnapshot(campaignId, 'Importazione Prep Studio');
   const result = commitPrepBundle(campaignId, bundle, sourceDocId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json(result);
@@ -1251,13 +1501,21 @@ app.post('/api/campaigns/:id/prep/monsters', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuova creatura: ${name}`);
   const monster = createCampaignMonster(campaignId, req.body);
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
   res.json({ monster });
 });
 
 app.delete('/api/prep/monsters/:id', (req, res) => {
-  res.json({ ok: deleteCampaignMonster(Number(req.params.id)) });
+  const monsterId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('campaign_monsters', monsterId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminata creatura');
+  const ok = deleteCampaignMonster(monsterId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}:dm`).emit('state:invalidate', { campaignId: existingCampId });
+  }
+  res.json({ ok });
 });
 
 app.post('/api/campaigns/:id/prep/monsters/:monsterId/spawn', (req, res) => {
@@ -1268,6 +1526,7 @@ app.post('/api/campaigns/:id/prep/monsters/:monsterId/spawn', (req, res) => {
     res.status(404).json({ error: 'Mostro o campagna non trovati' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Token mostro: ${m.name}`);
   const locationId = Number(req.body?.locationId ?? camp.activeLocationId ?? 1);
   const token = createMapToken({
     campaignId,
@@ -1298,18 +1557,28 @@ app.post('/api/campaigns/:id/prep/items', (req, res) => {
     res.status(400).json({ error: 'name mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuovo oggetto: ${name}`);
   const item = createCampaignItem(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ item });
 });
 
 app.delete('/api/prep/items/:id', (req, res) => {
-  res.json({ ok: deleteCampaignItem(Number(req.params.id)) });
+  const itemId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('campaign_items', itemId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminato oggetto');
+  const ok = deleteCampaignItem(itemId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}`).emit('state:invalidate', { campaignId: existingCampId });
+  }
+  res.json({ ok });
 });
 
 app.post('/api/prep/items/:id/assign', (req, res) => {
   const itemId = Number(req.params.id);
   const characterId = Number(req.body?.characterId);
+  const existingCampId = getRowCampaignId('campaign_items', itemId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Assegnazione oggetto');
   const item = assignCampaignItem(itemId, characterId);
   if (!item) {
     res.status(404).json({ error: 'Oggetto o PG non trovato' });
@@ -1330,7 +1599,10 @@ app.post('/api/prep/items/:id/assign', (req, res) => {
 });
 
 app.post('/api/prep/items/:id/reveal', (req, res) => {
-  const item = revealCampaignItem(Number(req.params.id));
+  const itemId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('campaign_items', itemId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Rivela oggetto/indizio');
+  const item = revealCampaignItem(itemId);
   if (!item) {
     res.status(404).json({ error: 'Oggetto non trovato' });
     return;
@@ -1355,6 +1627,7 @@ app.post('/api/campaigns/:id/prep/relations', (req, res) => {
     res.status(400).json({ error: 'sourceName o targetName mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Relazione: ${sourceName} -> ${targetName}`);
   const relation = createEntityRelation(campaignId, req.body);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ relation });
@@ -1363,6 +1636,7 @@ app.post('/api/campaigns/:id/prep/relations', (req, res) => {
 app.delete('/api/prep/relations/:id', (req, res) => {
   const id = Number(req.params.id);
   const campaignId = getEntityRelationCampaignId(id);
+  if (campaignId !== null) pushUndoSnapshot(campaignId, 'Eliminata relazione');
   const ok = deleteEntityRelation(id);
   if (ok && campaignId !== null) {
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
@@ -1377,6 +1651,7 @@ app.post('/api/campaigns/:id/prep/beats', (req, res) => {
     res.status(400).json({ error: 'title mancante' });
     return;
   }
+  pushUndoSnapshot(campaignId, `Nuova scena piano: ${title}`);
   const beat = createSessionBeat(campaignId, req.body);
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
   res.json({ beat });
@@ -1388,7 +1663,10 @@ app.patch('/api/prep/beats/:id', (req, res) => {
     res.status(400).json({ error: 'status non valido' });
     return;
   }
-  const beat = updateSessionBeatStatus(Number(req.params.id), status);
+  const beatId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('session_beats', beatId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Stato scena piano');
+  const beat = updateSessionBeatStatus(beatId, status);
   if (!beat) {
     res.status(404).json({ error: 'Scena non trovata' });
     return;
@@ -1398,11 +1676,19 @@ app.patch('/api/prep/beats/:id', (req, res) => {
 });
 
 app.delete('/api/prep/beats/:id', (req, res) => {
-  res.json({ ok: deleteSessionBeat(Number(req.params.id)) });
+  const beatId = Number(req.params.id);
+  const existingCampId = getRowCampaignId('session_beats', beatId);
+  if (existingCampId !== null) pushUndoSnapshot(existingCampId, 'Eliminata scena piano');
+  const ok = deleteSessionBeat(beatId);
+  if (ok && existingCampId !== null) {
+    io.to(`campaign:${existingCampId}:dm`).emit('state:invalidate', { campaignId: existingCampId });
+  }
+  res.json({ ok });
 });
 
 app.post('/api/campaigns/:id/prep/beats/:id/activate', (req, res) => {
   const campaignId = Number(req.params.id);
+  pushUndoSnapshot(campaignId, 'Attiva scena piano');
   const beat = activateSessionBeat(campaignId, Number(req.params.id));
   if (!beat) {
     res.status(404).json({ error: 'Scena non trovata' });
@@ -1786,18 +2072,30 @@ io.on('connection', (socket) => {
   });
 
   socket.on('map:token_move', (payload: { campaignId: number; tokenId: number; x: number; y: number }) => {
-    const moved = moveMapToken(Number(payload.tokenId), Number(payload.x), Number(payload.y));
+    const tokenId = Number(payload.tokenId);
+    const now = Date.now();
+    const lastUndo = lastTokenMoveUndoAt.get(tokenId) ?? 0;
+    const pushedUndo = now - lastUndo > 900;
+    if (pushedUndo) {
+      pushUndoSnapshot(payload.campaignId, 'Sposta token');
+      lastTokenMoveUndoAt.set(tokenId, now);
+    }
+    const moved = moveMapToken(tokenId, Number(payload.x), Number(payload.y));
     if (!moved) return;
     if (moved.hiddenFromPlayers) {
       io.to(`campaign:${payload.campaignId}:dm`).emit('map:token_moved', moved);
     } else {
       io.to(`campaign:${payload.campaignId}`).emit('map:token_moved', moved);
     }
+    if (pushedUndo) {
+      io.to(`campaign:${payload.campaignId}:dm`).emit('state:invalidate', { campaignId: payload.campaignId });
+    }
   });
 
   socket.on(
     'map:fog_update',
     (payload: { campaignId: number; locationId: number; fogEnabled: boolean; fogRevealed: string[] }) => {
+      pushUndoSnapshot(payload.campaignId, 'Nebbia di guerra');
       const loc = updateLocationMap(Number(payload.locationId), {
         fogEnabled: Boolean(payload.fogEnabled),
         fogRevealed: Array.isArray(payload.fogRevealed) ? payload.fogRevealed : [],

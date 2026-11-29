@@ -18,6 +18,7 @@ import type {
   CombatEntry,
   EntityRelation,
   ExtractedDocImage,
+  HistoryInfo,
   Location,
   MapToken,
   Npc,
@@ -28,6 +29,7 @@ import type {
   RelationType,
   Role,
   SacredRail,
+  SceneActor,
   SessionPlanBeat,
   SessionRecap,
   SourceChunk,
@@ -305,6 +307,11 @@ ensureColumn('map_tokens', 'ac', 'INTEGER NOT NULL DEFAULT 13');
 ensureColumn('source_documents', 'extracted_images_json', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('source_chunks', 'translated_content', 'TEXT');
 ensureColumn('source_chunks', 'translated_language', 'TEXT');
+ensureColumn('locations', 'scene_cast_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('characters', 'full_body_image_url', 'TEXT');
+ensureColumn('npcs', 'full_body_image_url', 'TEXT');
+ensureColumn('campaign_monsters', 'full_body_image_url', 'TEXT');
+ensureColumn('campaign_items', 'image_url', 'TEXT');
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -356,6 +363,7 @@ function mapLocation(r: Row): Location {
     gridRows: Number(r.grid_rows ?? 14),
     fogEnabled: Boolean(r.fog_enabled),
     fogRevealed: parseJson<string[]>(r.fog_revealed_json, []),
+    sceneCast: parseJson<SceneActor[]>(r.scene_cast_json, []),
   };
 }
 
@@ -408,6 +416,7 @@ function mapCharacter(r: Row, includeSecrets: boolean): Character {
     oaths: String(r.oaths ?? ''),
     secrets: includeSecrets ? String(r.secrets ?? '') : '',
     referenceImagePath: r.reference_image_path ? String(r.reference_image_path) : null,
+    fullBodyImageUrl: r.full_body_image_url ? String(r.full_body_image_url) : null,
   };
 }
 
@@ -424,6 +433,7 @@ function mapNpc(r: Row, includeSecrets: boolean): Npc {
     locationId: r.location_id === null ? null : Number(r.location_id),
     attitudeByPc: parseJson<Record<string, number>>(r.attitude_by_pc_json, {}),
     referenceImagePath: r.reference_image_path ? String(r.reference_image_path) : null,
+    fullBodyImageUrl: r.full_body_image_url ? String(r.full_body_image_url) : null,
   };
   if (includeSecrets) {
     base.secrets = String(r.secrets ?? '');
@@ -502,6 +512,7 @@ function mapCampaignMonster(r: Row): CampaignMonster {
     abilities: String(r.abilities ?? ''),
     notes: String(r.notes ?? ''),
     imageUrl: r.image_url ? String(r.image_url) : null,
+    fullBodyImageUrl: r.full_body_image_url ? String(r.full_body_image_url) : null,
     sourceDocId: r.source_doc_id === null ? null : Number(r.source_doc_id),
   };
 }
@@ -514,6 +525,7 @@ function mapCampaignItem(r: Row, includeSecrets: boolean): CampaignItem {
     itemType: (r.item_type as CampaignItemType) ?? 'oggetto_magico',
     rarity: String(r.rarity ?? 'Comune'),
     description: String(r.description ?? ''),
+    imageUrl: r.image_url ? String(r.image_url) : null,
     assignedCharacterId: r.assigned_character_id === null ? null : Number(r.assigned_character_id),
     revealedToPlayers: Boolean(r.revealed_to_players),
     sourceDocId: r.source_doc_id === null ? null : Number(r.source_doc_id),
@@ -919,9 +931,38 @@ export function getCampaignSnapshot(
     db.prepare('SELECT * FROM npcs WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
   ).map((r) => mapNpc(r, includeSecrets));
 
+  const allMonsters = (
+    db.prepare('SELECT * FROM campaign_monsters WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
+  ).map(mapCampaignMonster);
+  const campaignMonsters = includeSecrets ? allMonsters : [];
+
+  const charById = new Map(characters.map((c) => [c.id, c]));
+  const npcById = new Map(npcs.map((n) => [n.id, n]));
+  const monsterById = new Map(allMonsters.map((m) => [m.id, m]));
+
   const locations = (
     db.prepare('SELECT * FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
-  ).map(mapLocation);
+  ).map((r) => {
+    const loc = mapLocation(r);
+    const visibleActors = includeSecrets
+      ? loc.sceneCast
+      : loc.sceneCast.filter((a) => !a.hiddenFromPlayers);
+    const syncedActors = visibleActors.map((a) => {
+      let freshImg = a.imageUrl;
+      if (a.entityType === 'pc') {
+        const pc = charById.get(a.entityId);
+        if (pc) freshImg = pc.fullBodyImageUrl || pc.referenceImagePath || a.imageUrl;
+      } else if (a.entityType === 'npc') {
+        const npc = npcById.get(a.entityId);
+        if (npc) freshImg = npc.fullBodyImageUrl || npc.referenceImagePath || a.imageUrl;
+      } else if (a.entityType === 'monster') {
+        const m = monsterById.get(a.entityId);
+        if (m) freshImg = m.fullBodyImageUrl || m.imageUrl || a.imageUrl;
+      }
+      return { ...a, imageUrl: freshImg };
+    });
+    return { ...loc, sceneCast: syncedActors };
+  });
 
   const activeLocation = locations.find((l) => l.id === campaign.activeLocationId) ?? locations[0] ?? null;
   const rawTokens = (
@@ -1003,12 +1044,6 @@ export function getCampaignSnapshot(
       ).map(mapSourceDocument)
     : [];
 
-  const campaignMonsters = includeSecrets
-    ? (
-        db.prepare('SELECT * FROM campaign_monsters WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
-      ).map(mapCampaignMonster)
-    : [];
-
   const allItems = (
     db.prepare('SELECT * FROM campaign_items WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
   ).map((r) => mapCampaignItem(r, includeSecrets));
@@ -1045,6 +1080,7 @@ export function getCampaignSnapshot(
     sacredRails,
     pendingProposals,
     messages,
+    ...(includeSecrets ? { history: getHistoryInfo(campaignId) } : {}),
   };
 }
 
@@ -1524,6 +1560,7 @@ export function updateCampaign(
 }
 
 export function deleteCampaign(campaignId: number): boolean {
+  clearCampaignHistory(campaignId);
   const res = db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId);
   return res.changes > 0;
 }
@@ -1605,6 +1642,17 @@ export function deleteLocation(locationId: number): { ok: boolean; campaignId: n
   return { ok: res.changes > 0, campaignId };
 }
 
+export function updateLocationSceneCast(locationId: number, sceneCast: SceneActor[]): Location | null {
+  const row = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row | undefined;
+  if (!row) return null;
+  db.prepare('UPDATE locations SET scene_cast_json = ? WHERE id = ?').run(
+    JSON.stringify(sceneCast),
+    locationId
+  );
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(locationId) as Row;
+  return mapLocation(updated);
+}
+
 export function createCharacter(
   campaignId: number,
   data: {
@@ -1667,6 +1715,12 @@ export function setCharacterPortrait(characterId: number, imageUrl: string): Cha
   return row ? mapCharacter(row, true) : null;
 }
 
+export function setCharacterFullBody(characterId: number, imageUrl: string): Character | null {
+  db.prepare('UPDATE characters SET full_body_image_url = ? WHERE id = ?').run(imageUrl, characterId);
+  const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  return row ? mapCharacter(row, true) : null;
+}
+
 export function createNpc(
   campaignId: number,
   data: {
@@ -1708,6 +1762,12 @@ export function setNpcPortrait(npcId: number, imageUrl: string): Npc | null {
     imageUrl,
     npcId
   );
+  const row = db.prepare('SELECT * FROM npcs WHERE id = ?').get(npcId) as Row | undefined;
+  return row ? mapNpc(row, true) : null;
+}
+
+export function setNpcFullBody(npcId: number, imageUrl: string): Npc | null {
+  db.prepare('UPDATE npcs SET full_body_image_url = ? WHERE id = ?').run(imageUrl, npcId);
   const row = db.prepare('SELECT * FROM npcs WHERE id = ?').get(npcId) as Row | undefined;
   return row ? mapNpc(row, true) : null;
 }
@@ -2286,8 +2346,20 @@ export function getCampaignMonster(monsterId: number): CampaignMonster | null {
   return row ? mapCampaignMonster(row) : null;
 }
 
-export function setCampaignMonsterImage(monsterId: number, imageUrl: string): void {
-  db.prepare('UPDATE campaign_monsters SET image_url = ? WHERE id = ?').run(imageUrl, monsterId);
+export function setCampaignMonsterImage(
+  monsterId: number,
+  imageUrl: string,
+  variant: 'portrait' | 'standee' = 'portrait'
+): CampaignMonster | null {
+  const col = variant === 'standee' ? 'full_body_image_url' : 'image_url';
+  db.prepare(`UPDATE campaign_monsters SET ${col} = ? WHERE id = ?`).run(imageUrl, monsterId);
+  return getCampaignMonster(monsterId);
+}
+
+export function setCampaignItemImage(itemId: number, imageUrl: string): CampaignItem | null {
+  db.prepare('UPDATE campaign_items SET image_url = ? WHERE id = ?').run(imageUrl, itemId);
+  const row = db.prepare('SELECT * FROM campaign_items WHERE id = ?').get(itemId) as Row | undefined;
+  return row ? mapCampaignItem(row, true) : null;
 }
 
 export function deleteCampaignMonster(monsterId: number): boolean {
@@ -2723,4 +2795,201 @@ export function commitPrepBundle(
   }
 
   return { createdCounts: counts, createdLocationIds };
+}
+
+// --- Undo / Redo Snapshot Stack per Campagna ---
+interface CampaignHistoryState {
+  campaignMeta: {
+    active_location_id: number | null;
+    stage_mode: string;
+    tension: number;
+    chaos_level: number;
+    combat_active: number;
+    combat_round: number;
+    combat_turn_index: number;
+    current_music: string;
+    current_ambience: string;
+  };
+  tables: Record<string, Row[]>;
+}
+
+interface HistoryEntry {
+  label: string;
+  state: CampaignHistoryState;
+}
+
+const HISTORY_TABLES = [
+  'locations',
+  'characters',
+  'npcs',
+  'map_tokens',
+  'combat_entries',
+  'plot_threads',
+  'entity_relations',
+  'campaign_monsters',
+  'campaign_items',
+  'session_plans',
+  'sacred_rails',
+] as const;
+
+const MAX_HISTORY = 25;
+const undoStacks = new Map<number, HistoryEntry[]>();
+const redoStacks = new Map<number, HistoryEntry[]>();
+
+function captureCampaignHistoryState(campaignId: number): CampaignHistoryState | null {
+  const cRow = db
+    .prepare(
+      `SELECT active_location_id, stage_mode, tension, chaos_level, combat_active, combat_round, combat_turn_index, current_music, current_ambience
+       FROM campaigns WHERE id = ?`
+    )
+    .get(campaignId) as Row | undefined;
+  if (!cRow) return null;
+
+  const tables: Record<string, Row[]> = {};
+  for (const tbl of HISTORY_TABLES) {
+    tables[tbl] = db.prepare(`SELECT * FROM ${tbl} WHERE campaign_id = ?`).all(campaignId) as Row[];
+  }
+
+  return JSON.parse(
+    JSON.stringify({
+      campaignMeta: {
+        active_location_id: cRow.active_location_id === null ? null : Number(cRow.active_location_id),
+        stage_mode: String(cRow.stage_mode ?? 'scene'),
+        tension: Number(cRow.tension ?? 25),
+        chaos_level: Number(cRow.chaos_level ?? 3),
+        combat_active: Number(cRow.combat_active ?? 0),
+        combat_round: Number(cRow.combat_round ?? 1),
+        combat_turn_index: Number(cRow.combat_turn_index ?? 0),
+        current_music: String(cRow.current_music ?? 'tavern'),
+        current_ambience: String(cRow.current_ambience ?? 'fireplace'),
+      },
+      tables,
+    })
+  ) as CampaignHistoryState;
+}
+
+function restoreCampaignHistoryState(campaignId: number, state: CampaignHistoryState): void {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN;');
+  try {
+    const m = state.campaignMeta;
+    db.prepare(
+      `UPDATE campaigns
+       SET active_location_id = ?, stage_mode = ?, tension = ?, chaos_level = ?,
+           combat_active = ?, combat_round = ?, combat_turn_index = ?,
+           current_music = ?, current_ambience = ?
+       WHERE id = ?`
+    ).run(
+      m.active_location_id,
+      m.stage_mode,
+      m.tension,
+      m.chaos_level,
+      m.combat_active,
+      m.combat_round,
+      m.combat_turn_index,
+      m.current_music,
+      m.current_ambience,
+      campaignId
+    );
+
+    for (const tbl of HISTORY_TABLES) {
+      db.prepare(`DELETE FROM ${tbl} WHERE campaign_id = ?`).run(campaignId);
+      const rows = state.tables[tbl] ?? [];
+      if (rows.length === 0) continue;
+
+      const validCols = new Set(
+        (db.prepare(`PRAGMA table_info(${tbl})`).all() as Array<{ name: string }>).map((c) => c.name)
+      );
+      for (const r of rows) {
+        const cols = Object.keys(r).filter((k) => validCols.has(k));
+        if (cols.length === 0) continue;
+        const placeholders = cols.map(() => '?').join(', ');
+        const vals = cols.map((k) => {
+          const v = r[k];
+          return v === undefined ? null : (v as string | number | null);
+        });
+        db.prepare(`INSERT INTO ${tbl} (${cols.join(', ')}) VALUES (${placeholders})`).run(...vals);
+      }
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignora rollback se transazione chiusa
+    }
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+export function pushUndoSnapshot(campaignId: number, label: string): void {
+  const state = captureCampaignHistoryState(campaignId);
+  if (!state) return;
+  const stack = undoStacks.get(campaignId) ?? [];
+  stack.push({ label, state });
+  if (stack.length > MAX_HISTORY) stack.shift();
+  undoStacks.set(campaignId, stack);
+  redoStacks.set(campaignId, []);
+}
+
+export function clearCampaignHistory(campaignId: number): void {
+  undoStacks.delete(campaignId);
+  redoStacks.delete(campaignId);
+}
+
+export function getHistoryInfo(campaignId: number): HistoryInfo {
+  const undo = undoStacks.get(campaignId) ?? [];
+  const redo = redoStacks.get(campaignId) ?? [];
+  return {
+    canUndo: undo.length > 0,
+    canRedo: redo.length > 0,
+    undoLabel: undo.length > 0 ? undo[undo.length - 1].label : undefined,
+    redoLabel: redo.length > 0 ? redo[redo.length - 1].label : undefined,
+  };
+}
+
+export function undoCampaign(
+  campaignId: number
+): { ok: boolean; label?: string; history: HistoryInfo } {
+  const undo = undoStacks.get(campaignId) ?? [];
+  if (undo.length === 0) {
+    return { ok: false, history: getHistoryInfo(campaignId) };
+  }
+  const entry = undo.pop()!;
+  undoStacks.set(campaignId, undo);
+
+  const current = captureCampaignHistoryState(campaignId);
+  if (current) {
+    const redo = redoStacks.get(campaignId) ?? [];
+    redo.push({ label: entry.label, state: current });
+    if (redo.length > MAX_HISTORY) redo.shift();
+    redoStacks.set(campaignId, redo);
+  }
+
+  restoreCampaignHistoryState(campaignId, entry.state);
+  return { ok: true, label: entry.label, history: getHistoryInfo(campaignId) };
+}
+
+export function redoCampaign(
+  campaignId: number
+): { ok: boolean; label?: string; history: HistoryInfo } {
+  const redo = redoStacks.get(campaignId) ?? [];
+  if (redo.length === 0) {
+    return { ok: false, history: getHistoryInfo(campaignId) };
+  }
+  const entry = redo.pop()!;
+  redoStacks.set(campaignId, redo);
+
+  const current = captureCampaignHistoryState(campaignId);
+  if (current) {
+    const undo = undoStacks.get(campaignId) ?? [];
+    undo.push({ label: entry.label, state: current });
+    if (undo.length > MAX_HISTORY) undo.shift();
+    undoStacks.set(campaignId, undo);
+  }
+
+  restoreCampaignHistoryState(campaignId, entry.state);
+  return { ok: true, label: entry.label, history: getHistoryInfo(campaignId) };
 }

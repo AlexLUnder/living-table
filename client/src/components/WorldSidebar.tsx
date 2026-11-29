@@ -3,6 +3,7 @@ import {
   BookOpen,
   Download,
   Edit3,
+  Eye,
   ImagePlus,
   Loader2,
   Lock,
@@ -29,6 +30,7 @@ import type {
   ChatMessage,
   Npc,
 } from '../types';
+import type { InspectTarget } from './EntityInspectModal';
 
 interface WorldSidebarProps {
   snapshot: CampaignSnapshot;
@@ -43,6 +45,7 @@ interface WorldSidebarProps {
   onUpdateStyle: (stylePrompt: string, loraName: string, dmPin?: string) => void;
   onSaveDmNotes: (dmNotes: string) => void;
   onGeneratePortrait: (entityType: 'pc' | 'npc', entityId: number) => void;
+  onInspectEntity: (target: InspectTarget) => void;
   onEditCharacter: (pc: Character) => void;
   onEditNpc: (npc: Npc) => void;
   onSpeakNpc: (npc: Npc, text: string) => void;
@@ -114,6 +117,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onUpdateStyle,
   onSaveDmNotes,
   onGeneratePortrait,
+  onInspectEntity,
   onEditCharacter,
   onEditNpc,
   onSpeakNpc,
@@ -456,15 +460,20 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     key={pc.id}
                     className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onInspectEntity({ kind: 'pc', data: pc })}
+                      className="flex items-center gap-2 min-w-0 text-left hover:opacity-90 cursor-pointer"
+                      title="Vedi immagine e scheda completa"
+                    >
                       {pc.referenceImagePath ? (
                         <img
                           src={pc.referenceImagePath}
                           alt={pc.name}
-                          className="h-7 w-7 rounded-md object-cover border border-slate-700"
+                          className="h-7 w-7 rounded-md object-cover border border-slate-700 shrink-0"
                         />
                       ) : (
-                        <span className="h-7 w-7 rounded-md bg-sky-500/15 flex items-center justify-center text-[10px] font-bold text-sky-300">
+                        <span className="h-7 w-7 rounded-md bg-sky-500/15 flex items-center justify-center text-[10px] font-bold text-sky-300 shrink-0">
                           {pc.name.slice(0, 2).toUpperCase()}
                         </span>
                       )}
@@ -472,8 +481,15 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         <div className="font-semibold text-slate-100 truncate">{pc.name}</div>
                         <div className="text-[10px] text-slate-400">{pc.charClass}</div>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => onInspectEntity({ kind: 'pc', data: pc })}
+                        className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
+                        title="Vedi scheda e immagine"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
                       <button
                         onClick={() => onEditCharacter(pc)}
                         className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"
@@ -563,7 +579,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onInspectEntity({ kind: 'npc', data: npc })}
+                      className="flex items-center gap-2 min-w-0 text-left hover:opacity-90 cursor-pointer"
+                      title="Vedi immagine e scheda NPC"
+                    >
                       {npc.referenceImagePath && (
                         <img
                           src={npc.referenceImagePath}
@@ -575,8 +596,15 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         <div className="text-xs font-bold text-slate-100 truncate">{npc.name}</div>
                         <div className="text-[11px] text-slate-400 truncate">{npc.role}</div>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => onInspectEntity({ kind: 'npc', data: npc })}
+                        className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
+                        title="Vedi scheda e immagine"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
                       <button
                         onClick={() => onEditNpc(npc)}
                         className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"

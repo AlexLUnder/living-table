@@ -4,14 +4,18 @@ import {
   Activity,
   BookMarked,
   Crown,
+  Eye,
   GitBranch,
+  Grid,
   LogOut,
   Maximize2,
   Minimize2,
   PanelLeft,
   PanelRight,
   Radio,
+  Redo2,
   Swords,
+  Undo2,
   Users,
   Wand2,
 } from 'lucide-react';
@@ -21,6 +25,7 @@ import { VoiceCaptureManager } from './audio/voiceCapture';
 import { BottomBar } from './components/BottomBar';
 import { DmPanel } from './components/DmPanel';
 import { EntityEditorModal } from './components/EntityEditorModal';
+import { EntityInspectModal, type InspectTarget } from './components/EntityInspectModal';
 import { Lobby } from './components/Lobby';
 import { PlayerDrawer } from './components/PlayerDrawer';
 import { PrepStudioModal } from './components/PrepStudioModal';
@@ -50,6 +55,7 @@ import type {
   PrepAutoProgress,
   PresenceMember,
   Role,
+  SceneActor,
   SessionRecap,
   StageMode,
   TtsPlayEvent,
@@ -85,6 +91,8 @@ export function App() {
   const [generatingMap, setGeneratingMap] = useState(false);
   const [generatingRecap, setGeneratingRecap] = useState(false);
   const [generatingPortraitKey, setGeneratingPortraitKey] = useState<string | null>(null);
+  const [generatingEntityKey, setGeneratingEntityKey] = useState<string | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
 
   const [blindDrop, setBlindDrop] = useState<BlindDropPublic | null>(null);
   const [dmAnchor, setDmAnchor] = useState<BlindDropDmAnchor | null>(null);
@@ -108,6 +116,10 @@ export function App() {
   const [editorTarget, setEditorTarget] = useState<
     { kind: 'pc'; data: Character } | { kind: 'npc'; data: Npc } | null
   >(null);
+  const [inspectRef, setInspectRef] = useState<{
+    kind: 'pc' | 'npc' | 'monster' | 'item';
+    id: number;
+  } | null>(null);
   const [showWorldGraph, setShowWorldGraph] = useState(false);
   const [showPrepStudio, setShowPrepStudio] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -487,6 +499,60 @@ export function App() {
     }
   };
 
+  const handleUndo = useCallback(async () => {
+    if (!session || session.role !== 'dm' || historyBusy) return;
+    setHistoryBusy(true);
+    try {
+      const res = await fetch(`/api/campaigns/${session.campaignId}/undo`, { method: 'POST' });
+      if (res.ok) {
+        await fetchSnapshot(session.campaignId, session.role, session.characterId);
+      }
+    } finally {
+      setHistoryBusy(false);
+    }
+  }, [fetchSnapshot, historyBusy, session]);
+
+  const handleRedo = useCallback(async () => {
+    if (!session || session.role !== 'dm' || historyBusy) return;
+    setHistoryBusy(true);
+    try {
+      const res = await fetch(`/api/campaigns/${session.campaignId}/redo`, { method: 'POST' });
+      if (res.ok) {
+        await fetchSnapshot(session.campaignId, session.role, session.characterId);
+      }
+    } finally {
+      setHistoryBusy(false);
+    }
+  }, [fetchSnapshot, historyBusy, session]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!session || session.role !== 'dm') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        void handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        void handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo, session]);
+
   if (!session || !snapshot) {
     return (
       <Lobby
@@ -548,18 +614,135 @@ export function App() {
 
   const isFocusMode = session.role === 'dm' ? !showLeftSidebar && !showRightSidebar : !showRightSidebar;
 
-  const toggleFocusMode = () => {
-    if (isFocusMode) {
+  const handleFocusStage = (targetMode?: 'scene' | 'map') => {
+    if (isFocusMode && (!targetMode || snapshot.campaign.stageMode === targetMode)) {
       setShowLeftSidebar(true);
       setShowRightSidebar(true);
     } else {
       setShowLeftSidebar(false);
       setShowRightSidebar(false);
-      if (session.role === 'dm' && snapshot.campaign.stageMode !== 'map') {
-        socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: 'map' });
+      if (session.role === 'dm' && targetMode && snapshot.campaign.stageMode !== targetMode) {
+        socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: targetMode });
       }
     }
   };
+
+  const handleUpdateSceneCast = async (locationId: number, sceneCast: SceneActor[]) => {
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            locations: prev.locations.map((l) => (l.id === locationId ? { ...l, sceneCast } : l)),
+          }
+        : prev
+    );
+    await fetch(`/api/locations/${locationId}/scene-cast`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sceneCast }),
+    });
+  };
+
+  const handleAddActorToScene = (entityType: 'pc' | 'npc' | 'monster', entityId: number) => {
+    if (!activeLocation) return;
+    const currentCast = activeLocation.sceneCast ?? [];
+    const slots = [20, 36, 52, 68, 82, 28, 44, 60, 74];
+    const xPercent = slots[currentCast.length % slots.length];
+    let actor: SceneActor | null = null;
+    if (entityType === 'pc') {
+      const pc = snapshot.characters.find((c) => c.id === entityId);
+      if (pc) {
+        actor = {
+          id: `pc-${pc.id}-${Date.now()}`,
+          entityType: 'pc',
+          entityId: pc.id,
+          name: pc.name,
+          subtitle: pc.charClass,
+          imageUrl: pc.fullBodyImageUrl || pc.referenceImagePath || null,
+          xPercent,
+          scale: 1,
+          flipped: false,
+          hiddenFromPlayers: false,
+        };
+      }
+    } else if (entityType === 'npc') {
+      const npc = snapshot.npcs.find((n) => n.id === entityId);
+      if (npc) {
+        actor = {
+          id: `npc-${npc.id}-${Date.now()}`,
+          entityType: 'npc',
+          entityId: npc.id,
+          name: npc.name,
+          subtitle: npc.role || 'PNG',
+          imageUrl: npc.fullBodyImageUrl || npc.referenceImagePath || null,
+          xPercent,
+          scale: 1,
+          flipped: false,
+          hiddenFromPlayers: false,
+        };
+      }
+    } else {
+      const monster = snapshot.campaignMonsters.find((m) => m.id === entityId);
+      if (monster) {
+        actor = {
+          id: `monster-${monster.id}-${Date.now()}`,
+          entityType: 'monster',
+          entityId: monster.id,
+          name: monster.name,
+          subtitle: `GS ${monster.cr}`,
+          imageUrl: monster.fullBodyImageUrl || monster.imageUrl || null,
+          xPercent,
+          scale: 1.05,
+          flipped: true,
+          hiddenFromPlayers: false,
+        };
+      }
+    }
+    if (!actor) return;
+    void handleUpdateSceneCast(activeLocation.id, [...currentCast, actor]);
+    if (snapshot.campaign.stageMode !== 'scene') {
+      socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: 'scene' });
+    }
+  };
+
+  const handleGenerateEntityVisual = async (
+    entityType: 'pc' | 'npc' | 'monster' | 'item',
+    entityId: number,
+    variant: 'portrait' | 'standee' = 'portrait'
+  ) => {
+    const key = `${entityType}-${entityId}-${variant}`;
+    setGeneratingEntityKey(key);
+    try {
+      const res = await fetch(`/api/campaigns/${session.campaignId}/visuals/entity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityType, entityId, variant }),
+      });
+      if (res.ok) {
+        await fetchSnapshot(session.campaignId, session.role, session.characterId);
+      }
+    } finally {
+      setGeneratingEntityKey(null);
+    }
+  };
+
+  const activeInspectTarget: InspectTarget | null = (() => {
+    if (!inspectRef) return null;
+    if (inspectRef.kind === 'pc') {
+      const data = snapshot.characters.find((c) => c.id === inspectRef.id);
+      return data ? { kind: 'pc', data } : null;
+    }
+    if (inspectRef.kind === 'npc') {
+      const data = snapshot.npcs.find((n) => n.id === inspectRef.id);
+      return data ? { kind: 'npc', data } : null;
+    }
+    if (inspectRef.kind === 'monster') {
+      const data = snapshot.campaignMonsters.find((m) => m.id === inspectRef.id);
+      return data ? { kind: 'monster', data } : null;
+    }
+    const data = snapshot.campaignItems.find((it) => it.id === inspectRef.id);
+    return data ? { kind: 'item', data } : null;
+  })();
 
   const startCombat = async () => {
     await fetch(`/api/campaigns/${session.campaignId}/combat/start`, { method: 'POST' });
@@ -603,18 +786,90 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
-          <button
-            onClick={toggleFocusMode}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-              isFocusMode
-                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
-            }`}
-            title="Massimizza Mappa / Ripristina pannelli"
-          >
-            {isFocusMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">{isFocusMode ? 'Ripristina' : 'Focus Mappa'}</span>
-          </button>
+          {session.role === 'dm' && (
+            <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+              <button
+                onClick={() => void handleUndo()}
+                disabled={!snapshot.history?.canUndo || historyBusy}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                title={
+                  snapshot.history?.undoLabel
+                    ? `Annulla: ${snapshot.history.undoLabel} (Ctrl+Z)`
+                    : 'Indietro (Ctrl+Z)'
+                }
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Indietro</span>
+              </button>
+              <button
+                onClick={() => void handleRedo()}
+                disabled={!snapshot.history?.canRedo || historyBusy}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                title={
+                  snapshot.history?.redoLabel
+                    ? `Ripristina: ${snapshot.history.redoLabel} (Ctrl+Y)`
+                    : 'Avanti (Ctrl+Y)'
+                }
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Avanti</span>
+              </button>
+            </div>
+          )}
+
+          {session.role === 'dm' ? (
+            <>
+              <button
+                onClick={() => handleFocusStage('scene')}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                  isFocusMode && snapshot.campaign.stageMode === 'scene'
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-amber-500/50'
+                }`}
+                title="Massimizza Scena / Ripristina pannelli"
+              >
+                {isFocusMode && snapshot.campaign.stageMode === 'scene' ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isFocusMode && snapshot.campaign.stageMode === 'scene' ? 'Ripristina' : 'Focus Scena'}
+                </span>
+              </button>
+              <button
+                onClick={() => handleFocusStage('map')}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                  isFocusMode && snapshot.campaign.stageMode === 'map'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
+                }`}
+                title="Massimizza Mappa / Ripristina pannelli"
+              >
+                {isFocusMode && snapshot.campaign.stageMode === 'map' ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Grid className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isFocusMode && snapshot.campaign.stageMode === 'map' ? 'Ripristina' : 'Focus Mappa'}
+                </span>
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => handleFocusStage()}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                isFocusMode
+                  ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                  : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
+              }`}
+              title="Massimizza Vista / Ripristina pannelli"
+            >
+              {isFocusMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{isFocusMode ? 'Ripristina' : 'Focus'}</span>
+            </button>
+          )}
 
           {session.role === 'dm' && (
             <button
@@ -834,6 +1089,7 @@ export function App() {
               }
             }}
             onEditCharacter={(pc) => setEditorTarget({ kind: 'pc', data: pc })}
+            onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
             onEditNpc={(npc) => setEditorTarget({ kind: 'npc', data: npc })}
             onSpeakNpc={(npc, text) => void speakTts(text, npc.name, npc.voiceId, true)}
             onCreateNpc={async (data) => {
@@ -915,6 +1171,7 @@ export function App() {
           stageMode={snapshot.campaign.stageMode}
           stageImageUrl={stageImageUrl}
           characters={snapshot.characters}
+          npcs={snapshot.npcs}
           tokens={snapshot.mapTokens}
           campaignMonsters={snapshot.campaignMonsters}
           combatActive={snapshot.campaign.combatActive}
@@ -927,10 +1184,14 @@ export function App() {
           dmAnchor={dmAnchor}
           mapPing={mapPing}
           generatingMap={generatingMap}
+          generatingEntityKey={generatingEntityKey}
           onDismissBlindDrop={() => setBlindDrop(null)}
           onChangeStageMode={(stageMode) =>
             socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode })
           }
+          onUpdateSceneCast={handleUpdateSceneCast}
+          onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+          onGenerateEntityVisual={handleGenerateEntityVisual}
           onMoveToken={(tokenId, x, y) => {
             setSnapshot((prev) =>
               prev
@@ -1138,6 +1399,7 @@ export function App() {
           ) : (
             <PlayerDrawer
               character={myCharacter}
+              campaignItems={snapshot.campaignItems}
               events={snapshot.canonicalEvents}
               messages={snapshot.messages}
               onAdjustHp={async (characterId, nextHp) => {
@@ -1148,6 +1410,7 @@ export function App() {
                 });
               }}
               onEditCharacter={(pc) => setEditorTarget({ kind: 'pc', data: pc })}
+              onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
               onRollExpression={(expr) => handleSendChat(expr, 'chat')}
               onToggleInspiration={async (characterId, inspiration) => {
                 await fetch(`/api/characters/${characterId}`, {
@@ -1243,11 +1506,26 @@ export function App() {
           snapshot={snapshot}
           batchProgress={batchProgress}
           autoProgress={autoProgress}
+          generatingVisualKey={generatingEntityKey}
+          onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+          onGenerateEntityVisual={handleGenerateEntityVisual}
           onClearAutoProgress={() => setAutoProgress(null)}
           onClose={() => setShowPrepStudio(false)}
           onRefreshState={() =>
             void fetchSnapshot(session.campaignId, session.role, session.characterId)
           }
+        />
+      )}
+
+      {activeInspectTarget && (
+        <EntityInspectModal
+          target={activeInspectTarget}
+          role={session.role}
+          generatingVisualKey={generatingEntityKey}
+          onGenerateVisual={session.role === 'dm' ? handleGenerateEntityVisual : undefined}
+          onAddToScene={session.role === 'dm' ? handleAddActorToScene : undefined}
+          onEditEntity={session.role === 'dm' ? (t) => setEditorTarget(t) : undefined}
+          onClose={() => setInspectRef(null)}
         />
       )}
 

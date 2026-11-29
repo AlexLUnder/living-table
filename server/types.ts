@@ -76,6 +76,7 @@ export interface Character {
   oaths: string;
   secrets: string;
   referenceImagePath: string | null;
+  fullBodyImageUrl?: string | null;
 }
 
 export interface Npc {
@@ -91,6 +92,27 @@ export interface Npc {
   locationId: number | null;
   attitudeByPc: Record<string, number>;
   referenceImagePath: string | null;
+  fullBodyImageUrl?: string | null;
+}
+
+export interface SceneActor {
+  id: string;
+  entityType: 'pc' | 'npc' | 'monster';
+  entityId: number;
+  name: string;
+  subtitle: string;
+  imageUrl: string | null;
+  xPercent: number;
+  scale: number;
+  flipped: boolean;
+  hiddenFromPlayers: boolean;
+}
+
+export interface HistoryInfo {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
 }
 
 export interface Location {
@@ -106,6 +128,7 @@ export interface Location {
   gridRows: number;
   fogEnabled: boolean;
   fogRevealed: string[];
+  sceneCast: SceneActor[];
 }
 
 export interface MapToken {
@@ -331,6 +354,7 @@ export interface CampaignMonster {
   abilities: string;
   notes: string;
   imageUrl: string | null;
+  fullBodyImageUrl?: string | null;
   sourceDocId: number | null;
 }
 
@@ -344,6 +368,7 @@ export interface CampaignItem {
   rarity: string;
   description: string;
   dmSecret?: string;
+  imageUrl?: string | null;
   assignedCharacterId: number | null;
   revealedToPlayers: boolean;
   sourceDocId: number | null;
@@ -449,6 +474,7 @@ export interface CampaignSnapshot {
   sacredRails: SacredRail[];
   pendingProposals: PendingProposal[];
   messages: ChatMessage[];
+  history?: HistoryInfo;
 }
 
 export interface PrepAutoProgress {

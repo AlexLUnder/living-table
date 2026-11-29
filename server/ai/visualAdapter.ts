@@ -16,7 +16,7 @@ export interface VisualGenRequest {
   locationName: string;
   mood: AudioMusic;
   referencePaths?: string[];
-  kind: 'scene' | 'blind_drop' | 'portrait' | 'map';
+  kind: 'scene' | 'blind_drop' | 'portrait' | 'map' | 'standee' | 'item';
 }
 
 function moodPalette(mood: AudioMusic, kind: VisualGenRequest['kind']): [string, string, string] {
@@ -50,6 +50,35 @@ function createAtmosphericSvg(req: VisualGenRequest): string {
   <rect x="790" y="360" width="360" height="300" fill="#24201b" stroke="#57483a" stroke-width="6" />
   <circle cx="640" cy="490" r="56" fill="#3a2f26" stroke="${accent}" stroke-opacity="0.45" stroke-width="3" />
   <rect x="520" y="130" width="240" height="65" rx="8" fill="#4b3624" />
+</svg>`;
+  }
+
+  if (req.kind === 'standee') {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 1024" width="576" height="1024">
+  <defs>
+    <radialGradient id="sglow" cx="50%" cy="34%" r="60%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="${c1}" />
+    </radialGradient>
+  </defs>
+  <rect width="576" height="1024" fill="url(#sglow)" />
+  <ellipse cx="288" cy="955" rx="145" ry="24" fill="#04060a" opacity="0.7" />
+  <circle cx="288" cy="180" r="64" fill="#1e293b" stroke="${accent}" stroke-width="4" />
+  <path d="M190,340 C190,265 386,265 386,340 L416,660 L352,660 L342,935 L298,935 L288,690 L278,935 L234,935 L224,660 L160,660 Z" fill="#0f172a" stroke="${accent}" stroke-width="3" />
+</svg>`;
+  }
+
+  if (req.kind === 'item') {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 768" width="768" height="768">
+  <defs>
+    <radialGradient id="iglow" cx="50%" cy="50%" r="52%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.4" />
+      <stop offset="100%" stop-color="${c1}" />
+    </radialGradient>
+  </defs>
+  <rect width="768" height="768" fill="url(#iglow)" />
+  <polygon points="384,130 480,384 384,638 288,384" fill="#111827" stroke="${accent}" stroke-width="5" />
+  <circle cx="384" cy="384" r="54" fill="${accent}" fill-opacity="0.28" stroke="${accent}" stroke-width="3" />
 </svg>`;
   }
 
@@ -104,12 +133,19 @@ export function buildVisualPrompt(req: VisualGenRequest): string {
   if (req.kind === 'map') {
     return `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion, clean environmental art, strictly no text, no labels, no titles, no room numbers, no letters, no compass rose text, no grid numbers, no captions, no watermark, no UI. ${req.prompt}`;
   }
+  if (req.kind === 'standee') {
+    return `full-body fantasy character illustration standing pose, complete figure from head to boots, centered vertical composition, dark atmospheric vignette studio backdrop, dramatic rim lighting, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
+  }
+  if (req.kind === 'item') {
+    return `fantasy RPG item artwork, single artifact centered on dark velvet surface, dramatic studio lighting, crisp painterly detail, strictly no text, no letters, no labels, no titles, no watermark, no UI. ${req.prompt}`;
+  }
   const base = req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ${req.prompt}` : req.prompt;
   return `${base}. Pure visual artwork, strictly no text, no letters, no words, no titles, no captions, no signs, no logos, no watermark, no UI.`;
 }
 
 function getVisualDimensions(req: VisualGenRequest): { width: number; height: number } {
-  if (req.kind === 'portrait') return { width: 768, height: 768 };
+  if (req.kind === 'standee') return { width: 576, height: 1024 };
+  if (req.kind === 'portrait' || req.kind === 'item') return { width: 768, height: 768 };
   if (req.kind === 'map') return { width: 1280, height: 768 };
   return { width: 1280, height: 720 };
 }
