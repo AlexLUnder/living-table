@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import type { NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
+import type { AiSettingsUpdatePayload, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
 import {
   localArbiter,
   gpuArbiter,
@@ -9,6 +9,12 @@ import {
   sleep,
   type QueuePriority,
 } from './gpuArbiter.js';
+import {
+  getAiRuntimeSettings,
+  getArchitectureLabel,
+  mergeAiSettings,
+  resolveEffectiveKey,
+} from './runtimeConfig.js';
 
 export const getOllamaRunningModels = probeOllamaPs;
 export const isFluxWorkerBusy = probeFluxBusy;
@@ -34,19 +40,38 @@ async function pingJson(url: string, timeoutMs = 1500): Promise<boolean> {
   }
 }
 
+function isLocalUrl(url: string): boolean {
+  return url.includes('127.0.0.1') || url.includes('localhost');
+}
+
+function buildOpenAiEndpoint(baseUrl: string, suffix: string): string {
+  const clean = baseUrl.replace(/\/+$/, '');
+  if (clean.endsWith(suffix)) return clean;
+  return `${clean}${suffix}`;
+}
+
 export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<NodeHealth> {
+  const rt = getAiRuntimeSettings();
+  const checkLocalFast = rt.llmProvider === 'local';
+  const checkLocalHeavy = rt.llmProvider === 'local';
+  const checkLocalWhisper = rt.sttProvider === 'local';
+  const checkLocalTts = rt.ttsProvider === 'local';
+  const checkLocalFlux = rt.imageProvider === 'local';
+
   const [miniOk, gpuNodeOk, whisperOk, fluxHttpOk, ttsOk, miniPs, gpuNodePs, fluxExternalBusy] =
     await Promise.all([
-      pingJson(`${config.ollamaFastUrl}/api/tags`),
-      pingJson(`${config.ollamaHeavyUrl}/api/tags`),
-      pingJson(`${config.whisperUrl}/health`),
-      config.visualAdapter === 'http'
-        ? pingJson(`${config.gpuNodeFluxHttpUrl}/health`)
-        : Promise.resolve(config.visualAdapter === 'mock'),
-      pingJson(`${config.ttsUrl}/health`),
-      probeOllamaPs(config.ollamaFastUrl),
-      probeOllamaPs(config.ollamaHeavyUrl),
-      probeFluxBusy(),
+      checkLocalFast ? pingJson(`${config.ollamaFastUrl}/api/tags`) : Promise.resolve(false),
+      checkLocalHeavy ? pingJson(`${config.ollamaHeavyUrl}/api/tags`) : Promise.resolve(false),
+      checkLocalWhisper ? pingJson(`${config.whisperUrl}/health`) : Promise.resolve(false),
+      checkLocalFlux
+        ? config.visualAdapter === 'http'
+          ? pingJson(`${config.gpuNodeFluxHttpUrl}/health`)
+          : Promise.resolve(config.visualAdapter === 'mock')
+        : Promise.resolve(false),
+      checkLocalTts ? pingJson(`${config.ttsUrl}/health`) : Promise.resolve(false),
+      checkLocalFast ? probeOllamaPs(config.ollamaFastUrl) : Promise.resolve([] as string[]),
+      checkLocalHeavy ? probeOllamaPs(config.ollamaHeavyUrl) : Promise.resolve([] as string[]),
+      checkLocalFlux ? probeFluxBusy() : Promise.resolve(false),
     ]);
 
   const gpuNodePending = gpuArbiter.getPendingCount();
@@ -55,56 +80,118 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
   const miniOther = miniPs.filter((m) => !m.toLowerCase().includes(config.ollamaFastModel.toLowerCase()));
   const gpuNodeOther = gpuNodePs.filter((m) => !m.toLowerCase().includes(config.ollamaHeavyModel.toLowerCase()));
 
-  const localOllama: NodeServiceHealth = {
-    online: miniOk,
-    label: `local server (${config.ollamaFastModel})`,
-    detail: !miniOk
-      ? 'Offline (attivo fallback locale)'
-      : localPending > 0
-        ? `Coda interna: ${localPending} · Attivi: ${miniPs.join(', ') || 'nessuno'}`
-        : miniOther.length > 0
-          ? `Online · Altri modelli in VRAM: ${miniOther.join(', ')}`
-          : 'Online (Fast Loop + Embeddings)',
-  };
+  const hasCloudLlm = rt.llmProvider === 'cloud';
+  const cloudLlmReady = Boolean(rt.cloudLlmBaseUrl && (rt.cloudLlmApiKey || isLocalUrl(rt.cloudLlmBaseUrl)));
 
-  const gpuNodeOllama: NodeServiceHealth = {
-    online: gpuNodeOk,
-    label: `GPU node 4090 (${config.ollamaHeavyModel})`,
-    detail: !gpuNodeOk
-      ? 'Offline (fallback su local server/locale)'
-      : gpuNodePending > 0
-        ? `Coda GPU node: ${gpuNodePending} · VRAM: ${gpuNodePs.join(', ') || 'libera'}`
-        : gpuNodeOther.length > 0
-          ? `Online · Altri modelli in VRAM: ${gpuNodeOther.join(', ')}`
-          : 'Online via Tailscale',
-  };
+  const localOllama: NodeServiceHealth =
+    rt.llmProvider === 'none'
+      ? { online: false, label: 'Fast AI (Disattivata)', detail: 'Modalità Solo Tavolo (senza AI)' }
+      : hasCloudLlm
+        ? {
+            online: cloudLlmReady,
+            label: `Cloud Fast (${rt.cloudLlmFastModel || 'nessuno'})`,
+            detail: cloudLlmReady ? 'BYOK API configurata' : 'Inserisci API key in Configura AI',
+          }
+        : {
+            online: miniOk,
+            label: `local server (${config.ollamaFastModel})`,
+            detail: !miniOk
+              ? 'Offline (attivo fallback locale)'
+              : localPending > 0
+                ? `Coda interna: ${localPending} · Attivi: ${miniPs.join(', ') || 'nessuno'}`
+                : miniOther.length > 0
+                  ? `Online · Altri modelli in VRAM: ${miniOther.join(', ')}`
+                  : 'Online (Fast Loop + Embeddings)',
+          };
 
-  const whisperStt: NodeServiceHealth = {
-    online: whisperOk,
-    label: 'Whisper STT (CPU)',
-    detail: whisperOk ? 'Pronto (IT)' : 'Offline (usa chat o simula parlato)',
-  };
+  const gpuNodeOllama: NodeServiceHealth =
+    rt.llmProvider === 'none'
+      ? { online: false, label: 'AI Director (Disattivata)', detail: 'Modalità Solo Tavolo' }
+      : hasCloudLlm
+        ? {
+            online: cloudLlmReady,
+            label: `Cloud Heavy (${rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || 'nessuno'})`,
+            detail: cloudLlmReady ? 'BYOK API configurata' : 'API key mancante',
+          }
+        : {
+            online: gpuNodeOk,
+            label: `GPU node 4090 (${config.ollamaHeavyModel})`,
+            detail: !gpuNodeOk
+              ? 'Offline (fallback su local server/locale)'
+              : gpuNodePending > 0
+                ? `Coda GPU node: ${gpuNodePending} · VRAM: ${gpuNodePs.join(', ') || 'libera'}`
+                : gpuNodeOther.length > 0
+                  ? `Online · Altri modelli in VRAM: ${gpuNodeOther.join(', ')}`
+                  : 'Online via Tailscale',
+          };
 
-  const gpuNodeFlux: NodeServiceHealth = {
-    online: fluxHttpOk,
-    label: `FLUX (${config.visualAdapter.toUpperCase()})`,
-    detail:
-      config.visualAdapter === 'mock'
-        ? 'Mock SVG attivo'
-        : config.visualAdapter === 'ssh'
-          ? `SSH Worker (${config.gpuNodeSshHost})`
-          : !fluxHttpOk
-            ? 'HTTP Worker offline (fallback SVG)'
-            : fluxExternalBusy
-              ? 'GPU occupata (attesa cooperativa)'
-              : 'HTTP Worker pronto',
-  };
+  const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudSttBaseUrl));
+  const whisperStt: NodeServiceHealth =
+    rt.sttProvider === 'none'
+      ? { online: false, label: 'Voce STT (Disattivata)', detail: 'Usa chat, dadi o PTT locale' }
+      : rt.sttProvider === 'cloud'
+        ? {
+            online: sttKeyReady,
+            label: `Cloud STT (${rt.cloudSttModel || 'whisper-1'})`,
+            detail: sttKeyReady ? 'Trascrizione API attiva (IT)' : 'API key STT mancante',
+          }
+        : {
+            online: whisperOk,
+            label: 'Whisper STT (CPU)',
+            detail: whisperOk ? 'Pronto (IT)' : 'Offline (usa chat o simula parlato)',
+          };
 
-  const localTts: NodeServiceHealth = {
-    online: ttsOk,
-    label: 'Voce TTS (Locale)',
-    detail: ttsOk ? 'Piper/Speaches attivo' : 'Browser Speech fallback (IT)',
-  };
+  const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudImageBaseUrl));
+  const gpuNodeFlux: NodeServiceHealth =
+    rt.imageProvider === 'mock'
+      ? { online: true, label: 'Immagini (Mock SVG)', detail: 'Segnaposto SVG rapidi attivi' }
+      : rt.imageProvider === 'cloud'
+        ? {
+            online: imgKeyReady,
+            label: `Cloud Img (${rt.cloudImageModel || 'gpt-image-1-mini'})`,
+            detail: imgKeyReady ? 'API Immagini configurata' : 'API key mancante (fallback SVG)',
+          }
+        : {
+            online: fluxHttpOk,
+            label: `FLUX (${config.visualAdapter.toUpperCase()})`,
+            detail:
+              config.visualAdapter === 'mock'
+                ? 'Mock SVG attivo'
+                : config.visualAdapter === 'ssh'
+                  ? `SSH Worker (${config.gpuNodeSshHost})`
+                  : !fluxHttpOk
+                    ? 'HTTP Worker offline (fallback SVG)'
+                    : fluxExternalBusy
+                      ? 'GPU occupata (attesa cooperativa)'
+                      : 'HTTP Worker pronto',
+          };
+
+  const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey) || isLocalUrl(rt.cloudTtsBaseUrl));
+  const localTts: NodeServiceHealth =
+    rt.ttsProvider === 'browser'
+      ? { online: true, label: 'Voce TTS (Browser IT)', detail: 'Sintesi vocale gratuita nel browser' }
+      : rt.ttsProvider === 'cloud'
+        ? {
+            online: ttsKeyReady,
+            label: `Cloud TTS (${rt.cloudTtsModel || 'tts-1'})`,
+            detail: ttsKeyReady ? 'API TTS pronta (fallback browser)' : 'API key mancante (fallback browser)',
+          }
+        : {
+            online: ttsOk,
+            label: 'Voce TTS (Locale)',
+            detail: ttsOk ? 'Piper/Speaches attivo' : 'Browser Speech fallback (IT)',
+          };
+
+  const resolvedStatus: GpuNodeStatus =
+    rt.llmProvider === 'none'
+      ? 'offline'
+      : rt.llmProvider === 'cloud'
+        ? cloudLlmReady
+          ? 'idle'
+          : 'offline'
+        : !gpuNodeOk && gpuNodeStatus === 'idle'
+          ? 'offline'
+          : gpuNodeStatus;
 
   return {
     localOllama,
@@ -112,7 +199,9 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
     whisperStt,
     gpuNodeFlux,
     localTts,
-    gpuNodeStatus: !gpuNodeOk && gpuNodeStatus === 'idle' ? 'offline' : gpuNodeStatus,
+    gpuNodeStatus: resolvedStatus,
+    aiMode: rt.aiMode,
+    architectureLabel: getArchitectureLabel(rt),
     queue: {
       gpuNodePending,
       localPending,
@@ -203,6 +292,103 @@ async function callOllamaChat(
   throw lastError instanceof Error ? lastError : new Error('Ollama request failed');
 }
 
+function extractOpenAiContent(payload: unknown): string {
+  const choices = (payload as { choices?: Array<{ message?: { content?: unknown } }> })?.choices;
+  const content = choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'object' && part && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''))
+      .join('');
+  }
+  return '';
+}
+
+async function callOpenAiCompatChat(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string,
+  timeoutMs: number,
+  genOptions?: { temperature?: number; seed?: number; maxTokens?: number }
+): Promise<string> {
+  if (!baseUrl) {
+    throw new OllamaOfflineError('URL provider Cloud LLM non configurato');
+  }
+  if (!apiKey && !isLocalUrl(baseUrl)) {
+    throw new OllamaOfflineError('API key Cloud LLM mancante (configurala in Lobby → Configura AI)');
+  }
+
+  const endpoint = buildOpenAiEndpoint(baseUrl, '/chat/completions');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+  if (baseUrl.toLowerCase().includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = 'https://github.com/AlexLUnder/living-table';
+    headers['X-Title'] = 'Living Table';
+  }
+
+  let useJsonResponseFormat = true;
+  const retryDelays = [2000, 5000];
+  let lastError: unknown;
+
+  for (let attemptIdx = 0; attemptIdx <= retryDelays.length; attemptIdx++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const body: Record<string, unknown> = {
+        model,
+        stream: false,
+        temperature: genOptions?.temperature ?? 0.65,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      };
+      if (useJsonResponseFormat) body.response_format = { type: 'json_object' };
+      if (genOptions?.seed !== undefined) body.seed = genOptions.seed;
+      if (genOptions?.maxTokens !== undefined) body.max_tokens = genOptions.maxTokens;
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.status === 400 && useJsonResponseFormat) {
+        const errBody = await res.text().catch(() => '');
+        if (errBody.toLowerCase().includes('response_format') || errBody.toLowerCase().includes('json_object')) {
+          useJsonResponseFormat = false;
+          continue;
+        }
+        throw new Error(`Cloud LLM ${model} HTTP 400: ${errBody.slice(0, 160)}`);
+      }
+      if (res.status === 429 || res.status === 503) {
+        const errBody = await res.text().catch(() => '');
+        lastError = new Error(`Cloud LLM ${model} rate/busy (${res.status}): ${errBody.slice(0, 140)}`);
+        if (attemptIdx < retryDelays.length) {
+          await sleep(retryDelays[attemptIdx]);
+          continue;
+        }
+        throw lastError;
+      }
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`Cloud LLM ${model} HTTP ${res.status}: ${errBody.slice(0, 160)}`);
+      }
+      const payload = await res.json();
+      return extractOpenAiContent(payload);
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Cloud LLM request failed');
+}
+
 export async function chatJson<T>(
   tier: 'fast' | 'heavy',
   systemPrompt: string,
@@ -216,6 +402,64 @@ export async function chatJson<T>(
     seed?: number;
   }
 ): Promise<{ data: T; usedTier: 'fast' | 'heavy' }> {
+  const rt = getAiRuntimeSettings();
+  if (rt.llmProvider === 'none') {
+    throw new OllamaOfflineError('Modalità Solo Tavolo (senza AI) attiva');
+  }
+
+  if (rt.llmProvider === 'cloud') {
+    const heavyModel = rt.cloudLlmHeavyModel || rt.cloudLlmFastModel;
+    const fastModel = rt.cloudLlmFastModel || rt.cloudLlmHeavyModel;
+    const key = rt.cloudLlmApiKey;
+
+    const callCloudTier = async (t: 'fast' | 'heavy') => {
+      const model = t === 'heavy' ? heavyModel : fastModel;
+      const timeout = t === 'heavy' ? (options?.heavyTimeoutMs ?? 45000) : (options?.fastTimeoutMs ?? 20000);
+      const content = await callOpenAiCompatChat(
+        rt.cloudLlmBaseUrl,
+        key,
+        model,
+        systemPrompt,
+        userPrompt,
+        timeout,
+        { temperature: options?.temperature, seed: options?.seed }
+      );
+      return JSON.parse(stripMarkdownFences(content)) as T;
+    };
+
+    if (tier === 'heavy') {
+      try {
+        const data = await callCloudTier('heavy');
+        return { data, usedTier: 'heavy' };
+      } catch (err1) {
+        if (fastModel && fastModel !== heavyModel) {
+          try {
+            const data = await callCloudTier('fast');
+            return { data, usedTier: 'fast' };
+          } catch (err2) {
+            throw new OllamaOfflineError(
+              `Cloud LLM non disponibile (${heavyModel} / ${fastModel}): ${
+                err2 instanceof Error ? err2.message : String(err2)
+              }`
+            );
+          }
+        }
+        throw new OllamaOfflineError(
+          `Cloud LLM (${heavyModel}) errore: ${err1 instanceof Error ? err1.message : String(err1)}`
+        );
+      }
+    }
+
+    try {
+      const data = await callCloudTier('fast');
+      return { data, usedTier: 'fast' };
+    } catch (err) {
+      throw new OllamaOfflineError(
+        `Cloud LLM (${fastModel}) errore: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
   const attempt = async (t: 'fast' | 'heavy') => {
     const url = t === 'heavy' ? config.ollamaHeavyUrl : config.ollamaFastUrl;
     const model = t === 'heavy' ? config.ollamaHeavyModel : config.ollamaFastModel;
@@ -274,6 +518,34 @@ export async function chatJson<T>(
 }
 
 export async function embedText(text: string, priority: QueuePriority = 'low'): Promise<number[] | null> {
+  const rt = getAiRuntimeSettings();
+  if (rt.llmProvider === 'none') return null;
+
+  if (rt.llmProvider === 'cloud') {
+    if (!rt.cloudLlmEmbedModel) return null;
+    if (!rt.cloudLlmApiKey && !isLocalUrl(rt.cloudLlmBaseUrl)) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (rt.cloudLlmApiKey) headers['Authorization'] = `Bearer ${rt.cloudLlmApiKey}`;
+      const res = await fetch(buildOpenAiEndpoint(rt.cloudLlmBaseUrl, '/embeddings'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model: rt.cloudLlmEmbedModel, input: text }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+      const vec = payload.data?.[0]?.embedding;
+      return Array.isArray(vec) ? vec : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
   return localArbiter.run(async () => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -304,6 +576,49 @@ export async function describeImageWithFastVision(
   timeoutMs = 25_000
 ): Promise<string | null> {
   if (!imageBase64) return null;
+  const rt = getAiRuntimeSettings();
+  if (rt.llmProvider === 'none') return null;
+
+  if (rt.llmProvider === 'cloud') {
+    if (!rt.cloudLlmApiKey && !isLocalUrl(rt.cloudLlmBaseUrl)) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (rt.cloudLlmApiKey) headers['Authorization'] = `Bearer ${rt.cloudLlmApiKey}`;
+      const res = await fetch(buildOpenAiEndpoint(rt.cloudLlmBaseUrl, '/chat/completions'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: rt.cloudLlmFastModel || rt.cloudLlmHeavyModel,
+          temperature: 0.25,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+              ],
+            },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const raw = extractOpenAiContent(await res.json());
+      const cleaned = raw
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return cleaned ? cleaned.slice(0, 450) : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
   return localArbiter.run(async () => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -339,4 +654,66 @@ export async function describeImageWithFastVision(
       return null;
     }
   }, 'high');
+}
+
+export async function testAiConnection(
+  draft?: AiSettingsUpdatePayload
+): Promise<{ ok: boolean; latencyMs: number; detail: string; model?: string }> {
+  const effective = draft ? mergeAiSettings(getAiRuntimeSettings(), draft) : getAiRuntimeSettings();
+  const started = Date.now();
+
+  if (effective.llmProvider === 'none') {
+    return {
+      ok: true,
+      latencyMs: 0,
+      detail: 'Modalità Solo Tavolo attiva (nessuna AI esterna richiesta).',
+    };
+  }
+
+  if (effective.llmProvider === 'local') {
+    const [fastOk, heavyOk] = await Promise.all([
+      pingJson(`${config.ollamaFastUrl}/api/tags`, 2500),
+      pingJson(`${config.ollamaHeavyUrl}/api/tags`, 2500),
+    ]);
+    const latencyMs = Date.now() - started;
+    if (fastOk || heavyOk) {
+      return {
+        ok: true,
+        latencyMs,
+        detail: `Ollama locale raggiungibile (Fast: ${fastOk ? 'ON' : 'OFF'}, Heavy: ${heavyOk ? 'ON' : 'OFF'}).`,
+        model: fastOk ? config.ollamaFastModel : config.ollamaHeavyModel,
+      };
+    }
+    return {
+      ok: false,
+      latencyMs,
+      detail: 'Nessun nodo Ollama locale raggiungibile su localhost / Tailscale.',
+    };
+  }
+
+  const model = effective.cloudLlmFastModel || effective.cloudLlmHeavyModel;
+  try {
+    await callOpenAiCompatChat(
+      effective.cloudLlmBaseUrl,
+      effective.cloudLlmApiKey,
+      model,
+      'Rispondi esclusivamente con un oggetto JSON valido {"ok":true}.',
+      'Ping connettività.',
+      15000,
+      { temperature: 0, maxTokens: 32 }
+    );
+    return {
+      ok: true,
+      latencyMs: Date.now() - started,
+      detail: `Connessione riuscita con ${model}.`,
+      model,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      detail: err instanceof Error ? err.message : String(err),
+      model,
+    };
+  }
 }

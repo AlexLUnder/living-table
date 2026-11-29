@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
+import { getAiRuntimeSettings, resolveEffectiveKey } from '../ai/runtimeConfig.js';
 import type { TtsPlayEvent } from '../types.js';
 
 const VOICE_MAP: Record<string, string> = {
@@ -12,38 +13,75 @@ const VOICE_MAP: Record<string, string> = {
   npc_neutral: config.ttsVoiceDefault,
 };
 
+const CLOUD_VOICE_MAP: Record<string, string> = {
+  narrator: 'fable',
+  npc_male_deep: 'onyx',
+  npc_female: 'nova',
+  npc_raspy: 'echo',
+  npc_neutral: 'alloy',
+};
+
+function buildSpeechUrl(baseUrl: string): string {
+  const clean = baseUrl.replace(/\/+$/, '');
+  if (clean.endsWith('/audio/speech')) return clean;
+  if (clean.endsWith('/v1') || clean.endsWith('/openai/v1')) return `${clean}/audio/speech`;
+  return `${clean}/v1/audio/speech`;
+}
+
 export async function synthesizeSpeech(params: {
   text: string;
   speakerName: string;
   voiceId?: string;
 }): Promise<TtsPlayEvent> {
+  const rt = getAiRuntimeSettings();
   const voiceKey = params.voiceId || 'narrator';
-  const modelVoice = VOICE_MAP[voiceKey] ?? config.ttsVoiceDefault;
   const id = crypto.randomUUID();
   const cleanText = params.text.trim().slice(0, 700);
 
-  if (!cleanText) {
+  if (!cleanText || rt.ttsProvider === 'browser') {
     return {
       id,
       speakerName: params.speakerName,
-      text: '',
+      text: cleanText,
       voiceId: voiceKey,
       audioUrl: null,
       mode: 'browser_speech',
     };
   }
 
+  const isCloud = rt.ttsProvider === 'cloud';
+  const endpoint = isCloud ? buildSpeechUrl(rt.cloudTtsBaseUrl) : `${config.ttsUrl}/v1/audio/speech`;
+  const apiKey = isCloud ? resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey) : '';
+
+  if (isCloud && !apiKey && !endpoint.includes('127.0.0.1') && !endpoint.includes('localhost')) {
+    return {
+      id,
+      speakerName: params.speakerName,
+      text: cleanText,
+      voiceId: voiceKey,
+      audioUrl: null,
+      mode: 'browser_speech',
+    };
+  }
+
+  const modelVoice = isCloud
+    ? CLOUD_VOICE_MAP[voiceKey] ?? rt.cloudTtsVoice ?? 'alloy'
+    : VOICE_MAP[voiceKey] ?? config.ttsVoiceDefault;
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), isCloud ? 15000 : 8000);
   try {
-    const res = await fetch(`${config.ttsUrl}/v1/audio/speech`, {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
-        model: 'piper',
+        model: isCloud ? rt.cloudTtsModel || 'tts-1' : 'piper',
         voice: modelVoice,
         input: cleanText,
-        response_format: 'wav',
+        response_format: isCloud ? 'mp3' : 'wav',
       }),
       signal: controller.signal,
     });
@@ -55,7 +93,7 @@ export async function synthesizeSpeech(params: {
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > 500) {
           fs.mkdirSync(config.generatedDir, { recursive: true });
-          const ext = contentType.includes('mpeg') ? 'mp3' : 'wav';
+          const ext = contentType.includes('mpeg') || isCloud ? 'mp3' : 'wav';
           const filename = `tts_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${ext}`;
           fs.writeFileSync(path.join(config.generatedDir, filename), buf);
           return {

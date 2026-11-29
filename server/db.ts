@@ -279,7 +279,35 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'planned',
     dm_notes TEXT NOT NULL DEFAULT ''
   );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
+
+export function getAppSetting<T>(key: string): T | null {
+  const row = db
+    .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+    .get(key) as { value_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.value_json) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function setAppSetting(key: string, value: unknown): void {
+  db.prepare(
+    `INSERT INTO app_settings (key, value_json, updated_at)
+     VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_at = datetime('now')`
+  ).run(key, JSON.stringify(value));
+}
 
 function ensureColumn(table: string, column: string, definition: string): void {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;

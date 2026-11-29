@@ -30,4 +30,27 @@ export const config = {
   gpuNodeSshUser: process.env.FLUX_SSH_USER ?? '',
   gpuNodeJobWorkdir: process.env.FLUX_JOB_WORKDIR ?? 'C:/Users/your-user/flux-jobs',
   gpuNodeJobScript: process.env.FLUX_JOB_SCRIPT ?? 'C:/Users/your-user/flux-jobs/run_job.py',
+
+  // AI Mode & Cloud BYOK (OpenAI-compatible defaults, optional)
+  aiMode: (process.env.AI_MODE ?? 'local') as 'local' | 'cloud' | 'hybrid' | 'none',
+  cloudLlmBaseUrl: (
+    process.env.CLOUD_LLM_BASE_URL ?? 'https://generativelanguage.googleapis.com/v1beta/openai'
+  ).replace(/\/$/, ''),
+  cloudLlmApiKey: (process.env.CLOUD_LLM_API_KEY ?? '').trim(),
+  cloudLlmFastModel: process.env.CLOUD_LLM_FAST_MODEL ?? 'gemini-2.5-flash',
+  cloudLlmHeavyModel: process.env.CLOUD_LLM_HEAVY_MODEL ?? 'gemini-2.5-flash',
+  cloudLlmEmbedModel: (process.env.CLOUD_LLM_EMBED_MODEL ?? '').trim(),
+
+  cloudImageBaseUrl: (process.env.CLOUD_IMAGE_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, ''),
+  cloudImageApiKey: (process.env.CLOUD_IMAGE_API_KEY ?? '').trim(),
+  cloudImageModel: process.env.CLOUD_IMAGE_MODEL ?? 'gpt-image-1-mini',
+
+  cloudSttBaseUrl: (process.env.CLOUD_STT_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, ''),
+  cloudSttApiKey: (process.env.CLOUD_STT_API_KEY ?? '').trim(),
+  cloudSttModel: process.env.CLOUD_STT_MODEL ?? 'whisper-1',
+
+  cloudTtsBaseUrl: (process.env.CLOUD_TTS_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, ''),
+  cloudTtsApiKey: (process.env.CLOUD_TTS_API_KEY ?? '').trim(),
+  cloudTtsModel: process.env.CLOUD_TTS_MODEL ?? 'tts-1',
+  cloudTtsVoice: process.env.CLOUD_TTS_VOICE ?? 'alloy',
 };

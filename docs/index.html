@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Living Table — Tavolo D&amp;D Ibrido con Co-DM AI</title>
+  <meta
+    name="description"
+    content="Tavolo virtuale open-source per D&D 5e con Co-DM AI, Schermo TV in presenza, Audio 3D, mappe tattiche 2D e supporto 100% Locale o Cloud BYOK."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <!-- Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-mark">LT</span>
+        <span class="brand-text">
+          <strong>Living Table</strong>
+          <small>AI Co-DM Studio</small>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Navigazione principale">
+        <a href="#demo">Demo</a>
+        <a href="#viste">Le 4 Viste</a>
+        <a href="#funzioni">Funzionalità</a>
+        <a href="#ai-mode">Locale o Cloud</a>
+        <a href="#scarica">Avvio Rapido</a>
+      </nav>
+
+      <div class="nav-cta">
+        <a
+          class="btn btn-primary"
+          href="https://github.com/AlexLUnder/living-table"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.77.11 3.06.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.4-5.27 5.68.42.36.79 1.06.79 2.15v3.18c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          Scarica su GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section id="demo" class="hero container">
+      <div class="hero-copy">
+        <span class="eyebrow">Open Source • D&amp;D 5e • Tavolo Ibrido</span>
+        <h1>Il tavolo D&amp;D con Co-DM AI.<br /><span>In presenza sulla TV o da remoto.</span></h1>
+        <p class="lead">
+          Un unico studio web self-hosted per Dungeon Master e giocatori: trasforma i PDF in campagne vive,
+          proietta scene e mappe tattiche sul televisore senza spoiler, gestisci l’audio 3D al tavolo e scegli se usare
+          <strong>AI Locale (Ollama + FLUX)</strong>, la tua <strong>API Key Cloud (BYOK)</strong> oppure nessuna AI.
+        </p>
+
+        <div class="hero-actions">
+          <a
+            class="btn btn-primary btn-lg"
+            href="https://github.com/AlexLUnder/living-table"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Scarica su GitHub
+          </a>
+          <a class="btn btn-ghost btn-lg" href="#viste">Esplora le 4 viste</a>
+        </div>
+
+        <ul class="pill-list">
+          <li>Schermo TV Pubblico</li>
+          <li>Smartphone &amp; Tablet Ready</li>
+          <li>Cloud BYOK (Gemini / OpenAI / Groq)</li>
+          <li>100% Locale o Solo Tavolo</li>
+        </ul>
+      </div>
+
+      <div class="hero-video-card">
+        <div class="window-chrome">
+          <span class="dot red"></span>
+          <span class="dot amber"></span>
+          <span class="dot green"></span>
+          <span class="chrome-title">Walkthrough reale — Le Ombre di Valdris</span>
+        </div>
+        <video
+          controls
+          preload="metadata"
+          poster="assets/dm-scene.webp"
+          playsinline
+          class="demo-video"
+        >
+          <source src="assets/walkthrough.mp4" type="video/mp4" />
+          Il tuo browser non supporta i video HTML5.
+        </video>
+      </div>
+    </section>
+
+    <!-- 4 Views Showcase -->
+    <section id="viste" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Esperienza su misura per ogni ruolo</span>
+        <h2>Quattro viste sincronizzate in tempo reale</h2>
+        <p>Dal notebook del Master al televisore del salotto, fino allo smartphone di ogni giocatore.</p>
+      </div>
+
+      <div class="tabs-bar" role="tablist" aria-label="Viste Living Table">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-view="dm">
+          1. Regia DM (Desktop)
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-view="tv">
+          2. Schermo TV Pubblico
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-view="player-desktop">
+          3. Giocatore Desktop
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-view="player-mobile">
+          4. Giocatore Smartphone
+        </button>
+      </div>
+
+      <div class="view-stage">
+        <div class="view-media" id="view-media-box">
+          <!-- Populated cleanly via JS -->
+          <img
+            src="assets/dm-scene.webp"
+            alt="Regia Dungeon Master in Living Table"
+            class="stage-img"
+            data-zoomable
+          />
+        </div>
+
+        <aside class="view-info">
+          <div class="view-subtoggle" id="view-subtoggle"></div>
+          <h3 id="view-title">Cabina di Regia del Dungeon Master</h3>
+          <p id="view-desc">
+            Prepara la sessione in anteprima privata senza mostrare nulla al tavolo, controlla cast e mostri in scena
+            o sulla mappa tattica 2D, orchestra musica ed effetti 3D e attiva gli imprevisti AI solo quando servono.
+          </p>
+          <ul id="view-bullets" class="check-list">
+            <li><strong>Anteprima Privata (Sync Privato / Live):</strong> esplora luoghi e mappe senza spoiler ai giocatori.</li>
+            <li><strong>Cast Scena &amp; Token 2D:</strong> aggiungi PG, NPC e mostri con un clic e gestisci HP e Fog of War.</li>
+            <li><strong>AI Director opzionale:</strong> Tension Meter, Whisper Cards e Blind Drop ancorati ai Sacred Rails.</li>
+          </ul>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Bento Features -->
+    <section id="funzioni" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Costruito per giocare davvero</span>
+        <h2>Tutto ciò che serve al tavolo, remoto o in salotto</h2>
+      </div>
+
+      <div class="bento-grid">
+        <article class="card">
+          <div class="card-icon">PDF</div>
+          <h3>Prep Studio da Manuali PDF</h3>
+          <p>Carica il tuo manuale o appunti: estrazione deterministica di luoghi, mappe dal PDF, NPC, mostri, oggetti, fili narrativi e scaletta serata.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">2D</div>
+          <h3>Mappa Tattica &amp; Nebbia di Guerra</h3>
+          <p>Griglia interattiva, righello, ping, template AoE (sfera, cono, linea), tracker iniziativa 5e e nuove mappe coperte di default finché il DM non le svela.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">TV</div>
+          <h3>Modalità In Presenza + Schermo TV</h3>
+          <p>Proiezione pulita su TV con ritratti o handout in overlay. Zero segreti DM visibili, controllo audio separato per sala e postazioni.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">3D</div>
+          <h3>Audio a 4 Canali &amp; Microfono dB</h3>
+          <p>Musica + doppio ambiente + SFX/TTS e suoni spaziali indirizzati allo smartphone di un preciso giocatore, più filtro anti-eco tra microfoni vicini.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">AI</div>
+          <h3>World Graph &amp; Memoria Canonica</h3>
+          <p>Mappa delle relazioni con segreti nascosti, timeline canonica ricercabile, taccuino DM e recap automatico “Nelle puntate precedenti…”.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">5e</div>
+          <h3>Scheda PG &amp; Mobile Touch UI</h3>
+          <p>Tiri d20 1-click, vantaggio, slot incantesimi, riposi brevi/lunghi, sussurri segreti `/w` e navigazione a 4 tab su telefono.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Local vs Cloud BYOK vs No-AI -->
+    <section id="ai-mode" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Nessuna GPU obbligatoria</span>
+        <h2>Scegli il tuo motore: Locale, Cloud BYOK o Senza AI</h2>
+        <p>Puoi cambiare modalità in qualsiasi momento direttamente dalla Lobby tramite il pannello <strong>Configura AI</strong>.</p>
+      </div>
+
+      <div class="tiers-grid">
+        <article class="tier-card featured">
+          <span class="tier-badge">Consigliato senza GPU</span>
+          <h3>Cloud BYOK (API Key)</h3>
+          <p class="tier-sub">Perfetto su qualsiasi portatile, mini-PC o VPS leggero.</p>
+          <ul class="check-list">
+            <li>Preset 1-click per <strong>Google Gemini</strong> (ottimo piano free), <strong>OpenAI</strong>, <strong>Groq</strong> e <strong>OpenRouter</strong>.</li>
+            <li>Costi reali a consumo bassissimi (~€0,05–€0,25 a sessione per testo).</li>
+            <li>Opzionale anche per immagini, trascrizione Whisper e voci TTS.</li>
+          </ul>
+        </article>
+
+        <article class="tier-card">
+          <span class="tier-badge subtle">Privacy Totale</span>
+          <h3>100% Locale</h3>
+          <p class="tier-sub">Per chi ha un PC o server con Ollama, Whisper e FLUX.</p>
+          <ul class="check-list">
+            <li>Modelli Ollama (es. Gemma / Qwen) + worker FLUX + Piper TTS.</li>
+            <li>Arbitraggio coda VRAM incluso per GPU condivise.</li>
+            <li>Zero dati inviati all’esterno, zero costi per token.</li>
+          </ul>
+        </article>
+
+        <article class="tier-card">
+          <span class="tier-badge subtle">Zero Configurazione</span>
+          <h3>Solo Tavolo (No-AI)</h3>
+          <p class="tier-sub">Pronto in 30 secondi se vuoi solo il tavolo digitale.</p>
+          <ul class="check-list">
+            <li>Mappe tattiche, Fog of War, token, iniziativa, schede 5e e dadi.</li>
+            <li>Schermo TV, musica a 4 canali e TTS integrato del browser.</li>
+            <li>Nessuna API key o server AI richiesto.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- Download & Quickstart -->
+    <section id="scarica" class="section container">
+      <div class="download-box">
+        <div class="download-copy">
+          <span class="eyebrow">Open Source • Self-Hosted</span>
+          <h2>Scarica e avvia in 2 minuti</h2>
+          <p>
+            Clona il repository da GitHub oppure scarica lo ZIP. Funziona su Windows, Linux e macOS con Node.js 22+ o Docker Compose.
+          </p>
+
+          <div class="hero-actions">
+            <a
+              class="btn btn-primary btn-lg"
+              href="https://github.com/AlexLUnder/living-table"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Vai su GitHub
+            </a>
+            <a
+              class="btn btn-ghost btn-lg"
+              href="https://github.com/AlexLUnder/living-table/archive/refs/heads/main.zip"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Scarica ZIP (.zip)
+            </a>
+          </div>
+        </div>
+
+        <div class="code-card">
+          <div class="code-tabs">
+            <button class="code-tab active" data-snippet="node">Node.js (Rapido)</button>
+            <button class="code-tab" data-snippet="docker">Docker Compose</button>
+            <button class="copy-btn" id="copy-code-btn" type="button">Copia</button>
+          </div>
+          <pre id="code-output"><code>git clone https://github.com/AlexLUnder/living-table.git
+cd living-table
+cp .env.example .env
+npm install
+npm run dev</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span><strong>Living Table</strong> — AI Co-DM Studio</span>
+      <div class="footer-links">
+        <a href="assets/lobby.webp" data-zoomable-href="assets/lobby.webp">Anteprima Lobby</a>
+        <a href="https://github.com/AlexLUnder/living-table" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Image Lightbox -->
+  <div class="lightbox" id="lightbox" hidden>
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Chiudi anteprima">×</button>
+    <img id="lightbox-img" src="" alt="Anteprima ingrandita Living Table" />
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

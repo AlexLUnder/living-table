@@ -545,6 +545,71 @@ export interface NodeHealth {
   localTts: NodeServiceHealth;
   gpuNodeStatus: GpuNodeStatus;
   queue?: QueueTelemetry;
+  aiMode?: AiMode;
+  architectureLabel?: string;
+}
+
+export type AiMode = 'local' | 'cloud' | 'hybrid' | 'none';
+export type LlmProvider = 'local' | 'cloud' | 'none';
+export type ImageProvider = 'local' | 'cloud' | 'mock';
+export type SttProvider = 'local' | 'cloud' | 'none';
+export type TtsProvider = 'local' | 'cloud' | 'browser';
+
+export interface AiSettingsPublic {
+  aiMode: AiMode;
+  presetId: string;
+  llmProvider: LlmProvider;
+  cloudLlmBaseUrl: string;
+  cloudLlmFastModel: string;
+  cloudLlmHeavyModel: string;
+  cloudLlmEmbedModel: string;
+  hasCloudLlmApiKey: boolean;
+  cloudLlmApiKeyPreview: string;
+  imageProvider: ImageProvider;
+  cloudImageBaseUrl: string;
+  cloudImageModel: string;
+  hasCloudImageApiKey: boolean;
+  cloudImageApiKeyPreview: string;
+  sttProvider: SttProvider;
+  cloudSttBaseUrl: string;
+  cloudSttModel: string;
+  hasCloudSttApiKey: boolean;
+  cloudSttApiKeyPreview: string;
+  ttsProvider: TtsProvider;
+  cloudTtsBaseUrl: string;
+  cloudTtsModel: string;
+  cloudTtsVoice: string;
+  hasCloudTtsApiKey: boolean;
+  cloudTtsApiKeyPreview: string;
+}
+
+export interface AiSettingsUpdatePayload {
+  aiMode?: AiMode;
+  presetId?: string;
+  llmProvider?: LlmProvider;
+  cloudLlmBaseUrl?: string;
+  cloudLlmFastModel?: string;
+  cloudLlmHeavyModel?: string;
+  cloudLlmEmbedModel?: string;
+  cloudLlmApiKey?: string;
+  clearCloudLlmApiKey?: boolean;
+  imageProvider?: ImageProvider;
+  cloudImageBaseUrl?: string;
+  cloudImageModel?: string;
+  cloudImageApiKey?: string;
+  clearCloudImageApiKey?: boolean;
+  sttProvider?: SttProvider;
+  cloudSttBaseUrl?: string;
+  cloudSttModel?: string;
+  cloudSttApiKey?: string;
+  clearCloudSttApiKey?: boolean;
+  ttsProvider?: TtsProvider;
+  cloudTtsBaseUrl?: string;
+  cloudTtsModel?: string;
+  cloudTtsVoice?: string;
+  cloudTtsApiKey?: string;
+  clearCloudTtsApiKey?: boolean;
+  dmPin?: string;
 }
 
 export interface CampaignSnapshot {

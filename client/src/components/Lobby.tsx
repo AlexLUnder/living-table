@@ -8,6 +8,7 @@ import {
   Mic,
   Palette,
   Plus,
+  Settings,
   Shield,
   Sparkles,
   Trash2,
@@ -35,6 +36,7 @@ interface LobbyProps {
   onSeedStarterParty: (campaignId: number) => Promise<void>;
   onVerifyDmPin: (campaignId: number, pin: string) => Promise<boolean>;
   onJoin: (role: Role, character: Character | null) => void;
+  onOpenAiSettings?: () => void;
 }
 
 function HealthPill({ online, label, detail }: { online: boolean; label: string; detail: string }) {
@@ -65,6 +67,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   onSeedStarterParty,
   onVerifyDmPin,
   onJoin,
+  onOpenAiSettings,
 }) => {
   const campaign = campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0];
   const [creating, setCreating] = useState(false);
@@ -135,10 +138,19 @@ export const Lobby: React.FC<LobbyProps> = ({
               </p>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3 text-right">
-              <div className="text-xs uppercase tracking-wider text-slate-400">Architettura</div>
-              <div className="mt-1 flex items-center gap-2 text-sm font-medium text-amber-300">
-                <HardDrive className="h-4 w-4" /> local server + GPU node 4090
+              <div className="text-xs uppercase tracking-wider text-slate-400">Architettura AI</div>
+              <div className="mt-1 flex items-center justify-end gap-2 text-sm font-medium text-amber-300">
+                <HardDrive className="h-4 w-4" /> {health?.architectureLabel ?? 'local server + GPU node 4090'}
               </div>
+              {onOpenAiSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenAiSettings}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                >
+                  <Settings className="h-3 w-3" /> Configura AI (Locale / Cloud BYOK)
+                </button>
+              )}
             </div>
           </div>
 

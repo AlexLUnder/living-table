@@ -8,8 +8,9 @@ import multer from 'multer';
 import { Server as SocketIOServer } from 'socket.io';
 import { generateWhisperCards, triggerBlindDrop } from './ai/director.js';
 import { scheduleFastLoop } from './ai/fastLoop.js';
-import { checkNodesHealth, describeImageWithFastVision, embedText } from './ai/ollamaClient.js';
+import { checkNodesHealth, describeImageWithFastVision, embedText, testAiConnection } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
+import { getPublicAiSettings, saveAiRuntimeSettings } from './ai/runtimeConfig.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { inPersonMicArbiter } from './ai/micArbiter.js';
 import { generateSessionRecap } from './ai/recap.js';
@@ -323,10 +324,39 @@ async function buildEntityVisualGenRequest(params: {
   };
 }
 
-// --- Health & Campaigns ---
+// --- Health, AI Runtime Settings & Campaigns ---
 app.get('/api/health', async (_req, res) => {
   const health = await checkNodesHealth(gpuArbiter.getStatus());
   res.json(health);
+});
+
+app.get('/api/ai/settings', (_req, res) => {
+  res.json(getPublicAiSettings());
+});
+
+app.put('/api/ai/settings', async (req, res) => {
+  if (config.dmPin) {
+    const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
+    if (pin !== config.dmPin) {
+      res.status(403).json({ error: 'PIN DM globale richiesto per modificare le impostazioni AI' });
+      return;
+    }
+  }
+  const settings = saveAiRuntimeSettings(req.body ?? {});
+  const health = await checkNodesHealth(gpuArbiter.getStatus());
+  res.json({ settings, health });
+});
+
+app.post('/api/ai/settings/test', async (req, res) => {
+  if (config.dmPin) {
+    const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
+    if (pin !== config.dmPin) {
+      res.status(403).json({ error: 'PIN DM globale richiesto' });
+      return;
+    }
+  }
+  const result = await testAiConnection(req.body ?? {});
+  res.json(result);
 });
 
 app.get('/api/campaigns', (_req, res) => {

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
 import type { AudioMusic } from '../types.js';
+import { getAiRuntimeSettings, resolveEffectiveKey } from './runtimeConfig.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -408,11 +409,123 @@ async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string
   }
 }
 
+function pickCloudImageSize(kind: VisualGenRequest['kind'], model: string): string {
+  const m = model.toLowerCase();
+  if (kind === 'portrait' || kind === 'item') return '1024x1024';
+  if (m.includes('dall-e-3')) {
+    return kind === 'standee' ? '1024x1792' : '1792x1024';
+  }
+  if (m.includes('gpt-image')) {
+    return kind === 'standee' ? '1024x1536' : '1536x1024';
+  }
+  return '1024x1024';
+}
+
+function extFromImageBytes(buf: Buffer, fallbackContentType = ''): string {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) return 'png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return 'webp';
+  }
+  if (fallbackContentType.includes('jpeg')) return 'jpg';
+  if (fallbackContentType.includes('webp')) return 'webp';
+  return 'png';
+}
+
+async function generateViaOpenAiCompat(
+  req: VisualGenRequest,
+  id: string,
+  baseUrl: string,
+  apiKey: string,
+  model: string
+): Promise<string> {
+  if (!baseUrl || (!apiKey && !baseUrl.includes('127.0.0.1') && !baseUrl.includes('localhost'))) {
+    console.warn('[VisualAdapter:cloud] API key Cloud Immagini mancante, uso Mock SVG');
+    return generateViaMock(req, id);
+  }
+
+  const endpoint = baseUrl.endsWith('/images/generations')
+    ? baseUrl
+    : `${baseUrl.replace(/\/+$/, '')}/images/generations`;
+  const prompt = buildVisualPrompt(req);
+  const preferredSize = pickCloudImageSize(req.kind, model);
+  const sizesToTry = preferredSize === '1024x1024' ? ['1024x1024'] : [preferredSize, '1024x1024'];
+
+  for (const size of sizesToTry) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90_000);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model, prompt, n: 1, size }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.status === 400 && size !== '1024x1024') {
+        continue;
+      }
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`Cloud Image HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+      }
+
+      const payload = (await res.json()) as {
+        data?: Array<{ b64_json?: string; url?: string }>;
+      };
+      const first = payload.data?.[0];
+      let buf: Buffer | null = null;
+      let ctype = '';
+      if (first?.b64_json) {
+        buf = Buffer.from(first.b64_json, 'base64');
+      } else if (first?.url) {
+        const imgRes = await fetch(first.url);
+        if (imgRes.ok) {
+          ctype = imgRes.headers.get('content-type') ?? '';
+          buf = Buffer.from(await imgRes.arrayBuffer());
+        }
+      }
+
+      if (!buf || buf.length < 1000) {
+        throw new Error('Risposta immagine vuota dal provider Cloud');
+      }
+      const ext = extFromImageBytes(buf, ctype);
+      const filename = `${id}.${ext}`;
+      fs.writeFileSync(path.join(config.generatedDir, filename), buf);
+      return `/generated/${filename}`;
+    } catch (err) {
+      clearTimeout(timer);
+      console.warn('[VisualAdapter:cloud] Fallback su Mock SVG:', err instanceof Error ? err.message : err);
+      return generateViaMock(req, id);
+    }
+  }
+  return generateViaMock(req, id);
+}
+
 export async function generateSceneImage(req: VisualGenRequest): Promise<string> {
   fs.mkdirSync(config.generatedDir, { recursive: true });
   const id = `${req.kind}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const adapter = process.env.VISUAL_ADAPTER ?? config.visualAdapter;
+  const rt = getAiRuntimeSettings();
 
+  if (rt.imageProvider === 'mock') {
+    return generateViaMock(req, id);
+  }
+  if (rt.imageProvider === 'cloud') {
+    const key = resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey);
+    return generateViaOpenAiCompat(
+      req,
+      id,
+      rt.cloudImageBaseUrl,
+      key,
+      rt.cloudImageModel || 'gpt-image-1-mini'
+    );
+  }
+
+  const adapter = process.env.VISUAL_ADAPTER ?? config.visualAdapter;
   if (adapter === 'http') {
     return generateViaHttp(req, id);
   }

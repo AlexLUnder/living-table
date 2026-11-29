@@ -1,6 +1,11 @@
 # Living Table — Piattaforma D&D con AI Co-DM (Self-Hosted)
 
-Piattaforma standalone multiplayer per giocare a D&D 5e principalmente a voce (con fallback chat + dadi) progettata per **local server (Ubuntu 26.04) + GPU node RTX 4090 (via Tailscale)**.
+> **Sito di presentazione & Demo:** [alexlunder.github.io/living-table](https://alexlunder.github.io/living-table/) *(pubblicabile via GitHub Pages da `Settings → Pages → Branch: main → /docs`)*
+
+Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza (con Schermo TV e Smartphone)** o **da remoto**. Supporta 3 modalità intercambiabili dalla Lobby (**Configura AI**):
+- **Locale (Ollama + FLUX):** 100% self-hosted su hardware locale (es. local server + GPU RTX con arbitraggio VRAM).
+- **Cloud BYOK (API Key):** usa **Google Gemini**, **OpenAI**, **Groq** o **OpenRouter** senza GPU locale.
+- **Solo Tavolo (No-AI):** mappe tattiche, Nebbia di Guerra, TV, audio 4 canali, schede 5e e dadi senza nessuna API.
 
 ## Funzionalità complete (Sprints 1–6)
 - **Lobby, Multi-Campagna & PIN DM:** selettore campagne, creazione campagne, protezione cabina DM con PIN opzionale, stato live dei 5 nodi AI.

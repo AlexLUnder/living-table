@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { getAiRuntimeSettings, resolveEffectiveKey } from '../ai/runtimeConfig.js';
 
 export interface TranscriptionResult {
   ok: boolean;
@@ -6,24 +7,51 @@ export interface TranscriptionResult {
   error?: string;
 }
 
+function buildTranscriptionsUrl(baseUrl: string): string {
+  const clean = baseUrl.replace(/\/+$/, '');
+  if (clean.endsWith('/audio/transcriptions')) return clean;
+  if (clean.endsWith('/v1') || clean.endsWith('/openai/v1')) return `${clean}/audio/transcriptions`;
+  return `${clean}/v1/audio/transcriptions`;
+}
+
 export async function transcribeAudioBuffer(
   buffer: Buffer,
   filename = 'speech.webm',
   mimeType = 'audio/webm'
 ): Promise<TranscriptionResult> {
+  const rt = getAiRuntimeSettings();
+  if (rt.sttProvider === 'none') {
+    return { ok: false, text: '', error: 'STT disattivato (modalità Solo Tavolo o senza voce)' };
+  }
+
+  const isCloud = rt.sttProvider === 'cloud';
+  const endpoint = isCloud
+    ? buildTranscriptionsUrl(rt.cloudSttBaseUrl)
+    : `${config.whisperUrl}/v1/audio/transcriptions`;
+  const model = isCloud ? rt.cloudSttModel || 'whisper-1' : config.whisperModel;
+  const apiKey = isCloud ? resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey) : '';
+
+  if (isCloud && !apiKey && !endpoint.includes('127.0.0.1') && !endpoint.includes('localhost')) {
+    return { ok: false, text: '', error: 'API key Cloud STT mancante' };
+  }
+
   try {
     const form = new FormData();
     const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
     form.append('file', blob, filename);
-    form.append('model', config.whisperModel);
+    form.append('model', model);
     form.append('language', 'it');
     form.append('response_format', 'json');
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const headers: Record<string, string> = {};
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-    const res = await fetch(`${config.whisperUrl}/v1/audio/transcriptions`, {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), isCloud ? 18000 : 12000);
+
+    const res = await fetch(endpoint, {
       method: 'POST',
+      headers,
       body: form,
       signal: controller.signal,
     });
@@ -31,7 +59,11 @@ export async function transcribeAudioBuffer(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      return { ok: false, text: '', error: `Whisper HTTP ${res.status}: ${errText.slice(0, 120)}` };
+      return {
+        ok: false,
+        text: '',
+        error: `${isCloud ? 'Cloud STT' : 'Whisper'} HTTP ${res.status}: ${errText.slice(0, 120)}`,
+      };
     }
 
     const data = (await res.json()) as { text?: string };

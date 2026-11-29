@@ -32,6 +32,7 @@ import { soundEngine } from './audio/soundEngine';
 import { ttsPlayer } from './audio/ttsPlayer';
 import { VoiceCaptureManager } from './audio/voiceCapture';
 import { BottomBar } from './components/BottomBar';
+import { AiSettingsModal } from './components/AiSettingsModal';
 import {
   CharacterCreatorModal,
   type CreateCharacterPayload,
@@ -157,6 +158,7 @@ export function App() {
   const [showWorldGraph, setShowWorldGraph] = useState(false);
   const [showPrepStudio, setShowPrepStudio] = useState(false);
   const [showCharacterCreator, setShowCharacterCreator] = useState(false);
+  const [showAiSettings, setShowAiSettings] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
     done: number;
     total: number;
@@ -887,58 +889,67 @@ export function App() {
 
   if (!session || !snapshot) {
     return (
-      <Lobby
-        campaigns={campaigns}
-        selectedCampaignId={selectedCampaignId}
-        characters={snapshot?.characters ?? []}
-        health={health}
-        onSelectCampaign={(id) => {
-          setSelectedCampaignId(id);
-          void fetchSnapshot(id, 'player', null);
-        }}
-        onCreateCampaign={async (data) => {
-          const res = await fetch('/api/campaigns', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data),
-          });
-          if (res.ok) {
-            const out = (await res.json()) as { campaign: Campaign };
-            setCampaigns((prev) => [...prev, out.campaign]);
-            setSelectedCampaignId(out.campaign.id);
-            await fetchSnapshot(out.campaign.id, 'player', null);
-          }
-        }}
-        onDeleteCampaign={async (id) => {
-          const res = await fetch(`/api/campaigns/${id}`, { method: 'DELETE' });
-          if (res.ok) {
-            const out = (await res.json()) as { campaigns: Campaign[] };
-            setCampaigns(out.campaigns);
-            const nextId = out.campaigns[0]?.id;
-            if (nextId !== undefined) {
-              setSelectedCampaignId(nextId);
-              await fetchSnapshot(nextId, 'player', null);
+      <>
+        <Lobby
+          campaigns={campaigns}
+          selectedCampaignId={selectedCampaignId}
+          characters={snapshot?.characters ?? []}
+          health={health}
+          onSelectCampaign={(id) => {
+            setSelectedCampaignId(id);
+            void fetchSnapshot(id, 'player', null);
+          }}
+          onCreateCampaign={async (data) => {
+            const res = await fetch('/api/campaigns', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(data),
+            });
+            if (res.ok) {
+              const out = (await res.json()) as { campaign: Campaign };
+              setCampaigns((prev) => [...prev, out.campaign]);
+              setSelectedCampaignId(out.campaign.id);
+              await fetchSnapshot(out.campaign.id, 'player', null);
             }
-          }
-        }}
-        onCreateCharacter={createCharacterInCampaign}
-        onDeleteCharacter={async (characterId) => {
-          await fetch(`/api/characters/${characterId}`, { method: 'DELETE' });
-          await fetchSnapshot(selectedCampaignId, 'player', null);
-        }}
-        onSeedStarterParty={seedStarterParty}
-        onVerifyDmPin={async (campaignId, pin) => {
-          const res = await fetch(`/api/campaigns/${campaignId}/verify-dm`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pin }),
-          });
-          if (!res.ok) return false;
-          const out = (await res.json()) as { ok: boolean };
-          return out.ok;
-        }}
-        onJoin={handleJoin}
-      />
+          }}
+          onDeleteCampaign={async (id) => {
+            const res = await fetch(`/api/campaigns/${id}`, { method: 'DELETE' });
+            if (res.ok) {
+              const out = (await res.json()) as { campaigns: Campaign[] };
+              setCampaigns(out.campaigns);
+              const nextId = out.campaigns[0]?.id;
+              if (nextId !== undefined) {
+                setSelectedCampaignId(nextId);
+                await fetchSnapshot(nextId, 'player', null);
+              }
+            }
+          }}
+          onCreateCharacter={createCharacterInCampaign}
+          onDeleteCharacter={async (characterId) => {
+            await fetch(`/api/characters/${characterId}`, { method: 'DELETE' });
+            await fetchSnapshot(selectedCampaignId, 'player', null);
+          }}
+          onSeedStarterParty={seedStarterParty}
+          onVerifyDmPin={async (campaignId, pin) => {
+            const res = await fetch(`/api/campaigns/${campaignId}/verify-dm`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin }),
+            });
+            if (!res.ok) return false;
+            const out = (await res.json()) as { ok: boolean };
+            return out.ok;
+          }}
+          onJoin={handleJoin}
+          onOpenAiSettings={() => setShowAiSettings(true)}
+        />
+        {showAiSettings && (
+          <AiSettingsModal
+            onClose={() => setShowAiSettings(false)}
+            onSaved={(nextHealth) => setHealth(nextHealth)}
+          />
+        )}
+      </>
     );
   }
 
@@ -2009,6 +2020,18 @@ export function App() {
                     )}
                   </div>
                 )}
+                {session.role === 'dm' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHealthMenu(false);
+                      setShowAiSettings(true);
+                    }}
+                    className="mt-2 w-full rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 py-1.5 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                  >
+                    Configura AI ({health.architectureLabel ?? 'Locale'})
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -2719,6 +2742,12 @@ export function App() {
               body: JSON.stringify({ title, description: detail }),
             });
           }}
+        />
+      )}
+      {showAiSettings && (
+        <AiSettingsModal
+          onClose={() => setShowAiSettings(false)}
+          onSaved={(nextHealth) => setHealth(nextHealth)}
         />
       )}
     </div>
