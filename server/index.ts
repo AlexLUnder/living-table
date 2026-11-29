@@ -11,6 +11,7 @@ import { scheduleFastLoop } from './ai/fastLoop.js';
 import { checkNodesHealth, describeImageWithFastVision, embedText } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
+import { inPersonMicArbiter } from './ai/micArbiter.js';
 import { generateSessionRecap } from './ai/recap.js';
 import {
   computeEntityVisualSeed,
@@ -87,6 +88,7 @@ import {
   undoCampaign,
   updateCampaign,
   updateCampaignAudio,
+  updateCampaignSessionSettings,
   updateCampaignWorldGraph,
   updateCharacter,
   updateCombatEntry,
@@ -114,12 +116,17 @@ import type {
   AudioSfx,
   Campaign,
   CampaignSnapshot,
+  InPersonMicMode,
   MapAoeTemplate,
   PrepAutoProgress,
   Role,
   SceneActor,
+  SessionMode,
+  SpatialAudioCue,
   StageMode,
   StickyNoteColor,
+  TableAudioOutput,
+  TvDisplayOverlay,
   WorldGraphGroup,
   WorldGraphNodePos,
   WorldGraphState,
@@ -396,6 +403,149 @@ app.post('/api/audio/upload', upload.single('file'), (req, res) => {
   res.json(lib);
 });
 
+app.delete('/api/audio/:category/:slot', (req, res) => {
+  const category = String(req.params.category ?? '');
+  const slot = String(req.params.slot ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!['music', 'ambience', 'sfx'].includes(category) || !slot) {
+    res.status(400).json({ error: 'Parametri non validi' });
+    return;
+  }
+  const dir = path.join(config.audioDir, category);
+  if (fs.existsSync(dir)) {
+    for (const existing of fs.readdirSync(dir)) {
+      if (path.basename(existing, path.extname(existing)) === slot) {
+        fs.rmSync(path.join(dir, existing), { force: true });
+      }
+    }
+  }
+  const lib = scanAudioLibrary();
+  io.emit('audio:library_updated', lib);
+  res.json(lib);
+});
+
+const tvOverlayByCampaign = new Map<number, TvDisplayOverlay | null>();
+
+async function dispatchSpatialAudioCue(cue: SpatialAudioCue): Promise<SpatialAudioCue> {
+  const enriched: SpatialAudioCue = {
+    ...cue,
+    id: cue.id || `cue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  };
+  if (enriched.kind === 'tts' && enriched.ttsText?.trim()) {
+    enriched.ttsEvent = await synthesizeSpeech({
+      text: enriched.ttsText.trim(),
+      speakerName: enriched.speakerName || 'Sussurro',
+      voiceId: enriched.voiceId || 'narrator',
+    });
+  }
+
+  const targets = Array.isArray(enriched.targetCharacterIds) ? enriched.targetCharacterIds : [];
+  for (const charId of targets) {
+    io.to(`campaign:${enriched.campaignId}:char:${charId}`).emit('audio:spatial_cue', {
+      ...enriched,
+      effectiveVolume: enriched.targetVolume,
+    });
+  }
+
+  if (enriched.playOnTv || targets.length === 0) {
+    const camp = getCampaign(enriched.campaignId);
+    const outVolume = targets.length === 0 ? enriched.targetVolume : enriched.tvVolume;
+    io.to(`campaign:${enriched.campaignId}:tv`).emit('audio:spatial_cue', {
+      ...enriched,
+      effectiveVolume: outVolume,
+    });
+    if (camp?.tableAudioOutput === 'dm' || camp?.tableAudioOutput === 'all') {
+      io.to(`campaign:${enriched.campaignId}:dm`).emit('audio:spatial_cue', {
+        ...enriched,
+        effectiveVolume: outVolume,
+      });
+    }
+  }
+
+  return enriched;
+}
+
+app.patch('/api/campaigns/:id/session-settings', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const rawMode = req.body?.sessionMode;
+  const rawOut = req.body?.tableAudioOutput;
+  const rawMic = req.body?.inPersonMicMode;
+
+  const sessionMode: SessionMode | undefined =
+    rawMode === 'in_person' || rawMode === 'remote' ? rawMode : undefined;
+  const tableAudioOutput: TableAudioOutput | undefined =
+    rawOut === 'tv' || rawOut === 'dm' || rawOut === 'all' ? rawOut : undefined;
+  const inPersonMicMode: InPersonMicMode | undefined =
+    rawMic === 'multi_db' || rawMic === 'ptt_only' || rawMic === 'single_table' ? rawMic : undefined;
+
+  const updated = updateCampaignSessionSettings(campaignId, {
+    sessionMode,
+    tableAudioOutput,
+    inPersonMicMode,
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'Campagna non trovata' });
+    return;
+  }
+  io.to(`campaign:${campaignId}`).emit('campaign:settings_updated', {
+    sessionMode: updated.sessionMode,
+    tableAudioOutput: updated.tableAudioOutput,
+    inPersonMicMode: updated.inPersonMicMode,
+  });
+  res.json({ campaign: updated });
+});
+
+app.post('/api/campaigns/:id/audio/spatial', async (req, res) => {
+  const campaignId = Number(req.params.id);
+  const camp = getCampaign(campaignId);
+  if (!camp) {
+    res.status(404).json({ error: 'Campagna non trovata' });
+    return;
+  }
+  const body = req.body ?? {};
+  const kind: SpatialAudioCue['kind'] =
+    body.kind === 'ambience_burst' || body.kind === 'tts' ? body.kind : 'sfx';
+  const cue: SpatialAudioCue = {
+    id: `cue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    campaignId,
+    kind,
+    sfx: body.sfx,
+    ambience: body.ambience,
+    durationMs: Number(body.durationMs ?? 8000),
+    ttsText: typeof body.ttsText === 'string' ? body.ttsText : undefined,
+    speakerName: typeof body.speakerName === 'string' ? body.speakerName : undefined,
+    voiceId: typeof body.voiceId === 'string' ? body.voiceId : undefined,
+    targetCharacterIds: Array.isArray(body.targetCharacterIds)
+      ? body.targetCharacterIds.map((id: unknown) => Number(id)).filter((n: number) => Number.isFinite(n))
+      : [],
+    playOnTv: Boolean(body.playOnTv),
+    tvVolume: Math.max(0, Math.min(1, Number(body.tvVolume ?? 0.25))),
+    targetVolume: Math.max(0, Math.min(1, Number(body.targetVolume ?? 1))),
+    pan: Number.isFinite(Number(body.pan)) ? Math.max(-1, Math.min(1, Number(body.pan))) : 0,
+    label: typeof body.label === 'string' ? body.label : undefined,
+  };
+  const sent = await dispatchSpatialAudioCue(cue);
+  res.json({ ok: true, cue: sent });
+});
+
+app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const overlay = (req.body?.overlay as TvDisplayOverlay | null | undefined) ?? null;
+  const cleanOverlay: TvDisplayOverlay | null =
+    overlay && overlay.imageUrl
+      ? {
+          kind: overlay.kind === 'entity' || overlay.kind === 'handout' ? overlay.kind : 'image',
+          title: String(overlay.title ?? 'Proiezione').slice(0, 120),
+          subtitle: overlay.subtitle ? String(overlay.subtitle).slice(0, 160) : undefined,
+          description: overlay.description ? String(overlay.description).slice(0, 500) : undefined,
+          imageUrl: String(overlay.imageUrl),
+          ts: Date.now(),
+        }
+      : null;
+  tvOverlayByCampaign.set(campaignId, cleanOverlay);
+  io.to(`campaign:${campaignId}`).emit('tv:overlay', { overlay: cleanOverlay });
+  res.json({ ok: true, overlay: cleanOverlay });
+});
+
 app.post('/api/campaigns/:id/verify-dm', (req, res) => {
   const campaignId = Number(req.params.id);
   const pin = String(req.body?.pin ?? '');
@@ -416,7 +566,7 @@ app.get('/api/campaigns/:id/export', (req, res) => {
 
 app.get('/api/campaigns/:id/state', (req, res) => {
   const campaignId = Number(req.params.id);
-  const role: Role = req.query.role === 'dm' ? 'dm' : 'player';
+  const role: Role = req.query.role === 'dm' ? 'dm' : req.query.role === 'tv' ? 'tv' : 'player';
   const charId = req.query.characterId ? Number(req.query.characterId) : null;
   const snapshot = getCampaignSnapshot(campaignId, role, Number.isFinite(charId) ? charId : null);
   if (!snapshot) {
@@ -2229,10 +2379,51 @@ app.post('/api/stt/transcribe', upload.single('audio'), async (req, res) => {
   const speakerName = String(req.body?.speakerName ?? 'Giocatore');
   const senderRole: Role = req.body?.role === 'dm' ? 'dm' : 'player';
   const characterId = req.body?.characterId ? Number(req.body.characterId) : null;
+  const deviceId = String(req.body?.deviceId ?? `${senderRole}-${speakerName}`);
+  const startedAt = Number(req.body?.startedAt ?? 0);
+  const endedAt = Number(req.body?.endedAt ?? 0);
+  const rmsDb = Number(req.body?.rmsDb ?? -60);
+  const peakDb = Number(req.body?.peakDb ?? rmsDb);
 
   if (!req.file) {
     res.status(400).json({ error: 'File audio mancante' });
     return;
+  }
+
+  const camp = getCampaign(campaignId);
+  if (camp?.sessionMode === 'in_person') {
+    if (camp.inPersonMicMode === 'single_table' && senderRole !== 'dm') {
+      res.json({
+        ok: true,
+        text: '',
+        suppressedByArbiter: true,
+        winnerSpeaker: 'Tavolo (DM)',
+      });
+      return;
+    }
+
+    if (camp.inPersonMicMode === 'multi_db') {
+      const arb = await inPersonMicArbiter.arbitrate({
+        campaignId,
+        deviceId,
+        speakerName,
+        characterId,
+        startedAt,
+        endedAt,
+        rmsDb,
+        peakDb,
+      });
+      if (!arb.accepted) {
+        res.json({
+          ok: true,
+          text: '',
+          suppressedByArbiter: true,
+          winnerDeviceId: arb.winnerDeviceId,
+          winnerSpeaker: arb.winnerSpeaker,
+        });
+        return;
+      }
+    }
   }
 
   const stt = await transcribeAudioBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
@@ -2243,6 +2434,22 @@ app.post('/api/stt/transcribe', upload.single('audio'), async (req, res) => {
 
   if (!stt.text) {
     res.json({ ok: true, text: '' });
+    return;
+  }
+
+  if (
+    camp?.sessionMode === 'in_person' &&
+    camp.inPersonMicMode === 'multi_db' &&
+    inPersonMicArbiter.shouldSuppressDuplicateTranscript(
+      campaignId,
+      stt.text,
+      deviceId,
+      rmsDb,
+      Date.now(),
+      speakerName
+    )
+  ) {
+    res.json({ ok: true, text: '', suppressedByArbiter: true });
     return;
   }
 
@@ -2295,14 +2502,19 @@ io.on('connection', (socket) => {
     'room:join',
     (payload: { campaignId: number; role: Role; characterId?: number | null; displayName: string }) => {
       const campaignId = Number(payload.campaignId);
-      const role: Role = payload.role === 'dm' ? 'dm' : 'player';
+      const role: Role = payload.role === 'dm' ? 'dm' : payload.role === 'tv' ? 'tv' : 'player';
       joinedCampaignId = campaignId;
 
       socket.join(`campaign:${campaignId}`);
       if (role === 'dm') {
         socket.join(`campaign:${campaignId}:dm`);
+        socket.leave(`campaign:${campaignId}:tv`);
+      } else if (role === 'tv') {
+        socket.join(`campaign:${campaignId}:tv`);
+        socket.leave(`campaign:${campaignId}:dm`);
       } else {
         socket.leave(`campaign:${campaignId}:dm`);
+        socket.leave(`campaign:${campaignId}:tv`);
       }
       if (payload.characterId) {
         socket.join(`campaign:${campaignId}:char:${payload.characterId}`);
@@ -2312,7 +2524,9 @@ io.on('connection', (socket) => {
         presenceByCampaign.set(campaignId, new Map());
       }
       presenceByCampaign.get(campaignId)!.set(socket.id, {
-        displayName: payload.displayName || (role === 'dm' ? 'Dungeon Master' : 'Giocatore'),
+        displayName:
+          payload.displayName ||
+          (role === 'dm' ? 'Dungeon Master' : role === 'tv' ? 'Schermo TV' : 'Giocatore'),
         role,
         characterId: payload.characterId ?? null,
       });
@@ -2322,6 +2536,11 @@ io.on('connection', (socket) => {
         Array.from(presenceByCampaign.get(campaignId)!.values())
       );
       socket.emit('gpu:status', { status: gpuArbiter.getStatus() });
+
+      const activeOverlay = tvOverlayByCampaign.get(campaignId) ?? null;
+      if (activeOverlay) {
+        socket.emit('tv:overlay', { overlay: activeOverlay });
+      }
     }
   );
 
@@ -2433,18 +2652,21 @@ io.on('connection', (socket) => {
       mode?: AudioMode;
       music?: AudioMusic;
       ambience?: AudioAmbience;
+      secondaryAmbience?: AudioAmbience;
       sfx?: AudioSfx;
     }) => {
       const updated = updateCampaignAudio(payload.campaignId, {
         mode: payload.mode,
         music: payload.music,
         ambience: payload.ambience,
+        secondaryAmbience: payload.secondaryAmbience,
       });
       if (updated) {
         io.to(`campaign:${payload.campaignId}`).emit('audio:update', {
           mode: updated.audioMode,
           music: updated.currentMusic,
           ambience: updated.currentAmbience,
+          secondaryAmbience: updated.secondaryAmbience ?? 'none',
           sfx: payload.sfx,
           reason: 'Regia DM',
         });
@@ -2453,6 +2675,30 @@ io.on('connection', (socket) => {
       }
     }
   );
+
+  socket.on('audio:spatial_send', async (payload: SpatialAudioCue) => {
+    await dispatchSpatialAudioCue(payload);
+  });
+
+  socket.on(
+    'tv:overlay_set',
+    (payload: { campaignId: number; overlay: TvDisplayOverlay | null }) => {
+      const cleanOverlay: TvDisplayOverlay | null =
+        payload.overlay && payload.overlay.imageUrl
+          ? {
+              ...payload.overlay,
+              ts: Date.now(),
+            }
+          : null;
+      tvOverlayByCampaign.set(payload.campaignId, cleanOverlay);
+      io.to(`campaign:${payload.campaignId}`).emit('tv:overlay', { overlay: cleanOverlay });
+    }
+  );
+
+  socket.on('tv:overlay_clear', (payload: { campaignId: number }) => {
+    tvOverlayByCampaign.set(payload.campaignId, null);
+    io.to(`campaign:${payload.campaignId}`).emit('tv:overlay', { overlay: null });
+  });
 
   socket.on('tension:set', (payload: { campaignId: number; tension: number }) => {
     const next = updateTension(payload.campaignId, Number(payload.tension), false);

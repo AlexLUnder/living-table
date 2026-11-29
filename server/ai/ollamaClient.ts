@@ -141,7 +141,8 @@ async function callOllamaChat(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs: number,
-  cooperativeRetry = false
+  cooperativeRetry = false,
+  genOptions?: { temperature?: number; seed?: number }
 ): Promise<string> {
   const retryDelays = cooperativeRetry ? [3000, 6000, 10000, 15000] : [2000, 4000];
   let lastError: unknown;
@@ -157,7 +158,10 @@ async function callOllamaChat(
           model,
           format: 'json',
           stream: false,
-          options: { temperature: 0.65 },
+          options: {
+            temperature: genOptions?.temperature ?? 0.65,
+            ...(genOptions?.seed !== undefined ? { seed: genOptions.seed } : {}),
+          },
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -208,6 +212,8 @@ export async function chatJson<T>(
     fastTimeoutMs?: number;
     cooperativeRetry?: boolean;
     fastPriority?: QueuePriority;
+    temperature?: number;
+    seed?: number;
   }
 ): Promise<{ data: T; usedTier: 'fast' | 'heavy' }> {
   const attempt = async (t: 'fast' | 'heavy') => {
@@ -224,7 +230,8 @@ export async function chatJson<T>(
         systemPrompt,
         userPrompt,
         timeout,
-        Boolean(options?.cooperativeRetry)
+        Boolean(options?.cooperativeRetry),
+        { temperature: options?.temperature, seed: options?.seed }
       );
       const cleaned = stripMarkdownFences(content);
       return JSON.parse(cleaned) as T;

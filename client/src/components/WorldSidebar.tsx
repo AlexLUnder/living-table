@@ -1,19 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Copy,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   ImagePlus,
   Loader2,
   Lock,
   MapPin,
   MessageSquare,
+  Mic,
   Music,
   Palette,
   Plus,
+  Radio,
   Save,
+  Sliders,
   Trash2,
+  Tv,
   Upload,
   UserPlus,
   Users,
@@ -28,7 +34,11 @@ import type {
   CampaignSnapshot,
   Character,
   ChatMessage,
+  InPersonMicMode,
   Npc,
+  SessionMode,
+  SpatialAudioCue,
+  TableAudioOutput,
 } from '../types';
 import type { InspectTarget } from './EntityInspectModal';
 
@@ -38,6 +48,20 @@ interface WorldSidebarProps {
   audioSuggestion: { music: AudioMusic; ambience: AudioAmbience; reason: string } | null;
   generatingScene: boolean;
   generatingPortraitKey: string | null;
+  tvConnected: boolean;
+  channelVolumes: { master: number; music: number; ambience: number; sfx: number };
+  onChannelVolumesChange: (patch: {
+    master?: number;
+    music?: number;
+    ambience?: number;
+    sfx?: number;
+  }) => void;
+  onOpenTvView: () => void;
+  onUpdateSessionSettings: (patch: {
+    sessionMode?: SessionMode;
+    tableAudioOutput?: TableAudioOutput;
+    inPersonMicMode?: InPersonMicMode;
+  }) => void;
   onSwitchLocation: (locationId: number) => void;
   onGenerateSceneImage: () => void;
   onCreateLocation: (name: string, description: string) => void;
@@ -61,28 +85,58 @@ interface WorldSidebarProps {
     mode?: AudioMode;
     music?: AudioMusic;
     ambience?: AudioAmbience;
+    secondaryAmbience?: AudioAmbience;
     sfx?: AudioSfx;
   }) => void;
   onAcceptAudioSuggestion: () => void;
   onUploadAudio: (category: 'music' | 'ambience' | 'sfx', slot: string, file: File) => void;
+  onDeleteAudio: (category: 'music' | 'ambience' | 'sfx', slot: string) => void;
+  onSendSpatialCue: (cue: Omit<SpatialAudioCue, 'id' | 'campaignId'>) => Promise<void>;
 }
 
-const MUSICS: AudioMusic[] = ['calm', 'tavern', 'mystery', 'tension', 'combat', 'boss', 'sad'];
+const MUSICS: AudioMusic[] = [
+  'calm',
+  'tavern',
+  'village',
+  'mystery',
+  'stealth',
+  'tension',
+  'dungeon',
+  'combat',
+  'boss',
+  'victory',
+  'sad',
+];
 const AMBIENCES: AudioAmbience[] = [
   'none',
   'rain',
+  'storm',
   'fireplace',
   'forest_night',
   'dungeon_drips',
+  'cave_echo',
+  'tavern_murmur',
   'crowd',
+  'market',
+  'sea_waves',
   'wind',
 ];
 const SFXS: Array<{ id: AudioSfx; label: string }> = [
   { id: 'thunder', label: 'Tuono' },
   { id: 'door_creak', label: 'Porta' },
   { id: 'sword_clash', label: 'Lame' },
+  { id: 'arrow_shot', label: 'Freccia' },
+  { id: 'fireball', label: 'Esplosione' },
   { id: 'magic_cast', label: 'Magia' },
+  { id: 'monster_roar', label: 'Ruggito' },
+  { id: 'footsteps', label: 'Passi' },
+  { id: 'whisper_eerie', label: 'Sussurro' },
   { id: 'heartbeat', label: 'Battito' },
+  { id: 'bell_toll', label: 'Campana' },
+  { id: 'coins', label: 'Monete' },
+  { id: 'glass_break', label: 'Vetri' },
+  { id: 'horn_war', label: 'Corno' },
+  { id: 'evil_laugh', label: 'Risata' },
   { id: 'blind_drop', label: 'Colpo' },
 ];
 
@@ -111,6 +165,11 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   audioSuggestion,
   generatingScene,
   generatingPortraitKey,
+  tvConnected,
+  channelVolumes,
+  onChannelVolumesChange,
+  onOpenTvView,
+  onUpdateSessionSettings,
   onSwitchLocation,
   onGenerateSceneImage,
   onCreateLocation,
@@ -133,6 +192,8 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onAudioOverride,
   onAcceptAudioSuggestion,
   onUploadAudio,
+  onDeleteAudio,
+  onSendSpatialCue,
 }) => {
   const [tab, setTab] = useState<'scene' | 'graph' | 'audio' | 'log'>('scene');
   const [threadTitle, setThreadTitle] = useState('');
@@ -145,6 +206,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   const [loraName, setLoraName] = useState(snapshot.campaign.loraName);
   const [dmPinInput, setDmPinInput] = useState('');
   const [dmNotes, setDmNotes] = useState(snapshot.campaign.dmNotes ?? '');
+  const [spatialTargetIds, setSpatialTargetIds] = useState<number[]>([]);
+  const [spatialPlayOnTv, setSpatialPlayOnTv] = useState(true);
+  const [spatialTargetVol, setSpatialTargetVol] = useState(0.95);
+  const [spatialTvVol, setSpatialTvVol] = useState(0.22);
+  const [spatialPan, setSpatialPan] = useState(0);
+  const [spatialTtsText, setSpatialTtsText] = useState('');
+  const [tvLinkCopied, setTvLinkCopied] = useState(false);
   useEffect(() => {
     setStylePrompt(snapshot.campaign.stylePrompt);
     setLoraName(snapshot.campaign.loraName);
@@ -806,6 +874,160 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
         {tab === 'audio' && (
           <div className="space-y-4">
+            {/* Modalità Tavolo: Remota vs In Presenza */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Radio className="h-3.5 w-3.5" /> Modalità Sessione
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    tvConnected
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  <Tv className="h-3 w-3" /> {tvConnected ? 'TV ON' : 'TV OFF'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'remote', label: 'Remota (Online)' },
+                    { id: 'in_person', label: 'In Presenza (Tavolo)' },
+                  ] as Array<{ id: SessionMode; label: string }>
+                ).map((modeItem) => (
+                  <button
+                    key={modeItem.id}
+                    type="button"
+                    onClick={() => onUpdateSessionSettings({ sessionMode: modeItem.id })}
+                    className={`rounded-lg border py-1.5 px-2 text-[11px] font-semibold cursor-pointer ${
+                      snapshot.campaign.sessionMode === modeItem.id
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {modeItem.label}
+                  </button>
+                ))}
+              </div>
+
+              {snapshot.campaign.sessionMode === 'in_person' && (
+                <div className="space-y-2 pt-1.5 border-t border-slate-800/80 text-[11px]">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+                      Audio Globale del Tavolo (giocatori muti)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'tv', label: 'Solo TV' },
+                          { id: 'dm', label: 'PC DM' },
+                          { id: 'all', label: 'TV + DM' },
+                        ] as Array<{ id: TableAudioOutput; label: string }>
+                      ).map((out) => (
+                        <button
+                          key={out.id}
+                          type="button"
+                          onClick={() => onUpdateSessionSettings({ tableAudioOutput: out.id })}
+                          className={`rounded border py-1 text-[10px] font-semibold cursor-pointer ${
+                            snapshot.campaign.tableAudioOutput === out.id
+                              ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {out.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+                      <Mic className="h-3 w-3 text-emerald-400" /> Microfoni in Presenza
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'multi_db', label: 'Multi-dB Auto' },
+                          { id: 'ptt_only', label: 'Solo PTT' },
+                          { id: 'single_table', label: 'Mic Tavolo' },
+                        ] as Array<{ id: InPersonMicMode; label: string }>
+                      ).map((mm) => (
+                        <button
+                          key={mm.id}
+                          type="button"
+                          onClick={() => onUpdateSessionSettings({ inPersonMicMode: mm.id })}
+                          className={`rounded border py-1 text-[10px] font-semibold cursor-pointer ${
+                            snapshot.campaign.inPersonMicMode === mm.id
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {mm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenTvView}
+                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 py-1.5 text-[11px] font-semibold text-fuchsia-200 cursor-pointer"
+                >
+                  <ExternalLink className="h-3 w-3" /> Apri Schermo TV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tvUrl = `${window.location.origin}/?view=tv&campaign=${snapshot.campaign.id}`;
+                    void navigator.clipboard?.writeText(tvUrl);
+                    setTvLinkCopied(true);
+                    window.setTimeout(() => setTvLinkCopied(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:border-slate-600 px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer"
+                  title="Copia URL Schermo TV per browser sul televisore"
+                >
+                  <Copy className="h-3 w-3" /> {tvLinkCopied ? 'Copiato!' : 'Link TV'}
+                </button>
+              </div>
+            </div>
+
+            {/* Mixer Canali */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <Sliders className="h-3.5 w-3.5 text-sky-400" /> Mixer Canali Audio
+              </div>
+              {(
+                [
+                  { key: 'master', label: 'Master', val: channelVolumes.master },
+                  { key: 'music', label: 'Musica', val: channelVolumes.music },
+                  { key: 'ambience', label: 'Ambiente', val: channelVolumes.ambience },
+                  { key: 'sfx', label: 'SFX', val: channelVolumes.sfx },
+                ] as const
+              ).map((ch) => (
+                <div key={ch.key} className="flex items-center gap-2 text-[11px]">
+                  <span className="w-16 text-slate-400">{ch.label}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={ch.val}
+                    onChange={(e) => onChannelVolumesChange({ [ch.key]: Number(e.target.value) })}
+                    className="flex-1 accent-amber-400 cursor-pointer"
+                  />
+                  <span className="w-8 text-right font-mono text-[10px] text-slate-300">
+                    {Math.round(ch.val * 100)}%
+                  </span>
+                </div>
+              ))}
+            </div>
+
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
                 Modalità Regia AI (Gemma 4)
@@ -828,7 +1050,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-400 leading-snug">
-              Usa l'icona <Upload className="inline h-3 w-3" /> accanto a qualsiasi traccia per caricare il tuo MP3/OGG reale al posto del synth acustico.
+              Usa <Upload className="inline h-3 w-3" /> per caricare i tuoi MP3/OGG/WAV al posto del synth acustico (e <Trash2 className="inline h-3 w-3" /> per tornare al synth).
             </p>
 
             {audioSuggestion && (
@@ -857,14 +1079,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     <div key={m} className="flex items-center gap-1">
                       <button
                         onClick={() => onAudioOverride({ music: m })}
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs capitalize text-left flex items-center justify-between cursor-pointer ${
+                        className={`flex-1 min-w-0 rounded-lg border px-2 py-1.5 text-[11px] capitalize text-left flex items-center justify-between cursor-pointer ${
                           snapshot.campaign.currentMusic === m
                             ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-semibold'
                             : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
                         }`}
                       >
-                        <span>{m}</span>
-                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="File reale caricato" />}
+                        <span className="truncate">{m}</span>
+                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="File reale caricato" />}
                       </button>
                       <button
                         onClick={() => triggerAudioFilePicker('music', m)}
@@ -873,37 +1095,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       >
                         <Upload className="h-3 w-3" />
                       </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">Ambiente</label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {AMBIENCES.map((a) => {
-                  const hasFile = a !== 'none' && Boolean(audioLibrary.ambience[a]);
-                  return (
-                    <div key={a} className="flex items-center gap-1">
-                      <button
-                        onClick={() => onAudioOverride({ ambience: a })}
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs text-left flex items-center justify-between cursor-pointer ${
-                          snapshot.campaign.currentAmbience === a
-                            ? 'border-sky-500/60 bg-sky-500/15 text-sky-300 font-semibold'
-                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
-                        }`}
-                      >
-                        <span className="truncate">{a.replace('_', ' ')}</span>
-                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="File reale caricato" />}
-                      </button>
-                      {a !== 'none' && (
+                      {hasFile && (
                         <button
-                          onClick={() => triggerAudioFilePicker('ambience', a)}
-                          className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 hover:text-amber-300 cursor-pointer"
-                          title={`Carica MP3/OGG per ${a}`}
+                          onClick={() => onDeleteAudio('music', m)}
+                          className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          title={`Rimuovi file custom per ${m}`}
                         >
-                          <Upload className="h-3 w-3" />
+                          <Trash2 className="h-3 w-3" />
                         </button>
                       )}
                     </div>
@@ -913,8 +1111,68 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             </div>
 
             <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">Ambiente Principale</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {AMBIENCES.map((a) => {
+                  const hasFile = a !== 'none' && Boolean(audioLibrary.ambience[a]);
+                  return (
+                    <div key={a} className="flex items-center gap-1">
+                      <button
+                        onClick={() => onAudioOverride({ ambience: a })}
+                        className={`flex-1 min-w-0 rounded-lg border px-2 py-1.5 text-[11px] text-left flex items-center justify-between cursor-pointer ${
+                          snapshot.campaign.currentAmbience === a
+                            ? 'border-sky-500/60 bg-sky-500/15 text-sky-300 font-semibold'
+                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="truncate">{a.replace('_', ' ')}</span>
+                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="File reale caricato" />}
+                      </button>
+                      {a !== 'none' && (
+                        <>
+                          <button
+                            onClick={() => triggerAudioFilePicker('ambience', a)}
+                            className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 hover:text-amber-300 cursor-pointer"
+                            title={`Carica MP3/OGG per ${a}`}
+                          >
+                            <Upload className="h-3 w-3" />
+                          </button>
+                          {hasFile && (
+                            <button
+                              onClick={() => onDeleteAudio('ambience', a)}
+                              className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                              title={`Rimuovi file custom per ${a}`}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Secondo Layer Ambiente sovrapposto */}
+              <div className="pt-1 flex items-center gap-2 text-[11px]">
+                <span className="text-slate-400 shrink-0">Layer 2:</span>
+                <select
+                  value={snapshot.campaign.secondaryAmbience ?? 'none'}
+                  onChange={(e) => onAudioOverride({ secondaryAmbience: e.target.value as AudioAmbience })}
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                >
+                  {AMBIENCES.map((a) => (
+                    <option key={a} value={a}>
+                      {a === 'none' ? 'Nessuno' : a.replace('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                <Volume2 className="h-3.5 w-3.5" /> SFX Istantanei
+                <Volume2 className="h-3.5 w-3.5" /> SFX Istantanei (Tavolo)
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {SFXS.map((s) => {
@@ -923,10 +1181,10 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     <div key={s.id} className="flex items-center gap-1">
                       <button
                         onClick={() => onAudioOverride({ sfx: s.id })}
-                        className="flex-1 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-300 px-2 py-1.5 text-[11px] text-slate-300 flex items-center justify-between cursor-pointer"
+                        className="flex-1 min-w-0 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-300 px-2 py-1.5 text-[11px] text-slate-300 flex items-center justify-between cursor-pointer"
                       >
-                        <span>{s.label}</span>
-                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                        <span className="truncate">{s.label}</span>
+                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />}
                       </button>
                       <button
                         onClick={() => triggerAudioFilePicker('sfx', s.id)}
@@ -935,9 +1193,202 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       >
                         <Upload className="h-3 w-3" />
                       </button>
+                      {hasFile && (
+                        <button
+                          onClick={() => onDeleteAudio('sfx', s.id)}
+                          className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          title={`Rimuovi file custom per ${s.label}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Audio 3D / Teatrale verso postazioni giocatori */}
+            <div className="rounded-xl border border-violet-500/35 bg-violet-950/15 p-3 space-y-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-violet-300">
+                Audio 3D / Teatrale (Postazioni PG)
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                Invia un suono o un sussurro solo al telefono dei giocatori selezionati (con eventuale eco leggero sulla TV).
+              </p>
+
+              <div className="flex flex-wrap gap-1.5">
+                {snapshot.characters.map((pc) => {
+                  const selected = spatialTargetIds.includes(pc.id);
+                  return (
+                    <button
+                      key={pc.id}
+                      type="button"
+                      onClick={() =>
+                        setSpatialTargetIds((prev) =>
+                          prev.includes(pc.id) ? prev.filter((id) => id !== pc.id) : [...prev, pc.id]
+                        )
+                      }
+                      className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                        selected
+                          ? 'border-violet-400 bg-violet-500/25 text-violet-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {pc.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1 text-[10px] text-slate-300">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span>Eco leggero anche su TV</span>
+                  <input
+                    type="checkbox"
+                    checked={spatialPlayOnTv}
+                    onChange={(e) => setSpatialPlayOnTv(e.target.checked)}
+                    className="accent-violet-400"
+                  />
+                </label>
+                <div className="flex items-center gap-2">
+                  <span className="w-20 text-slate-400">Vol. PG ({Math.round(spatialTargetVol * 100)}%)</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={spatialTargetVol}
+                    onChange={(e) => setSpatialTargetVol(Number(e.target.value))}
+                    className="flex-1 accent-violet-400"
+                  />
+                </div>
+                {spatialPlayOnTv && (
+                  <div className="flex items-center gap-2">
+                    <span className="w-20 text-slate-400">Vol. TV ({Math.round(spatialTvVol * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={1}
+                      step={0.05}
+                      value={spatialTvVol}
+                      onChange={(e) => setSpatialTvVol(Number(e.target.value))}
+                      className="flex-1 accent-fuchsia-400"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <span className="w-20 text-slate-400">Pan Stereo ({spatialPan.toFixed(1)})</span>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.1}
+                    value={spatialPan}
+                    onChange={(e) => setSpatialPan(Number(e.target.value))}
+                    className="flex-1 accent-sky-400"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'whisper_eerie', label: 'Sussurro' },
+                    { id: 'footsteps', label: 'Passi' },
+                    { id: 'door_creak', label: 'Scricchiolio' },
+                    { id: 'heartbeat', label: 'Battito' },
+                    { id: 'bell_toll', label: 'Campana' },
+                    { id: 'evil_laugh', label: 'Risata' },
+                  ] as Array<{ id: AudioSfx; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={spatialTargetIds.length === 0 && !spatialPlayOnTv}
+                    onClick={() =>
+                      void onSendSpatialCue({
+                        kind: 'sfx',
+                        sfx: item.id,
+                        targetCharacterIds: spatialTargetIds,
+                        playOnTv: spatialPlayOnTv,
+                        tvVolume: spatialTvVol,
+                        targetVolume: spatialTargetVol,
+                        pan: spatialPan,
+                        label: item.label,
+                      })
+                    }
+                    className="rounded border border-violet-500/35 bg-slate-900/80 hover:bg-violet-500/20 py-1 text-[10px] font-semibold text-violet-200 cursor-pointer disabled:opacity-40"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { id: 'tavern_murmur', label: '8s Chiacchiericcio' },
+                    { id: 'crowd', label: '8s Folla vicina' },
+                    { id: 'wind', label: '8s Folata vento' },
+                    { id: 'cave_echo', label: '8s Eco grotta' },
+                  ] as Array<{ id: AudioAmbience; label: string }>
+                ).map((burst) => (
+                  <button
+                    key={burst.id}
+                    type="button"
+                    disabled={spatialTargetIds.length === 0 && !spatialPlayOnTv}
+                    onClick={() =>
+                      void onSendSpatialCue({
+                        kind: 'ambience_burst',
+                        ambience: burst.id,
+                        durationMs: 8000,
+                        targetCharacterIds: spatialTargetIds,
+                        playOnTv: spatialPlayOnTv,
+                        tvVolume: spatialTvVol,
+                        targetVolume: spatialTargetVol,
+                        pan: spatialPan,
+                        label: burst.label,
+                      })
+                    }
+                    className="rounded border border-sky-500/30 bg-slate-900/80 hover:bg-sky-500/20 py-1 text-[10px] font-semibold text-sky-200 cursor-pointer disabled:opacity-40"
+                  >
+                    {burst.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex gap-1.5">
+                <input
+                  value={spatialTtsText}
+                  onChange={(e) => setSpatialTtsText(e.target.value)}
+                  placeholder="Sussurro TTS mirato..."
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={!spatialTtsText.trim() || (spatialTargetIds.length === 0 && !spatialPlayOnTv)}
+                  onClick={async () => {
+                    const txt = spatialTtsText.trim();
+                    if (!txt) return;
+                    setSpatialTtsText('');
+                    await onSendSpatialCue({
+                      kind: 'tts',
+                      ttsText: txt,
+                      speakerName: 'Sussurro',
+                      voiceId: 'npc_raspy',
+                      targetCharacterIds: spatialTargetIds,
+                      playOnTv: spatialPlayOnTv,
+                      tvVolume: spatialTvVol,
+                      targetVolume: spatialTargetVol,
+                      pan: spatialPan,
+                      label: 'Sussurro TTS',
+                    });
+                  }}
+                  className="rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
+                >
+                  Invia
+                </button>
               </div>
             </div>
           </div>

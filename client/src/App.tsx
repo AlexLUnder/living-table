@@ -3,21 +3,30 @@ import { io, type Socket } from 'socket.io-client';
 import {
   Activity,
   BookMarked,
+  BookOpen,
   Crown,
+  Dices,
   Eye,
   GitBranch,
   Grid,
   LogOut,
   Maximize2,
+  MessageSquare,
+  Mic,
+  MicOff,
   Minimize2,
   PanelLeft,
   PanelRight,
   Radio,
   Redo2,
+  Send,
   Swords,
+  Tv,
   Undo2,
+  User,
   Users,
   Wand2,
+  X,
 } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
 import { ttsPlayer } from './audio/ttsPlayer';
@@ -35,6 +44,7 @@ import { PlayerDrawer } from './components/PlayerDrawer';
 import { PrepStudioModal } from './components/PrepStudioModal';
 import { SessionRecapModal } from './components/SessionRecapModal';
 import { Stage } from './components/Stage';
+import { TvDisplayView } from './components/TvDisplayView';
 import { WorldGraphModal } from './components/WorldGraphModal';
 import { WorldSidebar } from './components/WorldSidebar';
 import type {
@@ -50,6 +60,7 @@ import type {
   Character,
   ChatMessage,
   CoherenceAlert,
+  InPersonMicMode,
   MapAoeTemplate,
   MapToken,
   NodeHealth,
@@ -61,12 +72,27 @@ import type {
   RelationType,
   Role,
   SceneActor,
+  SessionMode,
   SessionRecap,
+  SpatialAudioCue,
   StageMode,
+  TableAudioOutput,
   TtsPlayEvent,
+  TvDisplayOverlay,
   WhisperCard,
   WorldGraphState,
 } from './types';
+
+function shouldPlayGlobalAudio(
+  role: Role | undefined,
+  sessionMode: SessionMode | undefined,
+  tableAudioOutput: TableAudioOutput | undefined
+): boolean {
+  if (!role || sessionMode !== 'in_person') return true;
+  if (role === 'player') return false;
+  if (role === 'tv') return tableAudioOutput === 'tv' || tableAudioOutput === 'all';
+  return tableAudioOutput === 'dm' || tableAudioOutput === 'all';
+}
 
 export function App() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -144,15 +170,33 @@ export function App() {
   const [micMode, setMicMode] = useState<'vad' | 'ptt'>('vad');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [sttStatus, setSttStatus] = useState<string | null>(null);
-  const [volume, setVolume] = useState(0.5);
+  const [micLevelDb, setMicLevelDb] = useState<number | null>(null);
+  const [volume, setVolume] = useState(0.55);
   const [muted, setMuted] = useState(false);
+  const [channelVolumes, setChannelVolumes] = useState(() => soundEngine.getChannelVolumes());
+  const [tvOverlay, setTvOverlay] = useState<TvDisplayOverlay | null>(null);
+  const [tvAudioUnlocked, setTvAudioUnlocked] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
+  const [mobileTab, setMobileTab] = useState<'sheet' | 'stage' | 'chat' | 'diary'>('stage');
+  const [mobileChatInput, setMobileChatInput] = useState('');
 
   const socketRef = useRef<Socket | null>(null);
   const voiceRef = useRef<VoiceCaptureManager | null>(null);
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
+  const globalAudioAllowedRef = useRef(true);
   volumeRef.current = volume;
   mutedRef.current = muted;
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsCompactViewport(window.innerWidth < 1024);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const fetchSnapshot = useCallback(
     async (campaignId: number, role: Role, characterId: number | null = null) => {
@@ -186,7 +230,23 @@ export function App() {
       if (cRes.ok) {
         const cData = (await cRes.json()) as { campaigns: Campaign[] };
         setCampaigns(cData.campaigns);
-        if (cData.campaigns[0]) {
+
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('view') === 'tv') {
+          const requestedId = Number(params.get('campaign'));
+          const targetCampaign =
+            cData.campaigns.find((c) => c.id === requestedId) ?? cData.campaigns[0];
+          if (targetCampaign) {
+            setSelectedCampaignId(targetCampaign.id);
+            setSession({
+              campaignId: targetCampaign.id,
+              role: 'tv',
+              characterId: null,
+              displayName: 'Schermo TV',
+            });
+            await fetchSnapshot(targetCampaign.id, 'tv', null);
+          }
+        } else if (cData.campaigns[0]) {
           setSelectedCampaignId(cData.campaigns[0].id);
           await fetchSnapshot(cData.campaigns[0].id, 'player', null);
         }
@@ -234,7 +294,60 @@ export function App() {
     });
 
     socket.on('tts:play', (ev: TtsPlayEvent) => {
-      void ttsPlayer.play(ev, volumeRef.current, mutedRef.current);
+      const canHearGlobal = globalAudioAllowedRef.current;
+      if (canHearGlobal && !mutedRef.current) {
+        voiceRef.current?.setSuppressed(true);
+        window.setTimeout(() => voiceRef.current?.setSuppressed(false), 3200);
+      }
+      void ttsPlayer.play(ev, volumeRef.current, mutedRef.current || !canHearGlobal);
+    });
+
+    socket.on(
+      'campaign:settings_updated',
+      (payload: {
+        sessionMode: SessionMode;
+        tableAudioOutput: TableAudioOutput;
+        inPersonMicMode: InPersonMicMode;
+      }) => {
+        if (!active) return;
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                campaign: {
+                  ...prev.campaign,
+                  sessionMode: payload.sessionMode,
+                  tableAudioOutput: payload.tableAudioOutput,
+                  inPersonMicMode: payload.inPersonMicMode,
+                },
+              }
+            : prev
+        );
+      }
+    );
+
+    socket.on('tv:overlay', (payload: { overlay: TvDisplayOverlay | null }) => {
+      if (active) setTvOverlay(payload.overlay ?? null);
+    });
+
+    socket.on('audio:spatial_cue', (cue: SpatialAudioCue) => {
+      if (!active || mutedRef.current) return;
+      const vol = cue.effectiveVolume ?? cue.targetVolume ?? 1;
+      const pan = cue.pan ?? 0;
+      if (cue.kind === 'sfx' && cue.sfx) {
+        void soundEngine.playSfx(cue.sfx, { spatial: true, volumeScale: vol, pan });
+      } else if (cue.kind === 'ambience_burst' && cue.ambience) {
+        void soundEngine.playAmbienceBurst(cue.ambience, cue.durationMs ?? 8000, {
+          volumeScale: vol,
+          pan,
+        });
+      } else if (cue.kind === 'tts' && cue.ttsEvent) {
+        void ttsPlayer.play(
+          cue.ttsEvent,
+          Math.max(0.15, Math.min(1, volumeRef.current * vol * 1.15)),
+          mutedRef.current
+        );
+      }
     });
 
     socket.on('recap:show', (recap: SessionRecap) => {
@@ -310,6 +423,9 @@ export function App() {
       if (!active) return;
       void soundEngine.setMusic(state.music);
       void soundEngine.setAmbience(state.ambience);
+      if (state.secondaryAmbience !== undefined) {
+        void soundEngine.setSecondaryAmbience(state.secondaryAmbience);
+      }
       if (state.sfx) void soundEngine.playSfx(state.sfx);
       setSnapshot((prev) =>
         prev
@@ -320,6 +436,7 @@ export function App() {
                 audioMode: state.mode,
                 currentMusic: state.music,
                 currentAmbience: state.ambience,
+                secondaryAmbience: state.secondaryAmbience ?? prev.campaign.secondaryAmbience,
               },
             }
           : prev
@@ -402,6 +519,55 @@ export function App() {
     };
   }, [session, fetchSnapshot]);
 
+  const globalAudioAllowed = shouldPlayGlobalAudio(
+    session?.role,
+    snapshot?.campaign.sessionMode,
+    snapshot?.campaign.tableAudioOutput
+  );
+  globalAudioAllowedRef.current = globalAudioAllowed;
+
+  useEffect(() => {
+    soundEngine.setGlobalRoutingMuted(!globalAudioAllowed);
+    if (!globalAudioAllowed) {
+      ttsPlayer.stop();
+    }
+  }, [globalAudioAllowed]);
+
+  useEffect(() => {
+    if (!session || !snapshot) return;
+    if (globalAudioAllowed) {
+      void soundEngine.setMusic(snapshot.campaign.currentMusic);
+      void soundEngine.setAmbience(snapshot.campaign.currentAmbience);
+      void soundEngine.setSecondaryAmbience(snapshot.campaign.secondaryAmbience ?? 'none');
+    }
+  }, [
+    session?.campaignId,
+    session?.role,
+    globalAudioAllowed,
+    snapshot?.campaign.currentMusic,
+    snapshot?.campaign.currentAmbience,
+    snapshot?.campaign.secondaryAmbience,
+  ]);
+
+  useEffect(() => {
+    if (session?.role === 'player' && snapshot?.campaign.sessionMode === 'in_person') {
+      if (snapshot.campaign.inPersonMicMode === 'ptt_only') {
+        setMicMode('ptt');
+      }
+      if (snapshot.campaign.inPersonMicMode === 'single_table' && micActive) {
+        voiceRef.current?.stop();
+        setMicActive(false);
+        setIsSpeaking(false);
+        setSttStatus('Mic gestito al tavolo DM');
+      }
+    }
+  }, [
+    session?.role,
+    snapshot?.campaign.sessionMode,
+    snapshot?.campaign.inPersonMicMode,
+    micActive,
+  ]);
+
   const speakTts = async (text: string, speakerName: string, voiceId = 'narrator', broadcast = true) => {
     if (!session) return;
     soundEngine.unlock();
@@ -420,18 +586,34 @@ export function App() {
 
   const handleJoin = (role: Role, character: Character | null) => {
     soundEngine.unlock();
+    if (role === 'tv') setTvAudioUnlocked(true);
     const campaignId = selectedCampaignId || campaigns[0]?.id || 1;
     setShowLeftSidebar(true);
     setShowRightSidebar(true);
+    setMobileTab(snapshot?.campaign.sessionMode === 'in_person' ? 'sheet' : 'stage');
     setSession({
       campaignId,
       role,
       characterId: character?.id ?? null,
-      displayName: role === 'dm' ? 'Dungeon Master' : character?.name ?? 'Giocatore',
+      displayName:
+        role === 'dm'
+          ? 'Dungeon Master'
+          : role === 'tv'
+            ? 'Schermo TV'
+            : character?.name ?? 'Giocatore',
     });
     if (snapshot) {
-      void soundEngine.setMusic(snapshot.campaign.currentMusic);
-      void soundEngine.setAmbience(snapshot.campaign.currentAmbience);
+      const allowGlobal = shouldPlayGlobalAudio(
+        role,
+        snapshot.campaign.sessionMode,
+        snapshot.campaign.tableAudioOutput
+      );
+      soundEngine.setGlobalRoutingMuted(!allowGlobal);
+      if (allowGlobal) {
+        void soundEngine.setMusic(snapshot.campaign.currentMusic);
+        void soundEngine.setAmbience(snapshot.campaign.currentAmbience);
+        void soundEngine.setSecondaryAmbience(snapshot.campaign.secondaryAmbience ?? 'none');
+      }
     }
   };
 
@@ -439,9 +621,14 @@ export function App() {
     voiceRef.current?.stop();
     ttsPlayer.stop();
     setMicActive(false);
+    setMicLevelDb(null);
+    setTvOverlay(null);
     setSession(null);
     setBlindDrop(null);
     setDmAnchor(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('view=tv')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   };
 
   const handleSendChat = (content: string, source: 'chat' | 'voice' = 'chat') => {
@@ -460,12 +647,29 @@ export function App() {
   const handleToggleMic = async () => {
     if (!session) return;
     soundEngine.unlock();
+    if (
+      session.role === 'player' &&
+      snapshot?.campaign.sessionMode === 'in_person' &&
+      snapshot.campaign.inPersonMicMode === 'single_table'
+    ) {
+      setSttStatus('In presenza attivo solo mic tavolo');
+      return;
+    }
+
     if (micActive) {
       voiceRef.current?.stop();
       setMicActive(false);
       setIsSpeaking(false);
+      setMicLevelDb(null);
       return;
     }
+
+    const effectiveMode: 'vad' | 'ptt' =
+      session.role === 'player' &&
+      snapshot?.campaign.sessionMode === 'in_person' &&
+      snapshot.campaign.inPersonMicMode === 'ptt_only'
+        ? 'ptt'
+        : micMode;
 
     const mgr = new VoiceCaptureManager({
       onSpeakingChange: (speaking) => {
@@ -477,19 +681,33 @@ export function App() {
           displayName: session.displayName,
         });
       },
-      onChunkReady: async (blob) => {
+      onLevelChange: (db) => setMicLevelDb(db),
+      onChunkReady: async (blob, metrics) => {
         setSttStatus('Trascrizione...');
         const form = new FormData();
         form.append('audio', blob, 'speech.webm');
         form.append('campaignId', String(session.campaignId));
         form.append('speakerName', session.displayName);
         form.append('role', session.role);
+        form.append('deviceId', metrics.deviceId);
+        form.append('startedAt', String(metrics.startedAt));
+        form.append('endedAt', String(metrics.endedAt));
+        form.append('rmsDb', String(metrics.rmsDb));
+        form.append('peakDb', String(metrics.peakDb));
         if (session.characterId !== null) form.append('characterId', String(session.characterId));
         try {
           const res = await fetch('/api/stt/transcribe', { method: 'POST', body: form });
           if (res.ok) {
-            const data = (await res.json()) as { text?: string };
-            setSttStatus(data.text ? `"${data.text.slice(0, 26)}..."` : null);
+            const data = (await res.json()) as {
+              text?: string;
+              suppressedByArbiter?: boolean;
+              winnerSpeaker?: string;
+            };
+            if (data.suppressedByArbiter) {
+              setSttStatus(data.winnerSpeaker ? `Preso da ${data.winnerSpeaker}` : 'Eco filtrata');
+            } else {
+              setSttStatus(data.text ? `"${data.text.slice(0, 26)}..."` : null);
+            }
           } else {
             setSttStatus('Whisper offline');
           }
@@ -500,11 +718,13 @@ export function App() {
       onError: (msg) => setSttStatus(msg),
     });
 
-    const ok = await mgr.start(micMode);
+    const ok = await mgr.start(effectiveMode, {
+      inPersonMode: snapshot?.campaign.sessionMode === 'in_person',
+    });
     if (ok) {
       voiceRef.current = mgr;
       setMicActive(true);
-      setSttStatus('In ascolto');
+      setSttStatus(effectiveMode === 'ptt' ? 'PTT pronto' : 'In ascolto');
     }
   };
 
@@ -723,6 +943,93 @@ export function App() {
   const myCharacter =
     snapshot.characters.find((c) => c.id === session.characterId) ?? snapshot.characters[0] ?? null;
 
+  const tvConnected = presence.some((p) => p.role === 'tv');
+  const micLockedMode: 'ptt_only' | 'single_table' | null =
+    session.role === 'player' && snapshot.campaign.sessionMode === 'in_person'
+      ? snapshot.campaign.inPersonMicMode === 'ptt_only'
+        ? 'ptt_only'
+        : snapshot.campaign.inPersonMicMode === 'single_table'
+          ? 'single_table'
+          : null
+      : null;
+
+  const handleUpdateSessionSettings = async (patch: {
+    sessionMode?: SessionMode;
+    tableAudioOutput?: TableAudioOutput;
+    inPersonMicMode?: InPersonMicMode;
+  }) => {
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            campaign: {
+              ...prev.campaign,
+              ...(patch.sessionMode ? { sessionMode: patch.sessionMode } : {}),
+              ...(patch.tableAudioOutput ? { tableAudioOutput: patch.tableAudioOutput } : {}),
+              ...(patch.inPersonMicMode ? { inPersonMicMode: patch.inPersonMicMode } : {}),
+            },
+          }
+        : prev
+    );
+    await fetch(`/api/campaigns/${session.campaignId}/session-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  };
+
+  const handleOpenTvView = () => {
+    const url = `${window.location.origin}/?view=tv&campaign=${session.campaignId}`;
+    window.open(url, '_blank', 'noopener');
+  };
+
+  const handleProjectToTv = (overlay: TvDisplayOverlay) => {
+    setTvOverlay(overlay);
+    socketRef.current?.emit('tv:overlay_set', {
+      campaignId: session.campaignId,
+      overlay,
+    });
+  };
+
+  if (session.role === 'tv') {
+    return (
+      <TvDisplayView
+        campaign={snapshot.campaign}
+        location={activeLocation}
+        stageImageUrl={stageImageUrl}
+        tokens={snapshot.mapTokens}
+        combatEntries={snapshot.combatEntries}
+        aoeTemplate={aoeTemplate}
+        blindDrop={blindDrop}
+        mapPing={mapPing}
+        tvOverlay={tvOverlay}
+        volume={volume}
+        muted={muted}
+        audioUnlocked={tvAudioUnlocked}
+        onUnlockAudio={() => {
+          soundEngine.unlock();
+          setTvAudioUnlocked(true);
+          if (globalAudioAllowed) {
+            void soundEngine.setMusic(snapshot.campaign.currentMusic);
+            void soundEngine.setAmbience(snapshot.campaign.currentAmbience);
+            void soundEngine.setSecondaryAmbience(snapshot.campaign.secondaryAmbience ?? 'none');
+          }
+        }}
+        onVolumeChange={(v) => {
+          setVolume(v);
+          soundEngine.setVolume(v);
+        }}
+        onToggleMute={() => {
+          const next = !muted;
+          setMuted(next);
+          soundEngine.setMuted(next);
+        }}
+        onLeave={handleLeave}
+      />
+    );
+  }
+
+  const isMobilePlayer = session.role === 'player' && isCompactViewport;
   const isFocusMode = session.role === 'dm' ? !showLeftSidebar && !showRightSidebar : !showRightSidebar;
 
   const handleFocusStage = (targetMode?: 'scene' | 'map') => {
@@ -861,6 +1168,383 @@ export function App() {
 
   return (
     <div className="h-screen flex flex-col bg-[#07090f] text-slate-100 overflow-hidden">
+      {isMobilePlayer ? (
+        <>
+          {/* Compact Mobile/Tablet Player Header */}
+          <header className="shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-2">
+              {myCharacter?.referenceImagePath ? (
+                <img
+                  src={myCharacter.referenceImagePath}
+                  alt={myCharacter.name}
+                  className="h-8 w-8 rounded-lg object-cover border border-amber-500/40 shrink-0"
+                />
+              ) : (
+                <span className="h-8 w-8 rounded-lg bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-xs font-bold text-sky-300 shrink-0">
+                  {(myCharacter?.name ?? session.displayName).slice(0, 2).toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0">
+                <div className="font-display text-xs font-bold text-amber-200 truncate">
+                  {myCharacter?.name ?? session.displayName}
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                  {myCharacter && (
+                    <span className="text-emerald-300 font-mono font-semibold">
+                      HP {myCharacter.hp}/{myCharacter.maxHp} • CA {myCharacter.ac}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded px-1 py-0.2 font-semibold ${
+                      snapshot.campaign.sessionMode === 'in_person'
+                        ? 'bg-violet-500/20 text-violet-200'
+                        : 'bg-sky-500/20 text-sky-200'
+                    }`}
+                  >
+                    {snapshot.campaign.sessionMode === 'in_person' ? 'In Presenza' : 'Remota'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {snapshot.campaign.sessionMode === 'in_person' && (
+                <span
+                  className="rounded-lg border border-violet-500/35 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200"
+                  title="Musica/ambiente sulla TV, suoni 3D sul tuo telefono"
+                >
+                  3D
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !muted;
+                  setMuted(next);
+                  soundEngine.setMuted(next);
+                }}
+                className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
+                title={muted ? 'Attiva suoni' : 'Muta'}
+              >
+                <Radio className={`h-4 w-4 ${muted ? 'text-rose-400' : 'text-emerald-400'}`} />
+              </button>
+              <button
+                type="button"
+                onClick={handleLeave}
+                className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
+                title="Esci"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            </div>
+          </header>
+
+          {/* Mobile Tab Content */}
+          <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {mobileTab === 'stage' && (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <Stage
+                  role={session.role}
+                  activeCharacterId={session.characterId}
+                  location={activeLocation}
+                  stageMode={snapshot.campaign.stageMode}
+                  stageImageUrl={stageImageUrl}
+                  characters={snapshot.characters}
+                  npcs={snapshot.npcs}
+                  tokens={snapshot.mapTokens}
+                  campaignMonsters={snapshot.campaignMonsters}
+                  combatActive={snapshot.campaign.combatActive}
+                  combatRound={snapshot.campaign.combatRound}
+                  combatTurnIndex={snapshot.campaign.combatTurnIndex}
+                  combatEntries={snapshot.combatEntries}
+                  aoeTemplate={aoeTemplate}
+                  speakingIds={speakingIds}
+                  blindDrop={blindDrop}
+                  dmAnchor={dmAnchor}
+                  mapPing={mapPing}
+                  generatingMap={generatingMap}
+                  generatingEntityKey={generatingEntityKey}
+                  onDismissBlindDrop={() => setBlindDrop(null)}
+                  onChangeStageMode={() => {}}
+                  onUpdateSceneCast={handleUpdateSceneCast}
+                  onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+                  onGenerateEntityVisual={handleGenerateEntityVisual}
+                  onMoveToken={(tokenId, x, y) => {
+                    setSnapshot((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapTokens: prev.mapTokens.map((t) =>
+                              t.id === tokenId ? { ...t, x, y } : t
+                            ),
+                          }
+                        : prev
+                    );
+                    socketRef.current?.emit('map:token_move', {
+                      campaignId: session.campaignId,
+                      tokenId,
+                      x,
+                      y,
+                    });
+                  }}
+                  onCreateToken={() => {}}
+                  onUpdateToken={() => {}}
+                  onDeleteToken={() => {}}
+                  onUpdateFog={() => {}}
+                  onUpdateGrid={() => {}}
+                  onGenerateMap={() => {}}
+                  onUploadMap={() => {}}
+                  onPingMap={(x, y) => {
+                    if (!activeLocation) return;
+                    socketRef.current?.emit('map:ping', {
+                      campaignId: session.campaignId,
+                      locationId: activeLocation.id,
+                      x,
+                      y,
+                      color: '#38bdf8',
+                      senderName: session.displayName,
+                    });
+                  }}
+                  onBringParty={() => {}}
+                  onUpdateAoe={() => {}}
+                  onStartCombat={() => {}}
+                  onNextCombatTurn={() => {}}
+                  onEndCombat={() => {}}
+                  onAddReinforcement={() => {}}
+                  onUpdateCombatEntry={() => {}}
+                  onSpeakBlindDrop={(txt) => void speakTts(txt, 'Narratore', 'narrator', true)}
+                />
+              </div>
+            )}
+
+            {mobileTab === 'sheet' && (
+              <PlayerDrawer
+                mobileSection="sheet"
+                character={myCharacter}
+                campaignItems={snapshot.campaignItems}
+                events={snapshot.canonicalEvents}
+                messages={snapshot.messages}
+                onAdjustHp={async (characterId, nextHp) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ hp: nextHp }),
+                  });
+                }}
+                onEditCharacter={(pc) => setEditorTarget({ kind: 'pc', data: pc })}
+                onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+                onRollExpression={(expr) => handleSendChat(expr, 'chat')}
+                onToggleInspiration={async (characterId, inspiration) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ inspiration }),
+                  });
+                }}
+                onUpdateSpellSlots={async (characterId, spellSlots) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ spellSlots }),
+                  });
+                }}
+                onRest={async (characterId, kind) => {
+                  await fetch(`/api/characters/${characterId}/rest`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ kind }),
+                  });
+                }}
+              />
+            )}
+
+            {mobileTab === 'chat' && (
+              <div className="flex-1 min-h-0 flex flex-col">
+                <PlayerDrawer
+                  mobileSection="log"
+                  character={myCharacter}
+                  campaignItems={snapshot.campaignItems}
+                  events={snapshot.canonicalEvents}
+                  messages={snapshot.messages}
+                  onAdjustHp={async (characterId, nextHp) => {
+                    await fetch(`/api/characters/${characterId}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ hp: nextHp }),
+                    });
+                  }}
+                  onEditCharacter={(pc) => setEditorTarget({ kind: 'pc', data: pc })}
+                  onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+                  onRollExpression={(expr) => handleSendChat(expr, 'chat')}
+                  onToggleInspiration={async (characterId, inspiration) => {
+                    await fetch(`/api/characters/${characterId}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ inspiration }),
+                    });
+                  }}
+                  onUpdateSpellSlots={async (characterId, spellSlots) => {
+                    await fetch(`/api/characters/${characterId}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ spellSlots }),
+                    });
+                  }}
+                  onRest={async (characterId, kind) => {
+                    await fetch(`/api/characters/${characterId}/rest`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ kind }),
+                    });
+                  }}
+                />
+                {/* Touch Dice & Voice/Chat Controls */}
+                <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 p-2.5 space-y-2">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {['1d20', '1d20 adv', '1d12', '1d10', '1d8', '1d6', '1d4'].map((die) => (
+                      <button
+                        key={die}
+                        type="button"
+                        onClick={() => handleSendChat(`/r ${die}`, 'chat')}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 active:bg-amber-500/30"
+                      >
+                        <Dices className="h-3.5 w-3.5" /> {die.replace('1', '')}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!mobileChatInput.trim()) return;
+                      handleSendChat(mobileChatInput.trim(), 'chat');
+                      setMobileChatInput('');
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    {micLockedMode !== 'single_table' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleMic()}
+                        className={`shrink-0 rounded-xl border p-2.5 ${
+                          micActive
+                            ? isSpeaking
+                              ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                              : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                            : 'border-slate-700 bg-slate-950 text-slate-300'
+                        }`}
+                        title="Microfono"
+                      >
+                        {micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+                      </button>
+                    )}
+                    {micActive && (micMode === 'ptt' || micLockedMode === 'ptt_only') && (
+                      <button
+                        type="button"
+                        onMouseDown={() => voiceRef.current?.pttPress()}
+                        onMouseUp={() => voiceRef.current?.pttRelease()}
+                        onTouchStart={(e) => {
+                          e.preventDefault();
+                          voiceRef.current?.pttPress();
+                        }}
+                        onTouchEnd={(e) => {
+                          e.preventDefault();
+                          voiceRef.current?.pttRelease();
+                        }}
+                        className="shrink-0 rounded-xl border border-amber-400 bg-amber-500/25 px-3 py-2 text-xs font-bold text-amber-100 select-none"
+                      >
+                        Parla
+                      </button>
+                    )}
+                    <input
+                      value={mobileChatInput}
+                      onChange={(e) => setMobileChatInput(e.target.value)}
+                      placeholder="Azione, /r 1d20+3, /w DM..."
+                      className="flex-1 min-w-0 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      className="shrink-0 rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </form>
+                  {sttStatus && <div className="text-[10px] text-slate-400 truncate">{sttStatus}</div>}
+                </div>
+              </div>
+            )}
+
+            {mobileTab === 'diary' && (
+              <PlayerDrawer
+                mobileSection="diary"
+                character={myCharacter}
+                campaignItems={snapshot.campaignItems}
+                events={snapshot.canonicalEvents}
+                messages={snapshot.messages}
+                onAdjustHp={async (characterId, nextHp) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ hp: nextHp }),
+                  });
+                }}
+                onEditCharacter={(pc) => setEditorTarget({ kind: 'pc', data: pc })}
+                onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
+                onRollExpression={(expr) => handleSendChat(expr, 'chat')}
+                onToggleInspiration={async (characterId, inspiration) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ inspiration }),
+                  });
+                }}
+                onUpdateSpellSlots={async (characterId, spellSlots) => {
+                  await fetch(`/api/characters/${characterId}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ spellSlots }),
+                  });
+                }}
+                onRest={async (characterId, kind) => {
+                  await fetch(`/api/characters/${characterId}/rest`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ kind }),
+                  });
+                }}
+              />
+            )}
+          </main>
+
+          {/* Mobile Bottom Navigation */}
+          <nav className="shrink-0 grid grid-cols-4 border-t border-slate-800 bg-[#0b101b] text-[11px] font-semibold">
+            {(
+              [
+                { id: 'sheet', label: 'Scheda', icon: User },
+                { id: 'stage', label: 'Tavolo', icon: Eye },
+                { id: 'chat', label: 'Chat & Dadi', icon: MessageSquare },
+                { id: 'diary', label: 'Diario', icon: BookOpen },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = mobileTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setMobileTab(item.id)}
+                  className={`flex flex-col items-center justify-center gap-1 py-2.5 ${
+                    active ? 'text-amber-300 bg-amber-500/10 border-t-2 border-amber-400' : 'text-slate-400'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </>
+      ) : (
+        <>
       {/* Top Studio Header */}
       <header className="min-h-12 shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 sm:px-4 py-1 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -991,14 +1675,61 @@ export function App() {
           )}
 
           {session.role === 'dm' && (
-            <button
-              onClick={() => setShowPrepStudio(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-2.5 py-1 text-xs font-semibold text-fuchsia-200 cursor-pointer"
-              title="Apri Prep Studio (Libro, Scaletta, Bestiario, Oggetti, FLUX Batch)"
-            >
-              <Wand2 className="h-3.5 w-3.5 text-fuchsia-300" />
-              <span className="hidden md:inline">Prep Studio</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleUpdateSessionSettings({
+                    sessionMode: snapshot.campaign.sessionMode === 'in_person' ? 'remote' : 'in_person',
+                  })
+                }
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                  snapshot.campaign.sessionMode === 'in_person'
+                    ? 'border-violet-400/60 bg-violet-500/20 text-violet-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
+                }`}
+                title="Alterna modalità Remota / In Presenza"
+              >
+                <Radio className="h-3 w-3" />
+                <span>{snapshot.campaign.sessionMode === 'in_person' ? 'In Presenza' : 'Remota'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenTvView}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                  tvConnected
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                    : 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-200 hover:bg-fuchsia-500/20'
+                }`}
+                title="Apri Schermo TV Pubblico in una nuova scheda/monitor"
+              >
+                <Tv className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{tvConnected ? 'TV ON' : 'TV'}</span>
+              </button>
+
+              {tvOverlay && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    socketRef.current?.emit('tv:overlay_clear', { campaignId: session.campaignId })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                  title="Chiudi proiezione attiva sulla TV"
+                >
+                  <X className="h-3 w-3" /> In TV
+                </button>
+              )}
+
+              <button
+                onClick={() => setShowPrepStudio(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-2.5 py-1 text-xs font-semibold text-fuchsia-200 cursor-pointer"
+                title="Apri Prep Studio (Libro, Scaletta, Bestiario, Oggetti, FLUX Batch)"
+              >
+                <Wand2 className="h-3.5 w-3.5 text-fuchsia-300" />
+                <span className="hidden md:inline">Prep Studio</span>
+              </button>
+            </>
           )}
 
           <button
@@ -1153,6 +1884,17 @@ export function App() {
             audioSuggestion={audioSuggestion}
             generatingScene={generatingScene}
             generatingPortraitKey={generatingPortraitKey}
+            tvConnected={tvConnected}
+            channelVolumes={channelVolumes}
+            onChannelVolumesChange={(patch) => {
+              soundEngine.unlock();
+              soundEngine.setChannelVolumes(patch);
+              const updated = soundEngine.getChannelVolumes();
+              setChannelVolumes(updated);
+              if (patch.master !== undefined) setVolume(updated.master);
+            }}
+            onOpenTvView={handleOpenTvView}
+            onUpdateSessionSettings={handleUpdateSessionSettings}
             onSwitchLocation={async (locationId) => {
               setStageImageUrl(null);
               await fetch(`/api/campaigns/${session.campaignId}/locations/active`, {
@@ -1288,6 +2030,17 @@ export function App() {
               form.append('slot', slot);
               form.append('file', file);
               await fetch('/api/audio/upload', { method: 'POST', body: form });
+            }}
+            onDeleteAudio={async (category, slot) => {
+              await fetch(`/api/audio/${category}/${encodeURIComponent(slot)}`, { method: 'DELETE' });
+            }}
+            onSendSpatialCue={async (cue) => {
+              soundEngine.unlock();
+              await fetch(`/api/campaigns/${session.campaignId}/audio/spatial`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cue),
+              });
             }}
           />
         )}
@@ -1573,6 +2326,9 @@ export function App() {
         sttStatus={sttStatus}
         volume={volume}
         muted={muted}
+        inPersonGlobalAudioMuted={!globalAudioAllowed}
+        micLockedMode={micLockedMode}
+        micLevelDb={micLevelDb}
         onToggleMic={() => void handleToggleMic()}
         onChangeMicMode={(m) => {
           setMicMode(m);
@@ -1587,6 +2343,7 @@ export function App() {
         onVolumeChange={(v) => {
           setVolume(v);
           soundEngine.setVolume(v);
+          setChannelVolumes(soundEngine.getChannelVolumes());
         }}
         onToggleMute={() => {
           const next = !muted;
@@ -1594,6 +2351,8 @@ export function App() {
           soundEngine.setMuted(next);
         }}
       />
+        </>
+      )}
 
       {/* Modals */}
       {editorTarget && (
@@ -1699,6 +2458,7 @@ export function App() {
           onGenerateVisual={session.role === 'dm' ? handleGenerateEntityVisual : undefined}
           onAddToScene={session.role === 'dm' ? handleAddActorToScene : undefined}
           onEditEntity={session.role === 'dm' ? (t) => setEditorTarget(t) : undefined}
+          onProjectToTv={session.role === 'dm' ? handleProjectToTv : undefined}
           onClose={() => setInspectRef(null)}
         />
       )}

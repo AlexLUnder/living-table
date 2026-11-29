@@ -11,6 +11,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Tv,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -279,6 +280,17 @@ export const Lobby: React.FC<LobbyProps> = ({
                 <span>→</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => onJoin('tv', null)}
+              className="mt-3 flex items-center justify-between rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-200 cursor-pointer"
+              title="Apri vista pubblica a schermo intero per TV / proiettore (senza segreti DM)"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Tv className="h-4 w-4" /> Apri Schermo TV (Proiezione Pubblica)
+              </span>
+              <span>→</span>
+            </button>
           </div>
 
           {/* Cards Giocatori */}

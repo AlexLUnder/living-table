@@ -19,6 +19,7 @@ import type {
   EntityRelation,
   ExtractedDocImage,
   HistoryInfo,
+  InPersonMicMode,
   Location,
   MapToken,
   Npc,
@@ -30,12 +31,14 @@ import type {
   Role,
   SacredRail,
   SceneActor,
+  SessionMode,
   SessionPlanBeat,
   SessionRecap,
   SourceChunk,
   SourceDocument,
   SpellSlotLevel,
   StageMode,
+  TableAudioOutput,
   ThreadUpdateProposal,
   WorldGraphState,
 } from './types.js';
@@ -318,6 +321,10 @@ ensureColumn(
   'world_graph_json',
   'TEXT NOT NULL DEFAULT \'{"positions":{},"notes":[],"groups":[]}\''
 );
+ensureColumn('campaigns', 'session_mode', "TEXT NOT NULL DEFAULT 'remote'");
+ensureColumn('campaigns', 'table_audio_output', "TEXT NOT NULL DEFAULT 'tv'");
+ensureColumn('campaigns', 'in_person_mic_mode', "TEXT NOT NULL DEFAULT 'multi_db'");
+ensureColumn('campaigns', 'secondary_ambience', "TEXT NOT NULL DEFAULT 'none'");
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -358,6 +365,16 @@ function mapCampaign(r: Row, includeSecrets = false): Campaign {
     audioMode: (r.audio_mode as AudioMode) ?? 'auto',
     currentMusic: (r.current_music as AudioMusic) ?? 'tavern',
     currentAmbience: (r.current_ambience as AudioAmbience) ?? 'fireplace',
+    secondaryAmbience: (r.secondary_ambience as AudioAmbience) ?? 'none',
+    sessionMode: ((r.session_mode as SessionMode) === 'in_person' ? 'in_person' : 'remote'),
+    tableAudioOutput:
+      r.table_audio_output === 'dm' || r.table_audio_output === 'all'
+        ? (r.table_audio_output as TableAudioOutput)
+        : 'tv',
+    inPersonMicMode:
+      r.in_person_mic_mode === 'ptt_only' || r.in_person_mic_mode === 'single_table'
+        ? (r.in_person_mic_mode as InPersonMicMode)
+        : 'multi_db',
     currentSessionNumber: Number(r.current_session_number ?? 1),
     combatActive: Boolean(r.combat_active),
     combatRound: Number(r.combat_round ?? 1),
@@ -1141,7 +1158,12 @@ export function updateTension(campaignId: number, value: number, isDelta = false
 
 export function updateCampaignAudio(
   campaignId: number,
-  patch: { mode?: AudioMode; music?: AudioMusic; ambience?: AudioAmbience }
+  patch: {
+    mode?: AudioMode;
+    music?: AudioMusic;
+    ambience?: AudioAmbience;
+    secondaryAmbience?: AudioAmbience;
+  }
 ): Campaign | null {
   const camp = getCampaign(campaignId);
   if (!camp) return null;
@@ -1149,9 +1171,41 @@ export function updateCampaignAudio(
     `UPDATE campaigns
      SET audio_mode = COALESCE(?, audio_mode),
          current_music = COALESCE(?, current_music),
-         current_ambience = COALESCE(?, current_ambience)
+         current_ambience = COALESCE(?, current_ambience),
+         secondary_ambience = COALESCE(?, secondary_ambience)
      WHERE id = ?`
-  ).run(patch.mode ?? null, patch.music ?? null, patch.ambience ?? null, campaignId);
+  ).run(
+    patch.mode ?? null,
+    patch.music ?? null,
+    patch.ambience ?? null,
+    patch.secondaryAmbience ?? null,
+    campaignId
+  );
+  return getCampaign(campaignId);
+}
+
+export function updateCampaignSessionSettings(
+  campaignId: number,
+  patch: {
+    sessionMode?: SessionMode;
+    tableAudioOutput?: TableAudioOutput;
+    inPersonMicMode?: InPersonMicMode;
+  }
+): Campaign | null {
+  const camp = getCampaign(campaignId);
+  if (!camp) return null;
+  db.prepare(
+    `UPDATE campaigns
+     SET session_mode = COALESCE(?, session_mode),
+         table_audio_output = COALESCE(?, table_audio_output),
+         in_person_mic_mode = COALESCE(?, in_person_mic_mode)
+     WHERE id = ?`
+  ).run(
+    patch.sessionMode ?? null,
+    patch.tableAudioOutput ?? null,
+    patch.inPersonMicMode ?? null,
+    campaignId
+  );
   return getCampaign(campaignId);
 }
 

@@ -1,7 +1,14 @@
+import crypto from 'node:crypto';
 import { getCampaignSnapshot } from '../db.js';
 import type { PrepExtractionBundle } from '../types.js';
 import { chatJson, OllamaOfflineError } from './ollamaClient.js';
 import { gpuArbiter } from './gpuArbiter.js';
+
+export function computeChapterExtractionSeed(chapterTitle: string, text: string): number {
+  const normalized = `${chapterTitle.trim()}\n${text.slice(0, 6500).trim()}`;
+  const hash = crypto.createHash('sha256').update(normalized).digest();
+  return (hash.readUInt32BE(0) & 0x7fffffff) || 1;
+}
 
 function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionBundle {
   const sentences = text
@@ -137,16 +144,17 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
     { "title": "Titolo scena scaletta in ${targetLanguage}", "summary": "Cosa succede in questa scena in ${targetLanguage}", "locationName": "Nome luogo collegato", "monsterNames": ["Nome Creatura"], "itemNames": ["Nome Oggetto/Indizio"], "dmNotes": "Consigli per il DM in ${targetLanguage}" }
   ]
 }
-Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (max 4 elementi per lista).`;
+Estrai in modo deterministico, completo e ordinato per importanza tutti i luoghi, NPC, mostri, oggetti/indizi, fili narrativi e scene realmente nominati nel testo (fino a 6 elementi per lista), senza omettere entità principali.`;
 
   try {
+    const extractionSeed = computeChapterExtractionSeed(chapterTitle, text);
     const res = await gpuArbiter.runHeavyLlm(
       () =>
         chatJson<PrepExtractionBundle>(
           'heavy',
           systemPrompt,
           `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
-          PREP_TIMEOUTS
+          { ...PREP_TIMEOUTS, temperature: 0, seed: extractionSeed }
         ),
       { priority: 'low' }
     );
@@ -191,13 +199,14 @@ Rispondi SOLO in JSON valido con esattamente queste chiavi:
 }`;
 
   try {
+    const translationSeed = computeChapterExtractionSeed(chapterTitle, text);
     const res = await gpuArbiter.runHeavyLlm(
       () =>
         chatJson<{ translatedTitle?: string; translatedText?: string }>(
           'heavy',
           systemPrompt,
           `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`,
-          PREP_TIMEOUTS
+          { ...PREP_TIMEOUTS, temperature: 0, seed: translationSeed }
         ),
       { priority: 'low' }
     );

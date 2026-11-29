@@ -36,6 +36,7 @@ interface PlayerDrawerProps {
   onToggleInspiration: (characterId: number, inspiration: boolean) => void;
   onUpdateSpellSlots: (characterId: number, spellSlots: Record<string, SpellSlotLevel>) => void;
   onRest: (characterId: number, kind: 'short' | 'long') => void;
+  mobileSection?: 'sheet' | 'log' | 'diary';
 }
 
 function abilityMod(score: number): string {
@@ -55,8 +56,10 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
   onToggleInspiration,
   onUpdateSpellSlots,
   onRest,
+  mobileSection,
 }) => {
   const [tab, setTab] = useState<'sheet' | 'diary' | 'log'>('log');
+  const effectiveTab = mobileSection ?? tab;
   const heroImg = character?.referenceImagePath || character?.fullBodyImageUrl || null;
   const sheetHeroImg = character?.fullBodyImageUrl || character?.referenceImagePath || null;
   const visibleItems = campaignItems.filter(
@@ -64,8 +67,14 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
   );
 
   return (
-    <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800">
-      {character && (
+    <aside
+      className={
+        mobileSection
+          ? 'grimoire-panel w-full flex-1 min-h-0 flex flex-col'
+          : 'grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800'
+      }
+    >
+      {character && !mobileSection && (
         <div className="border-b border-slate-800/90 bg-gradient-to-r from-slate-950 via-slate-900/90 to-slate-950 p-3">
           <div className="flex items-center gap-3">
             <button
@@ -119,33 +128,35 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
-        {[
-          { id: 'log', label: 'Tavolo', icon: MessageSquare },
-          { id: 'sheet', label: 'Scheda PG', icon: User },
-          { id: 'diary', label: 'Diario', icon: BookOpen },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id as typeof tab)}
-              className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
-                active
-                  ? 'border-sky-400 text-sky-300 bg-slate-950/50'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      {!mobileSection && (
+        <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
+          {[
+            { id: 'log', label: 'Tavolo', icon: MessageSquare },
+            { id: 'sheet', label: 'Scheda PG', icon: User },
+            { id: 'diary', label: 'Diario', icon: BookOpen },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = effectiveTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id as typeof tab)}
+                className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
+                  active
+                    ? 'border-sky-400 text-sky-300 bg-slate-950/50'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {tab === 'log' && (
+        {effectiveTab === 'log' && (
           <div className="space-y-2">
             {messages.map((m) => {
               const isWhisper = Boolean(m.metadata?.isWhisper);
@@ -182,7 +193,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
           </div>
         )}
 
-        {tab === 'sheet' && character && (
+        {effectiveTab === 'sheet' && character && (
           <div className="space-y-4">
             {sheetHeroImg && (
               <button
@@ -436,7 +447,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
           </div>
         )}
 
-        {tab === 'diary' && (
+        {effectiveTab === 'diary' && (
           <div className="space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
               Diario della Campagna

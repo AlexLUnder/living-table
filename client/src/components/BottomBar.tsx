@@ -11,6 +11,9 @@ interface BottomBarProps {
   sttStatus: string | null;
   volume: number;
   muted: boolean;
+  inPersonGlobalAudioMuted?: boolean;
+  micLockedMode?: 'ptt_only' | 'single_table' | null;
+  micLevelDb?: number | null;
   onToggleMic: () => void;
   onChangeMicMode: (m: 'vad' | 'ptt') => void;
   onPttDown: () => void;
@@ -28,6 +31,9 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   sttStatus,
   volume,
   muted,
+  inPersonGlobalAudioMuted,
+  micLockedMode,
+  micLevelDb,
   onToggleMic,
   onChangeMicMode,
   onPttDown,
@@ -45,43 +51,77 @@ export const BottomBar: React.FC<BottomBarProps> = ({
     setInput('');
   };
 
+  const singleTableBlocked = role === 'player' && micLockedMode === 'single_table';
+  const pttForced = role === 'player' && micLockedMode === 'ptt_only';
+
   return (
     <footer className="border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 flex flex-wrap items-center gap-3">
       {/* Voice Controls */}
       <div className="flex items-center gap-1.5">
         <button
           onClick={onToggleMic}
-          className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+          disabled={singleTableBlocked}
+          className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
             micActive
               ? isSpeaking
                 ? 'border-amber-400 bg-amber-500/20 text-amber-200 speaking-ring'
                 : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
               : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600'
           }`}
-          title="Attiva/Disattiva microfono per trascrizione STT"
+          title={
+            singleTableBlocked
+              ? 'Microfoni giocatori disattivati (modalità Mic unico tavolo)'
+              : 'Attiva/Disattiva microfono per trascrizione STT'
+          }
         >
           {micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-          {micActive ? (isSpeaking ? 'Parli...' : 'Mic ON') : 'Mic OFF'}
+          {singleTableBlocked
+            ? 'Mic Tavolo'
+            : micActive
+              ? isSpeaking
+                ? 'Parli...'
+                : 'Mic ON'
+              : 'Mic OFF'}
         </button>
 
-        <select
-          value={micMode}
-          onChange={(e) => onChangeMicMode(e.target.value as 'vad' | 'ptt')}
-          className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-[11px] text-slate-300 focus:outline-none"
-        >
-          <option value="vad">VAD Auto</option>
-          <option value="ptt">Push-to-Talk</option>
-        </select>
+        {!singleTableBlocked && (
+          <select
+            value={pttForced ? 'ptt' : micMode}
+            disabled={pttForced}
+            onChange={(e) => onChangeMicMode(e.target.value as 'vad' | 'ptt')}
+            className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-[11px] text-slate-300 focus:outline-none disabled:opacity-60"
+            title={pttForced ? 'In presenza è attivo Solo Push-to-Talk' : 'Modalità microfono'}
+          >
+            {!pttForced && <option value="vad">VAD Auto</option>}
+            <option value="ptt">Push-to-Talk</option>
+          </select>
+        )}
 
-        {micActive && micMode === 'ptt' && (
+        {micActive && (micMode === 'ptt' || pttForced) && !singleTableBlocked && (
           <button
+            type="button"
             onMouseDown={onPttDown}
             onMouseUp={onPttUp}
             onMouseLeave={onPttUp}
-            className="rounded-lg bg-amber-500/25 border border-amber-400/50 px-2.5 py-2 text-[11px] font-bold text-amber-200 active:bg-amber-500 active:text-slate-950 cursor-pointer"
+            onTouchStart={(e) => {
+              e.preventDefault();
+              onPttDown();
+            }}
+            onTouchEnd={(e) => {
+              e.preventDefault();
+              onPttUp();
+            }}
+            onTouchCancel={onPttUp}
+            className="rounded-lg bg-amber-500/25 border border-amber-400/50 px-2.5 py-2 text-[11px] font-bold text-amber-200 active:bg-amber-500 active:text-slate-950 cursor-pointer select-none"
           >
             Tieni premuto
           </button>
+        )}
+
+        {micActive && micLevelDb !== null && micLevelDb !== undefined && (
+          <span className="hidden xl:inline font-mono text-[10px] text-slate-400">
+            {micLevelDb} dB
+          </span>
         )}
 
         {sttStatus && <span className="text-[11px] text-slate-400 max-w-[160px] truncate">{sttStatus}</span>}
@@ -124,6 +164,14 @@ export const BottomBar: React.FC<BottomBarProps> = ({
 
       {/* Local Mixer Volume */}
       <div className="flex items-center gap-2">
+        {inPersonGlobalAudioMuted && (
+          <span
+            className="hidden sm:inline-flex items-center rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200"
+            title="In presenza musica e ambiente suonano sulla TV; gli effetti 3D diretti suonano sul tuo dispositivo"
+          >
+            Audio TV • 3D OK
+          </span>
+        )}
         <button
           onClick={onToggleMute}
           className="rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-300 hover:text-amber-300 cursor-pointer"

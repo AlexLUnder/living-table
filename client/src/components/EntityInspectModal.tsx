@@ -8,12 +8,13 @@ import {
   Shield,
   Skull,
   Sparkles,
+  Tv,
   User,
   UserPlus,
   Wand2,
   X,
 } from 'lucide-react';
-import type { CampaignItem, CampaignMonster, Character, Npc, Role } from '../types';
+import type { CampaignItem, CampaignMonster, Character, Npc, Role, TvDisplayOverlay } from '../types';
 
 export type InspectTarget =
   | { kind: 'pc'; data: Character }
@@ -32,6 +33,7 @@ interface EntityInspectModalProps {
   ) => Promise<void>;
   onAddToScene?: (entityType: 'pc' | 'npc' | 'monster', entityId: number) => void;
   onEditEntity?: (target: { kind: 'pc'; data: Character } | { kind: 'npc'; data: Npc }) => void;
+  onProjectToTv?: (overlay: TvDisplayOverlay) => void;
   onClose: () => void;
 }
 
@@ -47,6 +49,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
   onGenerateVisual,
   onAddToScene,
   onEditEntity,
+  onProjectToTv,
   onClose,
 }) => {
   const [viewVariant, setViewVariant] = useState<'portrait' | 'standee'>('portrait');
@@ -511,7 +514,35 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeImageUrl && onProjectToTv && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onProjectToTv({
+                      kind: target.kind === 'item' ? 'handout' : 'entity',
+                      title,
+                      subtitle,
+                      description:
+                        target.kind === 'item'
+                          ? target.data.description
+                          : target.kind === 'npc'
+                            ? target.data.personality
+                            : target.kind === 'monster'
+                              ? `${target.data.attacks}`
+                              : target.data.traits,
+                      imageUrl: activeImageUrl,
+                      ts: Date.now(),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 px-3 py-1.5 font-semibold text-fuchsia-200 cursor-pointer"
+                  title="Mostra immagine e dettagli pubblici sulla TV di sala"
+                >
+                  <Tv className="h-3.5 w-3.5" />
+                  Proietta in TV
+                </button>
+              )}
+
               {target.kind !== 'item' && onAddToScene && (
                 <button
                   type="button"

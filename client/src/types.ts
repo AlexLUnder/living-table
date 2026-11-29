@@ -1,7 +1,33 @@
-export type Role = 'dm' | 'player';
+export type Role = 'dm' | 'player' | 'tv';
+export type SessionMode = 'remote' | 'in_person';
+export type TableAudioOutput = 'tv' | 'dm' | 'all';
+export type InPersonMicMode = 'multi_db' | 'ptt_only' | 'single_table';
 
-export type AudioMusic = 'calm' | 'tavern' | 'mystery' | 'tension' | 'combat' | 'boss' | 'sad';
-export type AudioAmbience = 'none' | 'rain' | 'fireplace' | 'forest_night' | 'dungeon_drips' | 'crowd' | 'wind';
+export type AudioMusic =
+  | 'calm'
+  | 'tavern'
+  | 'mystery'
+  | 'tension'
+  | 'combat'
+  | 'boss'
+  | 'sad'
+  | 'stealth'
+  | 'victory'
+  | 'village'
+  | 'dungeon';
+export type AudioAmbience =
+  | 'none'
+  | 'rain'
+  | 'fireplace'
+  | 'forest_night'
+  | 'dungeon_drips'
+  | 'crowd'
+  | 'wind'
+  | 'storm'
+  | 'tavern_murmur'
+  | 'sea_waves'
+  | 'cave_echo'
+  | 'market';
 export type AudioSfx =
   | 'sword_clash'
   | 'thunder'
@@ -10,16 +36,56 @@ export type AudioSfx =
   | 'dice_fumble'
   | 'heartbeat'
   | 'magic_cast'
-  | 'blind_drop';
+  | 'blind_drop'
+  | 'footsteps'
+  | 'whisper_eerie'
+  | 'arrow_shot'
+  | 'fireball'
+  | 'monster_roar'
+  | 'coins'
+  | 'bell_toll'
+  | 'evil_laugh'
+  | 'horn_war'
+  | 'glass_break';
 
 export type AudioMode = 'auto' | 'suggest' | 'manual';
 export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'queued' | 'external_busy' | 'offline';
 export type StageMode = 'scene' | 'map';
 
+export interface SpatialAudioCue {
+  id: string;
+  campaignId: number;
+  kind: 'sfx' | 'ambience_burst' | 'tts';
+  sfx?: AudioSfx;
+  ambience?: AudioAmbience;
+  durationMs?: number;
+  ttsText?: string;
+  speakerName?: string;
+  voiceId?: string;
+  ttsEvent?: TtsPlayEvent;
+  targetCharacterIds: number[];
+  playOnTv: boolean;
+  tvVolume: number;
+  targetVolume: number;
+  pan?: number;
+  label?: string;
+  effectiveVolume?: number;
+}
+
+export interface TvDisplayOverlay {
+  kind: 'image' | 'entity' | 'handout';
+  title: string;
+  subtitle?: string;
+  description?: string;
+  imageUrl: string;
+  ts: number;
+}
+
 export interface AudioState {
   mode: AudioMode;
   music: AudioMusic;
   ambience: AudioAmbience;
+  secondaryAmbience?: AudioAmbience;
   sfx?: AudioSfx;
   reason?: string;
 }
@@ -70,6 +136,10 @@ export interface Campaign {
   audioMode: AudioMode;
   currentMusic: AudioMusic;
   currentAmbience: AudioAmbience;
+  secondaryAmbience?: AudioAmbience;
+  sessionMode: SessionMode;
+  tableAudioOutput: TableAudioOutput;
+  inPersonMicMode: InPersonMicMode;
   currentSessionNumber: number;
   combatActive: boolean;
   combatRound: number;
