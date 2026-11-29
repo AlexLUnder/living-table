@@ -41,6 +41,7 @@ import type {
   TableAudioOutput,
 } from '../types';
 import type { InspectTarget } from './EntityInspectModal';
+import { translate, useI18n, type TKey } from '../i18n';
 
 interface WorldSidebarProps {
   snapshot: CampaignSnapshot;
@@ -123,40 +124,41 @@ const AMBIENCES: AudioAmbience[] = [
   'sea_waves',
   'wind',
 ];
-const SFXS: Array<{ id: AudioSfx; label: string }> = [
-  { id: 'thunder', label: 'Tuono' },
-  { id: 'door_creak', label: 'Porta' },
-  { id: 'sword_clash', label: 'Lame' },
-  { id: 'arrow_shot', label: 'Freccia' },
-  { id: 'fireball', label: 'Esplosione' },
-  { id: 'magic_cast', label: 'Magia' },
-  { id: 'monster_roar', label: 'Ruggito' },
-  { id: 'footsteps', label: 'Passi' },
-  { id: 'whisper_eerie', label: 'Sussurro' },
-  { id: 'heartbeat', label: 'Battito' },
-  { id: 'bell_toll', label: 'Campana' },
-  { id: 'coins', label: 'Monete' },
-  { id: 'glass_break', label: 'Vetri' },
-  { id: 'horn_war', label: 'Corno' },
-  { id: 'evil_laugh', label: 'Risata' },
-  { id: 'blind_drop', label: 'Colpo' },
+// Display labels: i18n keys `worldSidebar.sfx.<id>`.
+const SFXS: AudioSfx[] = [
+  'thunder',
+  'door_creak',
+  'sword_clash',
+  'arrow_shot',
+  'fireball',
+  'magic_cast',
+  'monster_roar',
+  'footsteps',
+  'whisper_eerie',
+  'heartbeat',
+  'bell_toll',
+  'coins',
+  'glass_break',
+  'horn_war',
+  'evil_laugh',
+  'blind_drop',
 ];
 
-const STYLE_PRESETS: Array<{ label: string; prompt: string }> = [
+const STYLE_PRESETS: Array<{ labelKey: TKey; prompt: string }> = [
   {
-    label: 'High Fantasy Luminoso',
+    labelKey: 'worldSidebar.stylePresetHighFantasy',
     prompt: 'vibrant high fantasy digital painting, warm golden sunlight, clear details, painterly brushwork',
   },
   {
-    label: 'Dark Gotico',
+    labelKey: 'worldSidebar.stylePresetDarkGothic',
     prompt: 'dark fantasy oil painting, moody chiaroscuro candlelight, gritty medieval gothic atmosphere, rich textures',
   },
   {
-    label: 'Acquerello Epico',
+    labelKey: 'worldSidebar.stylePresetWatercolor',
     prompt: 'epic fantasy watercolor and ink illustration, airy lighting, hand-painted storybook style, clean linework',
   },
   {
-    label: 'Cinematografico',
+    labelKey: 'worldSidebar.stylePresetCinematic',
     prompt: 'cinematic fantasy concept art, dramatic volumetric lighting, sharp depth, realistic materials',
   },
 ];
@@ -199,6 +201,9 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   onDeleteAudio,
   onSendSpatialCue,
 }) => {
+  const { t, tOr } = useI18n();
+  // Text written into game data or sent to players follows the campaign language.
+  const campaignLang = snapshot.campaign.language ?? 'it';
   const [tab, setTab] = useState<'scene' | 'graph' | 'audio' | 'log'>('scene');
   const [threadTitle, setThreadTitle] = useState('');
   const [threadDesc, setThreadDesc] = useState('');
@@ -240,8 +245,8 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
   const [showPcForm, setShowPcForm] = useState(false);
   const [pcName, setPcName] = useState('');
-  const [pcRace, setPcRace] = useState('Elfo');
-  const [pcClass, setPcClass] = useState('Ranger');
+  const [pcRace, setPcRace] = useState(() => translate(campaignLang, 'worldSidebar.defaultPcRace'));
+  const [pcClass, setPcClass] = useState(() => translate(campaignLang, 'worldSidebar.defaultPcClass'));
 
   const handleCreateThread = (e: React.FormEvent) => {
     e.preventDefault();
@@ -266,17 +271,17 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
     <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-r border-slate-800">
       <div className="grid grid-cols-4 border-b border-slate-800 text-[11px] font-semibold">
         {[
-          { id: 'scene', label: 'Scena', icon: Users },
-          { id: 'graph', label: 'World', icon: BookOpen },
-          { id: 'audio', label: 'Audio', icon: Music },
-          { id: 'log', label: 'Log', icon: MessageSquare },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
+          { id: 'scene', label: t('worldSidebar.tabScene'), icon: Users },
+          { id: 'graph', label: t('worldSidebar.tabWorld'), icon: BookOpen },
+          { id: 'audio', label: t('worldSidebar.tabAudio'), icon: Music },
+          { id: 'log', label: t('worldSidebar.tabLog'), icon: MessageSquare },
+        ].map((tabItem) => {
+          const Icon = tabItem.icon;
+          const active = tab === tabItem.id;
           return (
             <button
-              key={t.id}
-              onClick={() => setTab(t.id as typeof tab)}
+              key={tabItem.id}
+              onClick={() => setTab(tabItem.id as typeof tab)}
               className={`flex items-center justify-center gap-1 py-3 border-b-2 transition cursor-pointer ${
                 active
                   ? 'border-amber-400 text-amber-300 bg-slate-950/50'
@@ -284,7 +289,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
-              {t.label}
+              {tabItem.label}
             </button>
           );
         })}
@@ -300,9 +305,9 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 className="w-full flex items-center justify-between text-xs font-bold text-slate-200 cursor-pointer"
               >
                 <span className="flex items-center gap-1.5 text-amber-300">
-                  <Palette className="h-3.5 w-3.5" /> Stile FLUX & LoRA
+                  <Palette className="h-3.5 w-3.5" /> {t('worldSidebar.styleBox')}
                 </span>
-                <span className="text-[10px] text-slate-400">{showStyleBox ? 'Chiudi' : 'Modifica'}</span>
+                <span className="text-[10px] text-slate-400">{showStyleBox ? t('common.close') : t('common.edit')}</span>
               </button>
 
               {showStyleBox && (
@@ -310,12 +315,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   <div className="flex flex-wrap gap-1">
                     {STYLE_PRESETS.map((p) => (
                       <button
-                        key={p.label}
+                        key={p.labelKey}
                         type="button"
                         onClick={() => setStylePrompt(p.prompt)}
                         className="rounded bg-slate-800 hover:bg-slate-700 px-2 py-0.5 text-[10px] text-slate-200 cursor-pointer"
                       >
-                        {p.label}
+                        {t(p.labelKey)}
                       </button>
                     ))}
                   </div>
@@ -323,14 +328,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     rows={2}
                     value={stylePrompt}
                     onChange={(e) => setStylePrompt(e.target.value)}
-                    placeholder="Style prompt globale..."
+                    placeholder={t('worldSidebar.stylePromptPlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 p-2 text-[11px] text-slate-100"
                   />
                   <div className="flex gap-1.5">
                     <input
                       value={loraName}
                       onChange={(e) => setLoraName(e.target.value)}
-                      placeholder="LoRA (vuoto = disattivata)"
+                      placeholder={t('worldSidebar.loraPlaceholder')}
                       className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
                     />
                     <button
@@ -338,7 +343,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       onClick={() => setLoraName('')}
                       className="rounded-lg border border-slate-700 px-2 py-1 text-[10px] text-slate-300 hover:text-white cursor-pointer"
                     >
-                      Nessuna
+                      {t('worldSidebar.loraNone')}
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -347,7 +352,11 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       type="password"
                       value={dmPinInput}
                       onChange={(e) => setDmPinInput(e.target.value)}
-                      placeholder={snapshot.campaign.hasDmPin ? 'Nuovo PIN DM (lascia vuoto per tenere)' : 'Imposta PIN DM (opzionale)'}
+                      placeholder={
+                        snapshot.campaign.hasDmPin
+                          ? t('worldSidebar.newDmPinPlaceholder')
+                          : t('worldSidebar.setDmPinPlaceholder')
+                      }
                       className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
                     />
                   </div>
@@ -356,7 +365,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       onClick={() => onUpdateStyle(stylePrompt, loraName, dmPinInput.trim() ? dmPinInput.trim() : undefined)}
                       className="flex-1 rounded-lg bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 py-1.5 text-[11px] font-semibold text-amber-200 cursor-pointer"
                     >
-                      Salva Stile &amp; PIN
+                      {t('worldSidebar.saveStyleAndPin')}
                     </button>
                     {snapshot.campaign.hasDmPin && (
                       <button
@@ -366,9 +375,9 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                           onUpdateStyle(stylePrompt, loraName, '');
                         }}
                         className="rounded-lg border border-slate-700 px-2 py-1 text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
-                        title="Rimuovi PIN DM"
+                        title={t('worldSidebar.removeDmPinTitle')}
                       >
-                        Togli PIN
+                        {t('worldSidebar.removeDmPin')}
                       </button>
                     )}
                   </div>
@@ -380,13 +389,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-1">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-amber-400" /> Luoghi
+                  <MapPin className="h-3.5 w-3.5 text-amber-400" /> {t('worldSidebar.locations')}
                 </h3>
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => setShowLocForm((v) => !v)}
                     className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
-                    title="Nuovo luogo"
+                    title={t('worldSidebar.newLocationTitle')}
                   >
                     <Plus className="h-3 w-3" />
                   </button>
@@ -400,7 +409,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     ) : (
                       <ImagePlus className="h-3 w-3" />
                     )}
-                    Genera Scena
+                    {t('worldSidebar.generateScene')}
                   </button>
                 </div>
               </div>
@@ -410,13 +419,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   <input
                     value={locName}
                     onChange={(e) => setLocName(e.target.value)}
-                    placeholder="Nome luogo..."
+                    placeholder={t('worldSidebar.locationNamePlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <input
                     value={locDesc}
                     onChange={(e) => setLocDesc(e.target.value)}
-                    placeholder="Descrizione atmosferica..."
+                    placeholder={t('worldSidebar.locationDescPlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <button
@@ -429,7 +438,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     }}
                     className="w-full rounded-lg bg-sky-600 hover:bg-sky-500 py-1 font-semibold text-white cursor-pointer"
                   >
-                    Aggiungi Luogo
+                    {t('worldSidebar.addLocation')}
                   </button>
                 </div>
               )}
@@ -463,12 +472,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                           <span className="text-xs font-bold text-slate-100 truncate">{loc.name}</span>
                           {isLive && (
                             <span className="shrink-0 rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0.2 text-[9px] font-bold text-emerald-300">
-                              LIVE
+                              {t('worldSidebar.liveBadge')}
                             </span>
                           )}
                           {isViewing && !isLive && (
                             <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/40 px-1 py-0.2 text-[9px] font-bold text-amber-200">
-                              ANTEPRIMA
+                              {t('worldSidebar.previewBadge')}
                             </span>
                           )}
                         </div>
@@ -480,20 +489,20 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                             type="button"
                             onClick={() => onPublishLocationLive(loc.id)}
                             className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 cursor-pointer"
-                            title="Manda questo luogo Live a giocatori e TV"
+                            title={t('worldSidebar.publishLiveTitle')}
                           >
-                            <Radio className="h-2.5 w-2.5" /> Live
+                            <Radio className="h-2.5 w-2.5" /> {t('worldSidebar.publishLive')}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => {
-                            if (window.confirm(`Eliminare il luogo "${loc.name}"?`)) {
+                            if (window.confirm(t('worldSidebar.deleteLocationConfirm', { name: loc.name }))) {
                               onDeleteLocation(loc.id);
                             }
                           }}
                           className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
-                          title="Elimina luogo"
+                          title={t('worldSidebar.deleteLocationTitle')}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -508,7 +517,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Party PG ({snapshot.characters.length})
+                  {t('worldSidebar.partyPcs', { count: snapshot.characters.length })}
                 </h3>
                 <button
                   onClick={() => {
@@ -517,7 +526,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer"
                 >
-                  <UserPlus className="h-3 w-3" /> Nuovo PG
+                  <UserPlus className="h-3 w-3" /> {t('worldSidebar.newPc')}
                 </button>
               </div>
 
@@ -526,20 +535,20 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   <input
                     value={pcName}
                     onChange={(e) => setPcName(e.target.value)}
-                    placeholder="Nome PG..."
+                    placeholder={t('worldSidebar.pcNamePlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <div className="flex gap-1.5">
                     <input
                       value={pcRace}
                       onChange={(e) => setPcRace(e.target.value)}
-                      placeholder="Razza"
+                      placeholder={t('worldSidebar.racePlaceholder')}
                       className="w-1/2 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                     />
                     <input
                       value={pcClass}
                       onChange={(e) => setPcClass(e.target.value)}
-                      placeholder="Classe"
+                      placeholder={t('worldSidebar.classPlaceholder')}
                       className="w-1/2 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                     />
                   </div>
@@ -558,7 +567,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     }}
                     className="w-full rounded-lg bg-sky-600 hover:bg-sky-500 py-1 font-semibold text-white cursor-pointer"
                   >
-                    Crea PG
+                    {t('worldSidebar.createPc')}
                   </button>
                 </div>
               )}
@@ -573,7 +582,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       type="button"
                       onClick={() => onInspectEntity({ kind: 'pc', data: pc })}
                       className="flex items-center gap-2 min-w-0 text-left hover:opacity-90 cursor-pointer"
-                      title="Vedi immagine e scheda completa"
+                      title={t('worldSidebar.viewImageAndSheetTitle')}
                     >
                       {pc.referenceImagePath ? (
                         <img
@@ -595,14 +604,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       <button
                         onClick={() => onInspectEntity({ kind: 'pc', data: pc })}
                         className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
-                        title="Vedi scheda e immagine"
+                        title={t('worldSidebar.viewSheetAndImageTitle')}
                       >
                         <Eye className="h-3 w-3" />
                       </button>
                       <button
                         onClick={() => onEditCharacter(pc)}
                         className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"
-                        title="Modifica Scheda PG"
+                        title={t('worldSidebar.editPcSheetTitle')}
                       >
                         <Edit3 className="h-3 w-3" />
                       </button>
@@ -610,14 +619,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         onClick={() => onGeneratePortrait('pc', pc.id)}
                         disabled={generatingPortraitKey === `pc-${pc.id}`}
                         className="rounded bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[10px] text-amber-300 cursor-pointer disabled:opacity-50"
-                        title="Genera ritratto FLUX"
+                        title={t('worldSidebar.generatePortraitTitle')}
                       >
-                        {generatingPortraitKey === `pc-${pc.id}` ? '...' : 'Ritratto'}
+                        {generatingPortraitKey === `pc-${pc.id}` ? '...' : t('worldSidebar.portrait')}
                       </button>
                       <button
                         onClick={() => onDeleteCharacter(pc.id)}
                         className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
-                        title="Elimina PG"
+                        title={t('worldSidebar.deletePcTitle')}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -631,13 +640,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  NPC & Segreti (DM)
+                  {t('worldSidebar.npcsAndSecrets')}
                 </h3>
                 <button
                   onClick={() => setShowNpcForm((v) => !v)}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer"
                 >
-                  <Plus className="h-3 w-3" /> Nuovo NPC
+                  <Plus className="h-3 w-3" /> {t('worldSidebar.newNpc')}
                 </button>
               </div>
 
@@ -646,19 +655,19 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   <input
                     value={npcName}
                     onChange={(e) => setNpcName(e.target.value)}
-                    placeholder="Nome NPC..."
+                    placeholder={t('worldSidebar.npcNamePlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <input
                     value={npcRole}
                     onChange={(e) => setNpcRole(e.target.value)}
-                    placeholder="Ruolo (es. Mercante)..."
+                    placeholder={t('worldSidebar.npcRolePlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <input
                     value={npcSecret}
                     onChange={(e) => setNpcSecret(e.target.value)}
-                    placeholder="Segreto solo DM..."
+                    placeholder={t('worldSidebar.npcSecretPlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <button
@@ -667,7 +676,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       onCreateNpc({
                         name: npcName.trim(),
                         role: npcRole.trim(),
-                        personality: 'Prudente e attento.',
+                        personality: translate(campaignLang, 'worldSidebar.defaultNpcPersonality'),
                         secrets: npcSecret.trim(),
                       });
                       setNpcName('');
@@ -677,7 +686,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     }}
                     className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 py-1 font-semibold text-white cursor-pointer"
                   >
-                    Crea NPC
+                    {t('worldSidebar.createNpc')}
                   </button>
                 </div>
               )}
@@ -692,7 +701,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       type="button"
                       onClick={() => onInspectEntity({ kind: 'npc', data: npc })}
                       className="flex items-center gap-2 min-w-0 text-left hover:opacity-90 cursor-pointer"
-                      title="Vedi immagine e scheda NPC"
+                      title={t('worldSidebar.viewNpcTitle')}
                     >
                       {npc.referenceImagePath && (
                         <img
@@ -710,14 +719,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       <button
                         onClick={() => onInspectEntity({ kind: 'npc', data: npc })}
                         className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
-                        title="Vedi scheda e immagine"
+                        title={t('worldSidebar.viewSheetAndImageTitle')}
                       >
                         <Eye className="h-3 w-3" />
                       </button>
                       <button
                         onClick={() => onEditNpc(npc)}
                         className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"
-                        title="Modifica NPC e Voce TTS"
+                        title={t('worldSidebar.editNpcTitle')}
                       >
                         <Edit3 className="h-3 w-3" />
                       </button>
@@ -726,7 +735,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         disabled={generatingPortraitKey === `npc-${npc.id}`}
                         className="rounded bg-slate-800 hover:bg-slate-700 px-1.5 py-0.5 text-[10px] text-amber-300 cursor-pointer disabled:opacity-50"
                       >
-                        {generatingPortraitKey === `npc-${npc.id}` ? '...' : 'Ritratto'}
+                        {generatingPortraitKey === `npc-${npc.id}` ? '...' : t('worldSidebar.portrait')}
                       </button>
                       <button
                         onClick={() => onDeleteNpc(npc.id)}
@@ -739,7 +748,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   <p className="text-[11px] text-slate-300">{npc.personality}</p>
                   {npc.secrets && (
                     <div className="rounded-lg bg-amber-950/30 border border-amber-500/25 px-2.5 py-1.5 text-[11px] text-amber-200/90">
-                      <strong>Segreto:</strong> {npc.secrets}
+                      <strong>{t('worldSidebar.secretLabel')}</strong> {npc.secrets}
                     </div>
                   )}
                   <form
@@ -757,13 +766,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       onChange={(e) =>
                         setNpcSpeechById((prev) => ({ ...prev, [npc.id]: e.target.value }))
                       }
-                      placeholder={`Fai parlare ${npc.name.split(' ')[0]} (TTS)...`}
+                      placeholder={t('worldSidebar.npcSpeakPlaceholder', { name: npc.name.split(' ')[0] })}
                       className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500"
                     />
                     <button
                       type="submit"
                       className="rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 px-2 text-amber-300 cursor-pointer"
-                      title="Recita battuta al tavolo"
+                      title={t('worldSidebar.npcSpeakTitle')}
                     >
                       <Volume2 className="h-3 w-3" />
                     </button>
@@ -809,48 +818,48 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
           <>
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Fili Aperti (Carburante Director)
+                {t('worldSidebar.openThreads')}
               </h3>
-              {snapshot.plotThreads.map((t) => (
+              {snapshot.plotThreads.map((thread) => (
                 <div
-                  key={t.id}
+                  key={thread.id}
                   className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-200">{t.title}</span>
+                    <span className="text-xs font-bold text-amber-200">{thread.title}</span>
                     <div className="flex items-center gap-1 shrink-0">
                       <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
-                        Urg {t.urgency}/5
+                        {t('worldSidebar.urgencyShort', { urgency: thread.urgency })}
                       </span>
                       <button
                         type="button"
                         onClick={() => {
-                          if (window.confirm(`Eliminare il filo narrativo "${t.title}"?`)) {
-                            onDeletePlotThread(t.id);
+                          if (window.confirm(t('worldSidebar.deleteThreadConfirm', { title: thread.title }))) {
+                            onDeletePlotThread(thread.id);
                           }
                         }}
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
-                        title="Elimina filo narrativo"
+                        title={t('worldSidebar.deleteThreadTitle')}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">{t.description}</p>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">{thread.description}</p>
                 </div>
               ))}
               <form onSubmit={handleCreateThread} className="space-y-1.5 pt-1">
                 <input
                   value={threadTitle}
                   onChange={(e) => setThreadTitle(e.target.value)}
-                  placeholder="Nuovo filo narrativo..."
+                  placeholder={t('worldSidebar.newThreadPlaceholder')}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                 />
                 <div className="flex gap-1.5">
                   <input
                     value={threadDesc}
                     onChange={(e) => setThreadDesc(e.target.value)}
-                    placeholder="Dettagli..."
+                    placeholder={t('worldSidebar.threadDetailsPlaceholder')}
                     className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                   />
                   <button
@@ -865,7 +874,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
             <div className="space-y-2 pt-2 border-t border-slate-800">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Timeline Canonica ({snapshot.canonicalEvents.length})
+                {t('worldSidebar.canonicalTimeline', { count: snapshot.canonicalEvents.length })}
               </h3>
               <div className="space-y-1.5">
                 {snapshot.canonicalEvents.map((ev) => (
@@ -882,27 +891,27 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             <div className="space-y-2 pt-2 border-t border-slate-800">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  Taccuino Privato DM
+                  {t('worldSidebar.dmNotebook')}
                 </h3>
                 <a
                   href={`/api/campaigns/${snapshot.campaign.id}/export`}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 hover:border-amber-500/50 px-2 py-1 text-[10px] text-slate-200"
                 >
-                  <Download className="h-3 w-3 text-amber-400" /> Backup JSON
+                  <Download className="h-3 w-3 text-amber-400" /> {t('worldSidebar.backupJson')}
                 </a>
               </div>
               <textarea
                 rows={4}
                 value={dmNotes}
                 onChange={(e) => setDmNotes(e.target.value)}
-                placeholder="Appunti segreti del DM per la sessione..."
+                placeholder={t('worldSidebar.dmNotesPlaceholder')}
                 className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
               />
               <button
                 onClick={() => onSaveDmNotes(dmNotes)}
                 className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
               >
-                <Save className="h-3.5 w-3.5" /> Salva Appunti DM
+                <Save className="h-3.5 w-3.5" /> {t('worldSidebar.saveDmNotes')}
               </button>
             </div>
           </>
@@ -914,7 +923,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Radio className="h-3.5 w-3.5" /> Modalità Sessione
+                  <Radio className="h-3.5 w-3.5" /> {t('worldSidebar.sessionMode')}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -923,15 +932,15 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       : 'bg-slate-800 text-slate-400 border border-slate-700'
                   }`}
                 >
-                  <Tv className="h-3 w-3" /> {tvConnected ? 'TV ON' : 'TV OFF'}
+                  <Tv className="h-3 w-3" /> {tvConnected ? t('worldSidebar.tvOn') : t('worldSidebar.tvOff')}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    { id: 'remote', label: 'Remota (Online)' },
-                    { id: 'in_person', label: 'In Presenza (Tavolo)' },
+                    { id: 'remote', label: t('worldSidebar.modeRemote') },
+                    { id: 'in_person', label: t('worldSidebar.modeInPerson') },
                   ] as Array<{ id: SessionMode; label: string }>
                 ).map((modeItem) => (
                   <button
@@ -953,14 +962,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 <div className="space-y-2 pt-1.5 border-t border-slate-800/80 text-[11px]">
                   <div>
                     <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">
-                      Audio Globale del Tavolo (giocatori muti)
+                      {t('worldSidebar.tableAudio')}
                     </div>
                     <div className="grid grid-cols-3 gap-1">
                       {(
                         [
-                          { id: 'tv', label: 'Solo TV' },
-                          { id: 'dm', label: 'PC DM' },
-                          { id: 'all', label: 'TV + DM' },
+                          { id: 'tv', label: t('worldSidebar.outputTv') },
+                          { id: 'dm', label: t('worldSidebar.outputDm') },
+                          { id: 'all', label: t('worldSidebar.outputAll') },
                         ] as Array<{ id: TableAudioOutput; label: string }>
                       ).map((out) => (
                         <button
@@ -981,14 +990,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
                   <div>
                     <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
-                      <Mic className="h-3 w-3 text-emerald-400" /> Microfoni in Presenza
+                      <Mic className="h-3 w-3 text-emerald-400" /> {t('worldSidebar.inPersonMics')}
                     </div>
                     <div className="grid grid-cols-3 gap-1">
                       {(
                         [
-                          { id: 'multi_db', label: 'Multi-dB Auto' },
-                          { id: 'ptt_only', label: 'Solo PTT' },
-                          { id: 'single_table', label: 'Mic Tavolo' },
+                          { id: 'multi_db', label: t('worldSidebar.micMultiDb') },
+                          { id: 'ptt_only', label: t('worldSidebar.micPttOnly') },
+                          { id: 'single_table', label: t('worldSidebar.micSingleTable') },
                         ] as Array<{ id: InPersonMicMode; label: string }>
                       ).map((mm) => (
                         <button
@@ -1015,7 +1024,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   onClick={onOpenTvView}
                   className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 py-1.5 text-[11px] font-semibold text-fuchsia-200 cursor-pointer"
                 >
-                  <ExternalLink className="h-3 w-3" /> Apri Schermo TV
+                  <ExternalLink className="h-3 w-3" /> {t('worldSidebar.openTvScreen')}
                 </button>
                 <button
                   type="button"
@@ -1026,9 +1035,9 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     window.setTimeout(() => setTvLinkCopied(false), 1800);
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:border-slate-600 px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer"
-                  title="Copia URL Schermo TV per browser sul televisore"
+                  title={t('worldSidebar.copyTvLinkTitle')}
                 >
-                  <Copy className="h-3 w-3" /> {tvLinkCopied ? 'Copiato!' : 'Link TV'}
+                  <Copy className="h-3 w-3" /> {tvLinkCopied ? t('worldSidebar.copied') : t('worldSidebar.tvLink')}
                 </button>
               </div>
             </div>
@@ -1036,14 +1045,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             {/* Mixer Canali */}
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                <Sliders className="h-3.5 w-3.5 text-sky-400" /> Mixer Canali Audio
+                <Sliders className="h-3.5 w-3.5 text-sky-400" /> {t('worldSidebar.channelMixer')}
               </div>
               {(
                 [
-                  { key: 'master', label: 'Master', val: channelVolumes.master },
-                  { key: 'music', label: 'Musica', val: channelVolumes.music },
-                  { key: 'ambience', label: 'Ambiente', val: channelVolumes.ambience },
-                  { key: 'sfx', label: 'SFX', val: channelVolumes.sfx },
+                  { key: 'master', label: t('worldSidebar.channelMaster'), val: channelVolumes.master },
+                  { key: 'music', label: t('worldSidebar.channelMusic'), val: channelVolumes.music },
+                  { key: 'ambience', label: t('worldSidebar.channelAmbience'), val: channelVolumes.ambience },
+                  { key: 'sfx', label: t('worldSidebar.channelSfx'), val: channelVolumes.sfx },
                 ] as const
               ).map((ch) => (
                 <div key={ch.key} className="flex items-center gap-2 text-[11px]">
@@ -1066,7 +1075,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Modalità Regia AI (Gemma 4)
+                {t('worldSidebar.aiAudioMode')}
               </label>
               <div className="grid grid-cols-3 gap-1.5">
                 {(['auto', 'suggest', 'manual'] as AudioMode[]).map((m) => (
@@ -1086,14 +1095,17 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-400 leading-snug">
-              Usa <Upload className="inline h-3 w-3" /> per caricare i tuoi MP3/OGG/WAV al posto del synth acustico (e <Trash2 className="inline h-3 w-3" /> per tornare al synth).
+              {t('worldSidebar.uploadHintBefore')} <Upload className="inline h-3 w-3" />{' '}
+              {t('worldSidebar.uploadHintMiddle')} <Trash2 className="inline h-3 w-3" />{' '}
+              {t('worldSidebar.uploadHintAfter')}
             </p>
 
             {audioSuggestion && (
               <div className="rounded-xl border border-sky-500/40 bg-sky-950/25 p-3 space-y-2 text-xs">
-                <div className="font-semibold text-sky-300">Suggerimento AI Regia</div>
+                <div className="font-semibold text-sky-300">{t('worldSidebar.aiSuggestion')}</div>
                 <div className="text-slate-200">
-                  Musica: <strong>{audioSuggestion.music}</strong> • Ambiente:{' '}
+                  {t('worldSidebar.suggestionMusic')} <strong>{audioSuggestion.music}</strong> •{' '}
+                  {t('worldSidebar.suggestionAmbience')}{' '}
                   <strong>{audioSuggestion.ambience}</strong>
                 </div>
                 <div className="text-[11px] text-slate-400">{audioSuggestion.reason}</div>
@@ -1101,13 +1113,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   onClick={onAcceptAudioSuggestion}
                   className="w-full rounded-lg bg-sky-600 hover:bg-sky-500 py-1.5 font-semibold text-white cursor-pointer"
                 >
-                  Applica al Tavolo
+                  {t('worldSidebar.applyToTable')}
                 </button>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">Musica</label>
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">{t('worldSidebar.music')}</label>
               <div className="grid grid-cols-2 gap-1.5">
                 {MUSICS.map((m) => {
                   const hasFile = Boolean(audioLibrary.music[m]);
@@ -1122,12 +1134,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         }`}
                       >
                         <span className="truncate">{m}</span>
-                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="File reale caricato" />}
+                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title={t('worldSidebar.realFileLoaded')} />}
                       </button>
                       <button
                         onClick={() => triggerAudioFilePicker('music', m)}
                         className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 hover:text-amber-300 cursor-pointer"
-                        title={`Carica MP3/OGG per ${m}`}
+                        title={t('worldSidebar.uploadFor', { name: m })}
                       >
                         <Upload className="h-3 w-3" />
                       </button>
@@ -1135,7 +1147,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         <button
                           onClick={() => onDeleteAudio('music', m)}
                           className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                          title={`Rimuovi file custom per ${m}`}
+                          title={t('worldSidebar.removeCustomFor', { name: m })}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1147,7 +1159,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">Ambiente Principale</label>
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-300">{t('worldSidebar.mainAmbience')}</label>
               <div className="grid grid-cols-2 gap-1.5">
                 {AMBIENCES.map((a) => {
                   const hasFile = a !== 'none' && Boolean(audioLibrary.ambience[a]);
@@ -1162,14 +1174,14 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         }`}
                       >
                         <span className="truncate">{a.replace('_', ' ')}</span>
-                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="File reale caricato" />}
+                        {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title={t('worldSidebar.realFileLoaded')} />}
                       </button>
                       {a !== 'none' && (
                         <>
                           <button
                             onClick={() => triggerAudioFilePicker('ambience', a)}
                             className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 hover:text-amber-300 cursor-pointer"
-                            title={`Carica MP3/OGG per ${a}`}
+                            title={t('worldSidebar.uploadFor', { name: a })}
                           >
                             <Upload className="h-3 w-3" />
                           </button>
@@ -1177,7 +1189,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                             <button
                               onClick={() => onDeleteAudio('ambience', a)}
                               className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                              title={`Rimuovi file custom per ${a}`}
+                              title={t('worldSidebar.removeCustomFor', { name: a })}
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -1191,7 +1203,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
               {/* Secondo Layer Ambiente sovrapposto */}
               <div className="pt-1 flex items-center gap-2 text-[11px]">
-                <span className="text-slate-400 shrink-0">Layer 2:</span>
+                <span className="text-slate-400 shrink-0">{t('worldSidebar.layer2')}</span>
                 <select
                   value={snapshot.campaign.secondaryAmbience ?? 'none'}
                   onChange={(e) => onAudioOverride({ secondaryAmbience: e.target.value as AudioAmbience })}
@@ -1199,7 +1211,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 >
                   {AMBIENCES.map((a) => (
                     <option key={a} value={a}>
-                      {a === 'none' ? 'Nessuno' : a.replace('_', ' ')}
+                      {a === 'none' ? t('worldSidebar.ambienceNone') : a.replace('_', ' ')}
                     </option>
                   ))}
                 </select>
@@ -1208,32 +1220,33 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                <Volume2 className="h-3.5 w-3.5" /> SFX Istantanei (Tavolo)
+                <Volume2 className="h-3.5 w-3.5" /> {t('worldSidebar.instantSfx')}
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {SFXS.map((s) => {
-                  const hasFile = Boolean(audioLibrary.sfx[s.id]);
+                  const hasFile = Boolean(audioLibrary.sfx[s]);
+                  const sfxLabel = tOr(`worldSidebar.sfx.${s}`, s);
                   return (
-                    <div key={s.id} className="flex items-center gap-1">
+                    <div key={s} className="flex items-center gap-1">
                       <button
-                        onClick={() => onAudioOverride({ sfx: s.id })}
+                        onClick={() => onAudioOverride({ sfx: s })}
                         className="flex-1 min-w-0 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-300 px-2 py-1.5 text-[11px] text-slate-300 flex items-center justify-between cursor-pointer"
                       >
-                        <span className="truncate">{s.label}</span>
+                        <span className="truncate">{sfxLabel}</span>
                         {hasFile && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />}
                       </button>
                       <button
-                        onClick={() => triggerAudioFilePicker('sfx', s.id)}
+                        onClick={() => triggerAudioFilePicker('sfx', s)}
                         className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-400 hover:text-amber-300 cursor-pointer"
-                        title={`Carica MP3/OGG per ${s.label}`}
+                        title={t('worldSidebar.uploadFor', { name: sfxLabel })}
                       >
                         <Upload className="h-3 w-3" />
                       </button>
                       {hasFile && (
                         <button
-                          onClick={() => onDeleteAudio('sfx', s.id)}
+                          onClick={() => onDeleteAudio('sfx', s)}
                           className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                          title={`Rimuovi file custom per ${s.label}`}
+                          title={t('worldSidebar.removeCustomFor', { name: sfxLabel })}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1247,10 +1260,10 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
             {/* Audio 3D / Teatrale verso postazioni giocatori */}
             <div className="rounded-xl border border-violet-500/35 bg-violet-950/15 p-3 space-y-2.5">
               <div className="text-[11px] font-bold uppercase tracking-wider text-violet-300">
-                Audio 3D / Teatrale (Postazioni PG)
+                {t('worldSidebar.spatialTitle')}
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
-                Invia un suono o un sussurro solo al telefono dei giocatori selezionati (con eventuale eco leggero sulla TV).
+                {t('worldSidebar.spatialHint')}
               </p>
 
               <div className="flex flex-wrap gap-1.5">
@@ -1279,7 +1292,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
               <div className="space-y-1 text-[10px] text-slate-300">
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Eco leggero anche su TV</span>
+                  <span>{t('worldSidebar.spatialEchoOnTv')}</span>
                   <input
                     type="checkbox"
                     checked={spatialPlayOnTv}
@@ -1288,7 +1301,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   />
                 </label>
                 <div className="flex items-center gap-2">
-                  <span className="w-20 text-slate-400">Vol. PG ({Math.round(spatialTargetVol * 100)}%)</span>
+                  <span className="w-20 text-slate-400">{t('worldSidebar.spatialPcVolume', { pct: Math.round(spatialTargetVol * 100) })}</span>
                   <input
                     type="range"
                     min={0.1}
@@ -1301,7 +1314,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 </div>
                 {spatialPlayOnTv && (
                   <div className="flex items-center gap-2">
-                    <span className="w-20 text-slate-400">Vol. TV ({Math.round(spatialTvVol * 100)}%)</span>
+                    <span className="w-20 text-slate-400">{t('worldSidebar.spatialTvVolume', { pct: Math.round(spatialTvVol * 100) })}</span>
                     <input
                       type="range"
                       min={0.05}
@@ -1314,7 +1327,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                   </div>
                 )}
                 <div className="flex items-center gap-2">
-                  <span className="w-20 text-slate-400">Pan Stereo ({spatialPan.toFixed(1)})</span>
+                  <span className="w-20 text-slate-400">{t('worldSidebar.spatialPan', { pan: spatialPan.toFixed(1) })}</span>
                   <input
                     type="range"
                     min={-1}
@@ -1330,13 +1343,13 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
               <div className="grid grid-cols-3 gap-1">
                 {(
                   [
-                    { id: 'whisper_eerie', label: 'Sussurro' },
-                    { id: 'footsteps', label: 'Passi' },
-                    { id: 'door_creak', label: 'Scricchiolio' },
-                    { id: 'heartbeat', label: 'Battito' },
-                    { id: 'bell_toll', label: 'Campana' },
-                    { id: 'evil_laugh', label: 'Risata' },
-                  ] as Array<{ id: AudioSfx; label: string }>
+                    { id: 'whisper_eerie', labelKey: 'worldSidebar.sfx.whisper_eerie' },
+                    { id: 'footsteps', labelKey: 'worldSidebar.sfx.footsteps' },
+                    { id: 'door_creak', labelKey: 'worldSidebar.spatialDoorCreak' },
+                    { id: 'heartbeat', labelKey: 'worldSidebar.sfx.heartbeat' },
+                    { id: 'bell_toll', labelKey: 'worldSidebar.sfx.bell_toll' },
+                    { id: 'evil_laugh', labelKey: 'worldSidebar.sfx.evil_laugh' },
+                  ] as Array<{ id: AudioSfx; labelKey: TKey }>
                 ).map((item) => (
                   <button
                     key={item.id}
@@ -1351,12 +1364,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         tvVolume: spatialTvVol,
                         targetVolume: spatialTargetVol,
                         pan: spatialPan,
-                        label: item.label,
+                        label: translate(campaignLang, item.labelKey),
                       })
                     }
                     className="rounded border border-violet-500/35 bg-slate-900/80 hover:bg-violet-500/20 py-1 text-[10px] font-semibold text-violet-200 cursor-pointer disabled:opacity-40"
                   >
-                    {item.label}
+                    {t(item.labelKey)}
                   </button>
                 ))}
               </div>
@@ -1364,11 +1377,11 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
               <div className="grid grid-cols-2 gap-1">
                 {(
                   [
-                    { id: 'tavern_murmur', label: '8s Chiacchiericcio' },
-                    { id: 'crowd', label: '8s Folla vicina' },
-                    { id: 'wind', label: '8s Folata vento' },
-                    { id: 'cave_echo', label: '8s Eco grotta' },
-                  ] as Array<{ id: AudioAmbience; label: string }>
+                    { id: 'tavern_murmur', labelKey: 'worldSidebar.burstTavernMurmur' },
+                    { id: 'crowd', labelKey: 'worldSidebar.burstCrowd' },
+                    { id: 'wind', labelKey: 'worldSidebar.burstWind' },
+                    { id: 'cave_echo', labelKey: 'worldSidebar.burstCaveEcho' },
+                  ] as Array<{ id: AudioAmbience; labelKey: TKey }>
                 ).map((burst) => (
                   <button
                     key={burst.id}
@@ -1384,12 +1397,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         tvVolume: spatialTvVol,
                         targetVolume: spatialTargetVol,
                         pan: spatialPan,
-                        label: burst.label,
+                        label: translate(campaignLang, burst.labelKey),
                       })
                     }
                     className="rounded border border-sky-500/30 bg-slate-900/80 hover:bg-sky-500/20 py-1 text-[10px] font-semibold text-sky-200 cursor-pointer disabled:opacity-40"
                   >
-                    {burst.label}
+                    {t(burst.labelKey)}
                   </button>
                 ))}
               </div>
@@ -1398,7 +1411,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                 <input
                   value={spatialTtsText}
                   onChange={(e) => setSpatialTtsText(e.target.value)}
-                  placeholder="Sussurro TTS mirato..."
+                  placeholder={t('worldSidebar.spatialTtsPlaceholder')}
                   className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
                 />
                 <button
@@ -1411,19 +1424,19 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                     await onSendSpatialCue({
                       kind: 'tts',
                       ttsText: txt,
-                      speakerName: 'Sussurro',
+                      speakerName: translate(campaignLang, 'worldSidebar.spatialTtsSpeaker'),
                       voiceId: 'npc_raspy',
                       targetCharacterIds: spatialTargetIds,
                       playOnTv: spatialPlayOnTv,
                       tvVolume: spatialTvVol,
                       targetVolume: spatialTargetVol,
                       pan: spatialPan,
-                      label: 'Sussurro TTS',
+                      label: translate(campaignLang, 'worldSidebar.spatialTtsLabel'),
                     });
                   }}
                   className="rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
                 >
-                  Invia
+                  {t('worldSidebar.send')}
                 </button>
               </div>
             </div>
@@ -1457,12 +1470,12 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       {m.senderName}
                       {isWhisper && (
                         <span className="ml-1.5 text-violet-300">
-                          → {String(m.metadata?.whisperToName ?? 'Privato')}
+                          → {String(m.metadata?.whisperToName ?? t('worldSidebar.whisperPrivate'))}
                         </span>
                       )}
                     </span>
                     <span className="uppercase">
-                      {isSecretDm ? 'SEGRETO DM' : isWhisper ? 'SUSSURRO' : m.source}
+                      {isSecretDm ? t('worldSidebar.logSecretDm') : isWhisper ? t('worldSidebar.logWhisper') : m.source}
                     </span>
                   </div>
                   <div className="text-slate-200 leading-relaxed">{m.content}</div>
