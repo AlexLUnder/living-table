@@ -739,13 +739,18 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
   const filename = `map_upload_${locationId}_${Date.now()}${ext}`;
   fs.writeFileSync(path.join(config.generatedDir, filename), req.file.buffer);
   const mapImageUrl = `/generated/${filename}`;
-  const loc = updateLocationMap(locationId, { mapImageUrl });
+  const snapBefore = getCampaignSnapshot(existingCampId, 'dm');
+  const prevLoc = snapBefore?.locations.find((l) => l.id === locationId);
+  const enableFog = prevLoc && !prevLoc.mapImageUrl && prevLoc.fogRevealed.length === 0 ? true : undefined;
+
+  const loc = updateLocationMap(locationId, {
+    mapImageUrl,
+    ...(enableFog !== undefined ? { fogEnabled: enableFog } : {}),
+  });
   if (!loc) {
     res.status(404).json({ error: 'Luogo non trovato' });
     return;
   }
-  setStageMode(loc.campaignId, 'map');
-  io.to(`campaign:${loc.campaignId}`).emit('stage:mode_updated', { stageMode: 'map' });
   io.to(`campaign:${loc.campaignId}`).emit('state:invalidate', { campaignId: loc.campaignId });
   res.json({ location: loc });
 });
@@ -877,9 +882,11 @@ app.post('/api/campaigns/:id/visuals/map', async (req, res) => {
       })
     );
     pushUndoSnapshot(campaignId, `Mappa FLUX: ${loc.name}`);
-    updateLocationMap(loc.id, { mapImageUrl });
-    setStageMode(campaignId, 'map');
-    io.to(`campaign:${campaignId}`).emit('stage:mode_updated', { stageMode: 'map' });
+    const enableFog = !loc.mapImageUrl && loc.fogRevealed.length === 0 ? true : undefined;
+    updateLocationMap(loc.id, {
+      mapImageUrl,
+      ...(enableFog !== undefined ? { fogEnabled: enableFog } : {}),
+    });
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     res.json({ mapImageUrl });
   } catch (err) {
@@ -1260,8 +1267,9 @@ app.post('/api/campaigns/:id/director/blind-drop', async (req, res) => {
 // --- Combat Initiative Tracker ---
 app.post('/api/campaigns/:id/combat/start', (req, res) => {
   const campaignId = Number(req.params.id);
+  const locationId = req.body?.locationId ? Number(req.body.locationId) : null;
   pushUndoSnapshot(campaignId, 'Inizio combattimento');
-  const entries = startCombat(campaignId);
+  const entries = startCombat(campaignId, locationId);
   const camp = getCampaign(campaignId);
   if (camp && camp.audioMode === 'auto') {
     const updated = updateCampaignAudio(campaignId, { music: 'combat' });

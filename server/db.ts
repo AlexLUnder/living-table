@@ -305,7 +305,7 @@ ensureColumn('npcs', 'voice_id', "TEXT NOT NULL DEFAULT 'npc_neutral'");
 ensureColumn('locations', 'map_image_url', 'TEXT');
 ensureColumn('locations', 'grid_cols', 'INTEGER NOT NULL DEFAULT 22');
 ensureColumn('locations', 'grid_rows', 'INTEGER NOT NULL DEFAULT 14');
-ensureColumn('locations', 'fog_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('locations', 'fog_enabled', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('locations', 'fog_revealed_json', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('map_tokens', 'ac', 'INTEGER NOT NULL DEFAULT 13');
 ensureColumn('source_documents', 'extracted_images_json', "TEXT NOT NULL DEFAULT '[]'");
@@ -739,8 +739,8 @@ export function seedDefaultCampaignIfEmpty(): void {
   const loc1 = Number(
     db
       .prepare(
-        `INSERT INTO locations (campaign_id, name, description, mood, ambience)
-         VALUES (?, ?, ?, 'tavern', 'fireplace')`
+        `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
+         VALUES (?, ?, ?, 'tavern', 'fireplace', 1)`
       )
       .run(
         campaignId,
@@ -750,8 +750,8 @@ export function seedDefaultCampaignIfEmpty(): void {
   );
 
   db.prepare(
-    `INSERT INTO locations (campaign_id, name, description, mood, ambience)
-     VALUES (?, ?, ?, 'mystery', 'dungeon_drips')`
+    `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
+     VALUES (?, ?, ?, 'mystery', 'dungeon_drips', 1)`
   ).run(
     campaignId,
     'Le Catacombe Sotto la Piazza',
@@ -1584,8 +1584,8 @@ export function createCampaign(data: {
   const campaignId = Number(res.lastInsertRowid);
   const locRes = db
     .prepare(
-      `INSERT INTO locations (campaign_id, name, description, mood, ambience)
-       VALUES (?, 'Punto di Partenza', 'La scena iniziale della nuova avventura.', 'calm', 'none')`
+      `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
+       VALUES (?, 'Punto di Partenza', 'La scena iniziale della nuova avventura.', 'calm', 'none', 1)`
     )
     .run(campaignId);
   db.prepare('UPDATE campaigns SET active_location_id = ? WHERE id = ?').run(Number(locRes.lastInsertRowid), campaignId);
@@ -1645,8 +1645,8 @@ export function createLocation(
 ): Location {
   const res = db
     .prepare(
-      `INSERT INTO locations (campaign_id, name, description, mood, ambience)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO locations (campaign_id, name, description, mood, ambience, fog_enabled)
+       VALUES (?, ?, ?, ?, ?, 1)`
     )
     .run(
       campaignId,
@@ -2020,11 +2020,14 @@ export function deleteMapToken(tokenId: number): boolean {
 
 // --- Sprint 4: Combat Initiative Tracker & Session Recaps ---
 
-export function startCombat(campaignId: number): CombatEntry[] {
+export function startCombat(campaignId: number, locationIdOverride?: number | null): CombatEntry[] {
   const camp = getCampaign(campaignId);
   if (!camp) return [];
   const locs = db.prepare('SELECT id FROM locations WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[];
-  const locId = camp.activeLocationId ?? (locs[0] ? Number(locs[0].id) : 1);
+  const locId =
+    locationIdOverride && Number.isFinite(locationIdOverride)
+      ? locationIdOverride
+      : camp.activeLocationId ?? (locs[0] ? Number(locs[0].id) : 1);
 
   db.prepare('DELETE FROM combat_entries WHERE campaign_id = ?').run(campaignId);
 

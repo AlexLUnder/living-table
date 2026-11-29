@@ -49,6 +49,8 @@ interface WorldSidebarProps {
   generatingScene: boolean;
   generatingPortraitKey: string | null;
   tvConnected: boolean;
+  viewingLocationId?: number | null;
+  onPublishLocationLive?: (locationId: number) => void;
   channelVolumes: { master: number; music: number; ambience: number; sfx: number };
   onChannelVolumesChange: (patch: {
     master?: number;
@@ -166,6 +168,8 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   generatingScene,
   generatingPortraitKey,
   tvConnected,
+  viewingLocationId,
+  onPublishLocationLive,
   channelVolumes,
   onChannelVolumesChange,
   onOpenTvView,
@@ -432,14 +436,22 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
 
               <div className="space-y-1.5">
                 {snapshot.locations.map((loc) => {
-                  const active = loc.id === snapshot.campaign.activeLocationId;
+                  const isLive = loc.id === snapshot.campaign.activeLocationId;
+                  const isViewing =
+                    viewingLocationId !== undefined
+                      ? loc.id === viewingLocationId
+                      : isLive;
                   return (
                     <div
                       key={loc.id}
-                      className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 transition ${
-                        active
-                          ? 'border-amber-500/60 bg-amber-500/10'
-                          : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                      className={`flex items-start justify-between gap-1.5 rounded-xl border p-2.5 transition ${
+                        isViewing
+                          ? isLive
+                            ? 'border-emerald-500/60 bg-emerald-500/10'
+                            : 'border-amber-500/60 bg-amber-500/10'
+                          : isLive
+                            ? 'border-emerald-500/35 bg-emerald-950/20 hover:border-emerald-400/50'
+                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
                       }`}
                     >
                       <button
@@ -447,21 +459,45 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                         onClick={() => onSwitchLocation(loc.id)}
                         className="flex-1 text-left cursor-pointer min-w-0"
                       >
-                        <div className="text-xs font-bold text-slate-100 truncate">{loc.name}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-100 truncate">{loc.name}</span>
+                          {isLive && (
+                            <span className="shrink-0 rounded bg-emerald-500/20 border border-emerald-500/40 px-1 py-0.2 text-[9px] font-bold text-emerald-300">
+                              LIVE
+                            </span>
+                          )}
+                          {isViewing && !isLive && (
+                            <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/40 px-1 py-0.2 text-[9px] font-bold text-amber-200">
+                              ANTEPRIMA
+                            </span>
+                          )}
+                        </div>
                         <div className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{loc.description}</div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`Eliminare il luogo "${loc.name}"?`)) {
-                            onDeleteLocation(loc.id);
-                          }
-                        }}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer shrink-0"
-                        title="Elimina luogo"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        {!isLive && onPublishLocationLive && (
+                          <button
+                            type="button"
+                            onClick={() => onPublishLocationLive(loc.id)}
+                            className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 cursor-pointer"
+                            title="Manda questo luogo Live a giocatori e TV"
+                          >
+                            <Radio className="h-2.5 w-2.5" /> Live
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`Eliminare il luogo "${loc.name}"?`)) {
+                              onDeleteLocation(loc.id);
+                            }
+                          }}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
+                          title="Elimina luogo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

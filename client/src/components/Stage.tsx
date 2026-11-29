@@ -74,6 +74,9 @@ interface StageProps {
     color: string;
     hiddenFromPlayers: boolean;
     addToCombat: boolean;
+    entityType?: 'pc' | 'npc' | 'monster';
+    entityId?: number | null;
+    imageUrl?: string | null;
   }) => void;
   onUpdateToken: (tokenId: number, patch: { hp?: number; hiddenFromPlayers?: boolean }) => void;
   onDeleteToken: (tokenId: number) => void;
@@ -364,6 +367,8 @@ export const Stage: React.FC<StageProps> = ({
             activeCharacterId={activeCharacterId}
             location={location}
             tokens={tokens}
+            characters={characters}
+            npcs={npcs}
             campaignMonsters={campaignMonsters}
             activeTurnTokenId={activeCombatant?.tokenId ?? null}
             combatActive={combatActive}

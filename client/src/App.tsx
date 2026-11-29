@@ -181,6 +181,9 @@ export function App() {
   );
   const [mobileTab, setMobileTab] = useState<'sheet' | 'stage' | 'chat' | 'diary'>('stage');
   const [mobileChatInput, setMobileChatInput] = useState('');
+  const [dmSyncLive, setDmSyncLive] = useState(false);
+  const [dmPreviewLocationId, setDmPreviewLocationId] = useState<number | null>(null);
+  const [dmPreviewStageMode, setDmPreviewStageMode] = useState<StageMode | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
   const voiceRef = useRef<VoiceCaptureManager | null>(null);
@@ -590,6 +593,8 @@ export function App() {
     const campaignId = selectedCampaignId || campaigns[0]?.id || 1;
     setShowLeftSidebar(true);
     setShowRightSidebar(true);
+    setDmPreviewLocationId(null);
+    setDmPreviewStageMode(null);
     setMobileTab(snapshot?.campaign.sessionMode === 'in_person' ? 'sheet' : 'stage');
     setSession({
       campaignId,
@@ -623,6 +628,8 @@ export function App() {
     setMicActive(false);
     setMicLevelDb(null);
     setTvOverlay(null);
+    setDmPreviewLocationId(null);
+    setDmPreviewStageMode(null);
     setSession(null);
     setBlindDrop(null);
     setDmAnchor(null);
@@ -1032,15 +1039,71 @@ export function App() {
   const isMobilePlayer = session.role === 'player' && isCompactViewport;
   const isFocusMode = session.role === 'dm' ? !showLeftSidebar && !showRightSidebar : !showRightSidebar;
 
+  const liveLocation = activeLocation;
+  const displayedLocation =
+    session.role === 'dm' && dmPreviewLocationId !== null
+      ? (snapshot.locations.find((l) => l.id === dmPreviewLocationId) ?? liveLocation)
+      : liveLocation;
+  const displayedStageMode: StageMode =
+    session.role === 'dm' && dmPreviewStageMode !== null
+      ? dmPreviewStageMode
+      : snapshot.campaign.stageMode;
+  const isDmPreviewingDifferent =
+    session.role === 'dm' &&
+    ((displayedLocation?.id ?? null) !== (liveLocation?.id ?? null) ||
+      displayedStageMode !== snapshot.campaign.stageMode);
+
+  const publishLocationAndModeToLive = async (
+    locationId: number | null,
+    stageMode: StageMode
+  ) => {
+    setStageImageUrl(null);
+    if (locationId !== null && locationId !== liveLocation?.id) {
+      await fetch(`/api/campaigns/${session.campaignId}/locations/active`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locationId }),
+      });
+    }
+    if (stageMode !== snapshot.campaign.stageMode) {
+      socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode });
+    }
+    setDmPreviewLocationId(null);
+    setDmPreviewStageMode(null);
+  };
+
+  const handleDmSelectLocation = async (locationId: number) => {
+    if (dmSyncLive) {
+      setStageImageUrl(null);
+      setDmPreviewLocationId(null);
+      await fetch(`/api/campaigns/${session.campaignId}/locations/active`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locationId }),
+      });
+    } else {
+      setDmPreviewLocationId(locationId === liveLocation?.id ? null : locationId);
+    }
+  };
+
+  const handleDmChangeStageMode = (mode: StageMode) => {
+    if (dmSyncLive || session.role !== 'dm') {
+      setDmPreviewStageMode(null);
+      socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: mode });
+    } else {
+      setDmPreviewStageMode(mode === snapshot.campaign.stageMode ? null : mode);
+    }
+  };
+
   const handleFocusStage = (targetMode?: 'scene' | 'map') => {
-    if (isFocusMode && (!targetMode || snapshot.campaign.stageMode === targetMode)) {
+    if (isFocusMode && (!targetMode || displayedStageMode === targetMode)) {
       setShowLeftSidebar(true);
       setShowRightSidebar(true);
     } else {
       setShowLeftSidebar(false);
       setShowRightSidebar(false);
-      if (session.role === 'dm' && targetMode && snapshot.campaign.stageMode !== targetMode) {
-        socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: targetMode });
+      if (session.role === 'dm' && targetMode && displayedStageMode !== targetMode) {
+        handleDmChangeStageMode(targetMode);
       }
     }
   };
@@ -1062,8 +1125,8 @@ export function App() {
   };
 
   const handleAddActorToScene = (entityType: 'pc' | 'npc' | 'monster', entityId: number) => {
-    if (!activeLocation) return;
-    const currentCast = activeLocation.sceneCast ?? [];
+    if (!displayedLocation) return;
+    const currentCast = displayedLocation.sceneCast ?? [];
     const slots = [20, 36, 52, 68, 82, 28, 44, 60, 74];
     const xPercent = slots[currentCast.length % slots.length];
     let actor: SceneActor | null = null;
@@ -1117,9 +1180,88 @@ export function App() {
       }
     }
     if (!actor) return;
-    void handleUpdateSceneCast(activeLocation.id, [...currentCast, actor]);
-    if (snapshot.campaign.stageMode !== 'scene') {
-      socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode: 'scene' });
+    void handleUpdateSceneCast(displayedLocation.id, [...currentCast, actor]);
+    if (displayedStageMode !== 'scene') {
+      handleDmChangeStageMode('scene');
+    }
+  };
+
+  const handleAddEntityToMap = async (entityType: 'pc' | 'npc' | 'monster', entityId: number) => {
+    if (!displayedLocation) return;
+    const existingCount = snapshot.mapTokens.filter((t) => t.locationId === displayedLocation.id).length;
+    const x = 4 + (existingCount % 8);
+    const y = 4 + Math.floor(existingCount / 8);
+
+    let payload: Record<string, unknown> | null = null;
+    if (entityType === 'pc') {
+      const pc = snapshot.characters.find((c) => c.id === entityId);
+      if (pc) {
+        payload = {
+          locationId: displayedLocation.id,
+          entityType: 'pc',
+          entityId: pc.id,
+          label: pc.name.split(' ')[0],
+          hp: pc.hp,
+          maxHp: pc.maxHp,
+          ac: pc.ac,
+          sizeCells: 1,
+          color: '#38bdf8',
+          imageUrl: pc.referenceImagePath ?? null,
+          hiddenFromPlayers: false,
+          addToCombat: snapshot.campaign.combatActive,
+          x,
+          y,
+        };
+      }
+    } else if (entityType === 'npc') {
+      const npc = snapshot.npcs.find((n) => n.id === entityId);
+      if (npc) {
+        payload = {
+          locationId: displayedLocation.id,
+          entityType: 'npc',
+          entityId: npc.id,
+          label: npc.name,
+          hp: 18,
+          maxHp: 18,
+          ac: 12,
+          sizeCells: 1,
+          color: '#10b981',
+          imageUrl: npc.referenceImagePath ?? null,
+          hiddenFromPlayers: false,
+          addToCombat: snapshot.campaign.combatActive,
+          x,
+          y,
+        };
+      }
+    } else {
+      const m = snapshot.campaignMonsters.find((mon) => mon.id === entityId);
+      if (m) {
+        payload = {
+          locationId: displayedLocation.id,
+          entityType: 'monster',
+          entityId: m.id,
+          label: m.name,
+          hp: m.hp,
+          maxHp: m.hp,
+          ac: m.ac,
+          sizeCells: m.sizeCells,
+          color: m.color || '#dc2626',
+          imageUrl: m.imageUrl ?? null,
+          hiddenFromPlayers: false,
+          addToCombat: snapshot.campaign.combatActive,
+          x,
+          y,
+        };
+      }
+    }
+    if (!payload) return;
+    await fetch(`/api/campaigns/${session.campaignId}/tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (displayedStageMode !== 'map') {
+      handleDmChangeStageMode('map');
     }
   };
 
@@ -1163,7 +1305,11 @@ export function App() {
   })();
 
   const startCombat = async () => {
-    await fetch(`/api/campaigns/${session.campaignId}/combat/start`, { method: 'POST' });
+    await fetch(`/api/campaigns/${session.campaignId}/combat/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locationId: displayedLocation?.id }),
+    });
   };
 
   return (
@@ -1625,37 +1771,37 @@ export function App() {
               <button
                 onClick={() => handleFocusStage('scene')}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                  isFocusMode && snapshot.campaign.stageMode === 'scene'
+                  isFocusMode && displayedStageMode === 'scene'
                     ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-amber-500/50'
                 }`}
                 title="Massimizza Scena / Ripristina pannelli"
               >
-                {isFocusMode && snapshot.campaign.stageMode === 'scene' ? (
+                {isFocusMode && displayedStageMode === 'scene' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
                 ) : (
                   <Eye className="h-3.5 w-3.5" />
                 )}
                 <span className="hidden sm:inline">
-                  {isFocusMode && snapshot.campaign.stageMode === 'scene' ? 'Ripristina' : 'Focus Scena'}
+                  {isFocusMode && displayedStageMode === 'scene' ? 'Ripristina' : 'Focus Scena'}
                 </span>
               </button>
               <button
                 onClick={() => handleFocusStage('map')}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                  isFocusMode && snapshot.campaign.stageMode === 'map'
+                  isFocusMode && displayedStageMode === 'map'
                     ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
                 }`}
                 title="Massimizza Mappa / Ripristina pannelli"
               >
-                {isFocusMode && snapshot.campaign.stageMode === 'map' ? (
+                {isFocusMode && displayedStageMode === 'map' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
                 ) : (
                   <Grid className="h-3.5 w-3.5" />
                 )}
                 <span className="hidden sm:inline">
-                  {isFocusMode && snapshot.campaign.stageMode === 'map' ? 'Ripristina' : 'Focus Mappa'}
+                  {isFocusMode && displayedStageMode === 'map' ? 'Ripristina' : 'Focus Mappa'}
                 </span>
               </button>
             </>
@@ -1676,6 +1822,33 @@ export function App() {
 
           {session.role === 'dm' && (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !dmSyncLive;
+                  setDmSyncLive(next);
+                  if (next && isDmPreviewingDifferent) {
+                    void publishLocationAndModeToLive(
+                      displayedLocation?.id ?? null,
+                      displayedStageMode
+                    );
+                  }
+                }}
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                  dmSyncLive
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                    : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                }`}
+                title={
+                  dmSyncLive
+                    ? 'Sync Tavolo Live: ogni cambio di luogo/mappa è subito visibile a giocatori e TV'
+                    : 'Regia Privata DM: puoi cambiare luoghi e preparare mappe senza mostrarli a giocatori e TV finché non mandi Live'
+                }
+              >
+                <Eye className="h-3 w-3" />
+                <span>{dmSyncLive ? 'Sync: Live' : 'Sync: Privato'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() =>
@@ -1885,6 +2058,10 @@ export function App() {
             generatingScene={generatingScene}
             generatingPortraitKey={generatingPortraitKey}
             tvConnected={tvConnected}
+            viewingLocationId={displayedLocation?.id ?? null}
+            onPublishLocationLive={(locationId) =>
+              void publishLocationAndModeToLive(locationId, displayedStageMode)
+            }
             channelVolumes={channelVolumes}
             onChannelVolumesChange={(patch) => {
               soundEngine.unlock();
@@ -1895,21 +2072,14 @@ export function App() {
             }}
             onOpenTvView={handleOpenTvView}
             onUpdateSessionSettings={handleUpdateSessionSettings}
-            onSwitchLocation={async (locationId) => {
-              setStageImageUrl(null);
-              await fetch(`/api/campaigns/${session.campaignId}/locations/active`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ locationId }),
-              });
-            }}
+            onSwitchLocation={(locationId) => void handleDmSelectLocation(locationId)}
             onGenerateSceneImage={async () => {
               setGeneratingScene(true);
               try {
                 await fetch(`/api/campaigns/${session.campaignId}/visuals/generate`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ locationId: activeLocation?.id }),
+                  body: JSON.stringify({ locationId: displayedLocation?.id }),
                 });
               } finally {
                 setGeneratingScene(false);
@@ -1965,7 +2135,7 @@ export function App() {
               await fetch(`/api/campaigns/${session.campaignId}/npcs`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...data, locationId: activeLocation?.id ?? null }),
+                body: JSON.stringify({ ...data, locationId: displayedLocation?.id ?? null }),
               });
             }}
             onDeleteNpc={async (npcId) => {
@@ -2045,12 +2215,52 @@ export function App() {
           />
         )}
 
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          {isDmPreviewingDifferent && (
+            <div className="shrink-0 z-20 border-b border-amber-500/45 bg-amber-950/60 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-100 min-w-0">
+                <Eye className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <span className="font-bold text-amber-300 uppercase tracking-wider text-[10px]">
+                  Anteprima Privata DM
+                </span>
+                <span className="text-slate-200 truncate">
+                  Giocatori e TV vedono ancora: <strong>{liveLocation?.name ?? '—'}</strong> (
+                  {snapshot.campaign.stageMode === 'map' ? 'Mappa' : 'Scena'})
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void publishLocationAndModeToLive(
+                      displayedLocation?.id ?? null,
+                      displayedStageMode
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 cursor-pointer"
+                >
+                  <Radio className="h-3 w-3" /> Manda Live al Tavolo &amp; TV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDmPreviewLocationId(null);
+                    setDmPreviewStageMode(null);
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+                >
+                  Torna al Live
+                </button>
+              </div>
+            </div>
+          )}
+
         <Stage
           role={session.role}
           activeCharacterId={session.characterId}
-          location={activeLocation}
-          stageMode={snapshot.campaign.stageMode}
-          stageImageUrl={stageImageUrl}
+          location={displayedLocation}
+          stageMode={displayedStageMode}
+          stageImageUrl={displayedLocation?.id === liveLocation?.id ? stageImageUrl : null}
           characters={snapshot.characters}
           npcs={snapshot.npcs}
           tokens={snapshot.mapTokens}
@@ -2067,9 +2277,7 @@ export function App() {
           generatingMap={generatingMap}
           generatingEntityKey={generatingEntityKey}
           onDismissBlindDrop={() => setBlindDrop(null)}
-          onChangeStageMode={(stageMode) =>
-            socketRef.current?.emit('stage:mode', { campaignId: session.campaignId, stageMode })
-          }
+          onChangeStageMode={handleDmChangeStageMode}
           onUpdateSceneCast={handleUpdateSceneCast}
           onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}
           onGenerateEntityVisual={handleGenerateEntityVisual}
@@ -2090,14 +2298,14 @@ export function App() {
             });
           }}
           onCreateToken={async (data) => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             await fetch(`/api/campaigns/${session.campaignId}/tokens`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 ...data,
-                locationId: activeLocation.id,
-                entityType: 'monster',
+                locationId: displayedLocation.id,
+                entityType: data.entityType ?? 'monster',
               }),
             });
           }}
@@ -2112,49 +2320,49 @@ export function App() {
             await fetch(`/api/tokens/${tokenId}`, { method: 'DELETE' });
           }}
           onUpdateFog={(fogEnabled, fogRevealed) => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             socketRef.current?.emit('map:fog_update', {
               campaignId: session.campaignId,
-              locationId: activeLocation.id,
+              locationId: displayedLocation.id,
               fogEnabled,
               fogRevealed,
             });
           }}
           onUpdateGrid={async (gridCols, gridRows) => {
-            if (!activeLocation) return;
-            await fetch(`/api/locations/${activeLocation.id}/map`, {
+            if (!displayedLocation) return;
+            await fetch(`/api/locations/${displayedLocation.id}/map`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ gridCols, gridRows }),
             });
           }}
           onGenerateMap={async () => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             setGeneratingMap(true);
             try {
               await fetch(`/api/campaigns/${session.campaignId}/visuals/map`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ locationId: activeLocation.id }),
+                body: JSON.stringify({ locationId: displayedLocation.id }),
               });
             } finally {
               setGeneratingMap(false);
             }
           }}
           onUploadMap={async (file) => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             const form = new FormData();
             form.append('image', file);
-            await fetch(`/api/locations/${activeLocation.id}/map-upload`, {
+            await fetch(`/api/locations/${displayedLocation.id}/map-upload`, {
               method: 'POST',
               body: form,
             });
           }}
           onPingMap={(x, y) => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             socketRef.current?.emit('map:ping', {
               campaignId: session.campaignId,
-              locationId: activeLocation.id,
+              locationId: displayedLocation.id,
               x,
               y,
               color: session.role === 'dm' ? '#f59e0b' : '#38bdf8',
@@ -2162,11 +2370,11 @@ export function App() {
             });
           }}
           onBringParty={async () => {
-            if (!activeLocation) return;
+            if (!displayedLocation) return;
             await fetch(`/api/campaigns/${session.campaignId}/tokens/bring-party`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ locationId: activeLocation.id }),
+              body: JSON.stringify({ locationId: displayedLocation.id }),
             });
           }}
           onUpdateAoe={(aoe) => {
@@ -2199,6 +2407,7 @@ export function App() {
           }}
           onSpeakBlindDrop={(text) => void speakTts(text, 'AI Director', 'narrator', true)}
         />
+        </div>
 
         {showRightSidebar &&
           (session.role === 'dm' ? (
@@ -2457,6 +2666,11 @@ export function App() {
           generatingVisualKey={generatingEntityKey}
           onGenerateVisual={session.role === 'dm' ? handleGenerateEntityVisual : undefined}
           onAddToScene={session.role === 'dm' ? handleAddActorToScene : undefined}
+          onAddToMap={
+            session.role === 'dm'
+              ? (entityType, entityId) => void handleAddEntityToMap(entityType, entityId)
+              : undefined
+          }
           onEditEntity={session.role === 'dm' ? (t) => setEditorTarget(t) : undefined}
           onProjectToTv={session.role === 'dm' ? handleProjectToTv : undefined}
           onClose={() => setInspectRef(null)}

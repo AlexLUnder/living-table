@@ -15,7 +15,15 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import type { CampaignMonster, Location, MapAoeTemplate, MapToken, Role } from '../types';
+import type {
+  CampaignMonster,
+  Character,
+  Location,
+  MapAoeTemplate,
+  MapToken,
+  Npc,
+  Role,
+} from '../types';
 
 const BESTIARY_PRESETS = [
   { name: 'Cultista', hp: 14, ac: 12, size: 1, color: '#a855f7' },
@@ -33,6 +41,8 @@ interface TacticalMapProps {
   activeCharacterId: number | null;
   location: Location | null;
   tokens: MapToken[];
+  characters?: Character[];
+  npcs?: Npc[];
   campaignMonsters: CampaignMonster[];
   activeTurnTokenId: number | null;
   combatActive: boolean;
@@ -48,6 +58,9 @@ interface TacticalMapProps {
     color: string;
     hiddenFromPlayers: boolean;
     addToCombat: boolean;
+    entityType?: 'pc' | 'npc' | 'monster';
+    entityId?: number | null;
+    imageUrl?: string | null;
   }) => void;
   onUpdateToken: (tokenId: number, patch: { hp?: number; hiddenFromPlayers?: boolean }) => void;
   onDeleteToken: (tokenId: number) => void;
@@ -68,6 +81,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   activeCharacterId,
   location,
   tokens,
+  characters = [],
+  npcs = [],
   campaignMonsters,
   activeTurnTokenId,
   combatActive,
@@ -117,6 +132,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const [monsterColor, setMonsterColor] = useState('#a855f7');
   const [monsterHidden, setMonsterHidden] = useState(false);
   const [monsterAddCombat, setMonsterAddCombat] = useState(true);
+  const [tokenEntityType, setTokenEntityType] = useState<'pc' | 'npc' | 'monster'>('monster');
+  const [tokenEntityId, setTokenEntityId] = useState<number | null>(null);
+  const [tokenImageUrl, setTokenImageUrl] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -535,14 +553,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     }
   };
 
-  const revealAllFog = () => {
-    const all: string[] = [];
-    for (let c = 0; c < cols; c++) {
-      for (let r = 0; r < rows; r++) all.push(`${c},${r}`);
-    }
-    onUpdateFog(true, all);
-  };
-
   return (
     <div className="relative flex-1 flex flex-col overflow-hidden bg-slate-950">
       {/* Toolbar Mappa */}
@@ -625,8 +635,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                     ? 'bg-purple-500/20 text-purple-300 border-purple-500/50'
                     : 'bg-slate-950 text-slate-400 border-slate-800'
                 }`}
+                title="Attiva/Disattiva nebbia di guerra per i giocatori"
               >
-                <CloudFog className="h-3.5 w-3.5" /> Nebbia {fogEnabled ? 'ON' : 'OFF'}
+                <CloudFog className="h-3.5 w-3.5" /> {fogEnabled ? 'Nebbia ON (Nascosta)' : 'Nebbia OFF (Visibile)'}
               </button>
               <button
                 onClick={() => setTool('fog_reveal')}
@@ -652,16 +663,18 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 Pennello {brushSize}x{brushSize}
               </button>
               <button
-                onClick={revealAllFog}
+                onClick={() => onUpdateFog(false, [])}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-400 hover:text-emerald-300 cursor-pointer"
+                title="Disattiva la nebbia e mostra l'intera mappa ai giocatori"
               >
-                Svela tutto
+                Rendi tutta visibile
               </button>
               <button
                 onClick={() => onUpdateFog(true, [])}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-400 hover:text-rose-300 cursor-pointer"
+                title="Copri tutta la mappa con la nebbia di guerra"
               >
-                Copri tutto
+                Copri tutta
               </button>
             </>
           )}
@@ -689,8 +702,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               <button
                 onClick={() => setShowMonsterForm((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2.5 py-1 font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                title="Aggiungi singolo PG, NPC, mostro del bestiario o token personalizzato"
               >
-                <Plus className="h-3.5 w-3.5" /> Token
+                <Plus className="h-3.5 w-3.5" /> PG / NPC / Mostro
               </button>
               <button
                 onClick={() => fileInputRef.current?.click()}
@@ -740,6 +754,38 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             defaultValue=""
             onChange={(e) => {
               const val = e.target.value;
+              if (val.startsWith('pc:')) {
+                const id = Number(val.slice('pc:'.length));
+                const pc = characters.find((c) => c.id === id);
+                if (pc) {
+                  setMonsterLabel(pc.name);
+                  setMonsterHp(pc.hp);
+                  setMonsterAc(pc.ac);
+                  setMonsterSize(1);
+                  setMonsterColor('#38bdf8');
+                  setMonsterHidden(false);
+                  setTokenEntityType('pc');
+                  setTokenEntityId(pc.id);
+                  setTokenImageUrl(pc.referenceImagePath ?? null);
+                }
+                return;
+              }
+              if (val.startsWith('npc:')) {
+                const id = Number(val.slice('npc:'.length));
+                const npc = npcs.find((n) => n.id === id);
+                if (npc) {
+                  setMonsterLabel(npc.name);
+                  setMonsterHp(18);
+                  setMonsterAc(12);
+                  setMonsterSize(1);
+                  setMonsterColor('#10b981');
+                  setMonsterHidden(false);
+                  setTokenEntityType('npc');
+                  setTokenEntityId(npc.id);
+                  setTokenImageUrl(npc.referenceImagePath ?? null);
+                }
+                return;
+              }
               if (val.startsWith('campaign:')) {
                 const id = Number(val.slice('campaign:'.length));
                 const cm = campaignMonsters.find((m) => m.id === id);
@@ -749,6 +795,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                   setMonsterAc(cm.ac);
                   setMonsterSize(cm.sizeCells);
                   setMonsterColor(cm.color || '#dc2626');
+                  setTokenEntityType('monster');
+                  setTokenEntityId(cm.id);
+                  setTokenImageUrl(cm.imageUrl ?? null);
                 }
                 return;
               }
@@ -759,11 +808,32 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 setMonsterAc(p.ac);
                 setMonsterSize(p.size);
                 setMonsterColor(p.color);
+                setTokenEntityType('monster');
+                setTokenEntityId(null);
+                setTokenImageUrl(null);
               }
             }}
-            className="rounded-lg border border-amber-500/40 bg-slate-950 px-2 py-1 text-amber-200 max-w-[210px]"
+            className="rounded-lg border border-amber-500/40 bg-slate-950 px-2 py-1 text-amber-200 max-w-[230px]"
           >
-            <option value="">Bestiario rapido...</option>
+            <option value="">Scegli PG, NPC o Mostro...</option>
+            {characters.length > 0 && (
+              <optgroup label="Giocatori (PG)">
+                {characters.map((pc) => (
+                  <option key={`pc-${pc.id}`} value={`pc:${pc.id}`}>
+                    PG: {pc.name} (HP {pc.hp}, CA {pc.ac})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {npcs.length > 0 && (
+              <optgroup label="NPC della Campagna">
+                {npcs.map((npc) => (
+                  <option key={`npc-${npc.id}`} value={`npc:${npc.id}`}>
+                    NPC: {npc.name}{npc.role ? ` (${npc.role})` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {campaignMonsters.length > 0 && (
               <optgroup label="Bestiario Campagna">
                 {campaignMonsters.map((m) => (
@@ -851,7 +921,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 color: monsterColor,
                 hiddenFromPlayers: monsterHidden,
                 addToCombat: monsterAddCombat,
+                entityType: tokenEntityType,
+                entityId: tokenEntityId,
+                imageUrl: tokenImageUrl,
               });
+              setTokenEntityType('monster');
+              setTokenEntityId(null);
+              setTokenImageUrl(null);
               setShowMonsterForm(false);
             }}
             className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1 font-semibold text-white cursor-pointer"
@@ -924,18 +1000,16 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             >
               {selectedToken.hiddenFromPlayers ? <EyeOff className="h-3.5 w-3.5 text-rose-400" /> : <Eye className="h-3.5 w-3.5" />}
             </button>
-            {selectedToken.entityType === 'monster' && (
-              <button
-                onClick={() => {
-                  onDeleteToken(selectedToken.id);
-                  setSelectedTokenId(null);
-                }}
-                className="rounded bg-slate-800 p-1 text-rose-400 hover:bg-rose-950 cursor-pointer"
-                title="Rimuovi token"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+            <button
+              onClick={() => {
+                onDeleteToken(selectedToken.id);
+                setSelectedTokenId(null);
+              }}
+              className="rounded bg-slate-800 p-1 text-rose-400 hover:bg-rose-950 cursor-pointer"
+              title="Rimuovi token dalla mappa"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 

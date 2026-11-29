@@ -4,6 +4,7 @@ import {
   Heart,
   Image as ImageIcon,
   Loader2,
+  MapPin,
   Package,
   Shield,
   Skull,
@@ -32,6 +33,7 @@ interface EntityInspectModalProps {
     variant?: 'portrait' | 'standee'
   ) => Promise<void>;
   onAddToScene?: (entityType: 'pc' | 'npc' | 'monster', entityId: number) => void;
+  onAddToMap?: (entityType: 'pc' | 'npc' | 'monster', entityId: number) => void;
   onEditEntity?: (target: { kind: 'pc'; data: Character } | { kind: 'npc'; data: Npc }) => void;
   onProjectToTv?: (overlay: TvDisplayOverlay) => void;
   onClose: () => void;
@@ -48,6 +50,7 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
   generatingVisualKey,
   onGenerateVisual,
   onAddToScene,
+  onAddToMap,
   onEditEntity,
   onProjectToTv,
   onClose,
@@ -540,6 +543,18 @@ export const EntityInspectModal: React.FC<EntityInspectModalProps> = ({
                 >
                   <Tv className="h-3.5 w-3.5" />
                   Proietta in TV
+                </button>
+              )}
+
+              {target.kind !== 'item' && onAddToMap && (
+                <button
+                  type="button"
+                  onClick={() => onAddToMap(target.kind, target.data.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer"
+                  title="Aggiungi token nella mappa attuale"
+                >
+                  <MapPin className="h-3.5 w-3.5" />
+                  Metti in Mappa
                 </button>
               )}
 
