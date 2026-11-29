@@ -5,7 +5,7 @@ English | [Italiano](README.it.md)
 > **Showcase site & demo:** [alexlunder.github.io/living-table](https://alexlunder.github.io/living-table/) *(publish it with GitHub Pages from `Settings → Pages → Branch: main → /docs`)*
 
 > [!WARNING]
-> **No real authentication yet:** run Living Table only on a private, trusted network (LAN or tailnet) and never publish the port to the internet. See [SECURITY.md](SECURITY.md).
+> **Built for private networks.** Living Table has simple access control (a DM PIN plus a join code per campaign), but it is not hardened for the open internet. Set `DM_PIN` (8+ characters), run it on a LAN or a private tailnet, and never publish the port without an access layer in front of it. See [SECURITY.md](SECURITY.md).
 
 A standalone multiplayer platform for playing D&D 5e **in person at the table (with a TV screen and smartphones)** or **remotely**. It supports 3 modes you can switch between from the Lobby (**Configure AI**):
 - **Local (Ollama + FLUX):** 100% self-hosted on your own hardware (e.g. a mini-PC as the local server + a GPU node with VRAM arbitration).
@@ -47,7 +47,10 @@ The microphone requires HTTPS. Inside your tailnet, use **Tailscale Serve** (not
 ---
 
 ## Security and privacy
-- **No authentication (for now):** anyone who can reach the port can read and change everything, including the DM view.
+- **Access control:** the DM signs in with the global `DM_PIN` (at least 8 characters; a shorter value is ignored). Without `DM_PIN`, the DM booth only opens on the computer running the server. Players and the TV screen join a campaign with its **join code**, which the DM can copy (with ready-made invite links) and regenerate from the DM view. Roles are decided by the server through a signed, HttpOnly session cookie, not by the browser.
+- **Campaign PIN:** a campaign can also have its own DM PIN, a second lock the DM must unlock before running that campaign.
+- **Behind a proxy:** with Tailscale Serve or any reverse proxy on the same machine, set `TRUST_PROXY=loopback`, otherwise every player looks like the same address and wrong PINs or codes from one person can lock everyone out.
+- **Network:** cross-origin requests are refused (set `ALLOWED_ORIGINS` only for special setups); `HOST` picks the bind address. Living Table is still meant for private networks: it is not hardened for the open internet, so never publish the port without an access layer (e.g. Tailscale Serve inside your tailnet, or Cloudflare Access in front of a tunnel).
 - **Data is stored locally:** chat messages, voice transcripts and uploaded audio stay in the local SQLite database, with no expiry.
 - **Cloud BYOK or hybrid mode:** game text, microphone audio (speech-to-text) and images are sent to the provider you configure. Let your players know.
 - **API keys in plain text:** cloud keys entered in "Configure AI" are stored unencrypted in the SQLite file under `data/`. Protect that folder and its backups.
