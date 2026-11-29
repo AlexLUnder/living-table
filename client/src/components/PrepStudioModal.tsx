@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   FileText,
   Flame,
@@ -13,6 +15,7 @@ import {
   Map as MapIcon,
   Play,
   Plus,
+  RefreshCw,
   Skull,
   Sparkles,
   Trash2,
@@ -23,6 +26,7 @@ import {
 import type {
   CampaignItemType,
   CampaignSnapshot,
+  PrepAutoProgress,
   PrepExtractionBundle,
   SourceChunk,
 } from '../types';
@@ -30,6 +34,8 @@ import type {
 interface PrepStudioModalProps {
   snapshot: CampaignSnapshot;
   batchProgress: { done: number; total: number; currentLabel: string; finished: boolean } | null;
+  autoProgress: PrepAutoProgress | null;
+  onClearAutoProgress: () => void;
   onClose: () => void;
   onRefreshState: () => void;
 }
@@ -37,6 +43,8 @@ interface PrepStudioModalProps {
 export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   snapshot,
   batchProgress,
+  autoProgress,
+  onClearAutoProgress,
   onClose,
   onRefreshState,
 }) => {
@@ -52,6 +60,11 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [autoPrepare, setAutoPrepare] = useState(true);
+  const [autoGenVisuals, setAutoGenVisuals] = useState(true);
+  const [dragActive, setDragActive] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [localAutoProgress, setLocalAutoProgress] = useState<PrepAutoProgress | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('Italiano');
@@ -110,6 +123,68 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
     })();
   }, [selectedDocId]);
 
+  useEffect(() => {
+    void (async () => {
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/auto-status`);
+      if (res.ok) {
+        const data = (await res.json()) as { progress: PrepAutoProgress | null };
+        if (data.progress) setLocalAutoProgress(data.progress);
+      }
+    })();
+  }, [campaignId]);
+
+  const activeProgress = autoProgress ?? localAutoProgress;
+
+  useEffect(() => {
+    if (autoProgress) {
+      setLocalAutoProgress(autoProgress);
+    }
+  }, [autoProgress]);
+
+  useEffect(() => {
+    if (!activeProgress || activeProgress.finished) return;
+    const id = setInterval(async () => {
+      const res = await fetch(`/api/campaigns/${campaignId}/prep/auto-status`);
+      if (res.ok) {
+        const data = (await res.json()) as { progress: PrepAutoProgress | null };
+        if (data.progress) {
+          setLocalAutoProgress(data.progress);
+          if (data.progress.finished) onRefreshState();
+        }
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [campaignId, activeProgress, onRefreshState]);
+
+  const startAutoSetup = async (documentId: number) => {
+    onClearAutoProgress();
+    const res = await fetch(`/api/campaigns/${campaignId}/prep/auto-setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        documentId,
+        targetLanguage,
+        autoGenerateVisuals: autoGenVisuals,
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { progress: PrepAutoProgress };
+      setLocalAutoProgress(data.progress);
+      setStatusMsg(null);
+    } else {
+      const bodyText = await res.text().catch(() => '');
+      let detail = '';
+      if (bodyText) {
+        try {
+          detail = (JSON.parse(bodyText) as { error?: string }).error ?? '';
+        } catch {
+          detail = bodyText.slice(0, 140);
+        }
+      }
+      setStatusMsg(`Errore avvio preparazione automatica: ${detail || `HTTP ${res.status}`}`);
+    }
+  };
+
   const handleUploadFile = async (file: File) => {
     setUploadingDoc(true);
     setStatusMsg(null);
@@ -125,10 +200,16 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
           document: { id: number; title: string; chunkCount: number; extractedImages?: unknown[] };
         };
         setSelectedDocId(data.document.id);
-        const imgCount = data.document.extractedImages?.length ?? 0;
-        const imgNote = imgCount > 0 ? ` e ${imgCount} immagini/mappe dal PDF` : '';
-        setStatusMsg(`Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni${imgNote}).`);
         onRefreshState();
+        if (autoPrepare) {
+          await startAutoSetup(data.document.id);
+        } else {
+          const imgCount = data.document.extractedImages?.length ?? 0;
+          const imgNote = imgCount > 0 ? ` e ${imgCount} immagini/mappe dal PDF` : '';
+          setStatusMsg(
+            `Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni${imgNote}).`
+          );
+        }
       } else {
         const bodyText = await res.text().catch(() => '');
         let detail = '';
@@ -308,7 +389,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         {/* Navigation Tabs */}
         <div className="grid grid-cols-5 border-b border-slate-800 text-xs font-semibold bg-slate-950/60">
           {[
-            { id: 'book', label: 'Libro & AI', icon: BookOpen },
+            { id: 'book', label: 'Carica Manuale', icon: BookOpen },
             { id: 'beats', label: `Scaletta (${snapshot.sessionPlanBeats.length})`, icon: Layers },
             { id: 'bestiary', label: `Bestiario (${snapshot.campaignMonsters.length})`, icon: Skull },
             { id: 'items', label: `Oggetti (${snapshot.campaignItems.length})`, icon: Gift },
@@ -352,32 +433,294 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         )}
 
         <div className="flex-1 overflow-y-auto p-5">
-          {/* TAB 1: LIBRO & ESTRAZIONE AI */}
+          {/* TAB 1: CARICA MANUALE & AUTOMAZIONE */}
           {tab === 'book' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-5 space-y-4">
-                <div className="grimoire-card rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                      1. Carica Libro / Appunti (PDF, MD, TXT)
-                    </h3>
-                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer">
-                      {uploadingDoc ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                      Carica File
-                      <input
-                        type="file"
-                        accept=".pdf,.md,.txt,application/pdf,text/markdown,text/plain"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleUploadFile(f);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
+            <div className="space-y-4">
+              {/* Hero Dropzone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) void handleUploadFile(f);
+                }}
+                className={`rounded-2xl border-2 border-dashed p-6 text-center transition ${
+                  dragActive
+                    ? 'border-amber-400 bg-amber-500/15'
+                    : 'border-amber-500/40 bg-slate-950/75 hover:border-amber-400/80'
+                }`}
+              >
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 border border-amber-500/35">
+                  {uploadingDoc ? (
+                    <Loader2 className="h-6 w-6 animate-spin text-amber-300" />
+                  ) : (
+                    <Upload className="h-6 w-6 text-amber-300" />
+                  )}
+                </div>
+                <h3 className="font-display text-base font-bold text-amber-200">
+                  Trascina qui il manuale PDF / Markdown / TXT (fino a 200 MB) oppure clicca per sceglierlo
+                </h3>
+                <p className="mt-1 text-xs text-slate-400 max-w-2xl mx-auto">
+                  L'AI legge i capitoli, li traduce, crea luoghi, PNG, correlazioni, bestiario, oggetti, scaletta e prepara le mappe automaticamente.
+                </p>
+
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                  <label className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-lg cursor-pointer">
+                    {uploadingDoc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                    {uploadingDoc ? 'Caricamento in corso...' : 'Scegli Manuale dal Computer'}
+                    <input
+                      type="file"
+                      accept=".pdf,.md,.txt,application/pdf,text/markdown,text/plain"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {/* 3 opzioni essenziali gia pronte */}
+                <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-center gap-4 text-xs">
+                  <label className="flex items-center gap-2 text-slate-300">
+                    <span className="text-slate-400">Lingua campagna:</span>
+                    <select
+                      value={targetLanguage}
+                      onChange={(e) => setTargetLanguage(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
+                    >
+                      <option value="Italiano">Italiano</option>
+                      <option value="English">English</option>
+                      <option value="Español">Español</option>
+                      <option value="Français">Français</option>
+                      <option value="Deutsch">Deutsch</option>
+                    </select>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoPrepare}
+                      onChange={(e) => setAutoPrepare(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Prepara automaticamente tutto al caricamento
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoGenVisuals}
+                      onChange={(e) => setAutoGenVisuals(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Genera anche mappe e scene mancanti con FLUX
+                  </label>
+                </div>
+              </div>
+
+              {/* Card Stato Live & Risultati */}
+              {(uploadingDoc || activeProgress) && (
+                <div
+                  className={`grimoire-card rounded-2xl p-4 space-y-3 text-xs border ${
+                    activeProgress?.step === 'error'
+                      ? 'border-rose-500/45 bg-rose-950/25'
+                      : activeProgress?.step === 'done'
+                        ? 'border-emerald-500/45 bg-emerald-950/20'
+                        : 'border-amber-500/35'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {uploadingDoc || (activeProgress && !activeProgress.finished) ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                      ) : activeProgress?.step === 'done' ? (
+                        <Check className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <X className="h-4 w-4 text-rose-400" />
+                      )}
+                      <span className="font-display text-sm font-bold text-slate-100">
+                        {uploadingDoc
+                          ? 'Lettura file ed estrazione capitoli/mappe PDF...'
+                          : activeProgress?.step === 'done'
+                            ? `Campagna pronta dal manuale: ${activeProgress.documentTitle}`
+                            : activeProgress?.step === 'error'
+                              ? 'Preparazione automatica interrotta'
+                              : `${activeProgress?.documentTitle}`}
+                      </span>
+                    </div>
+                    {activeProgress && (
+                      <span className="text-[11px] font-semibold text-amber-300">
+                        Capitoli {activeProgress.chaptersProcessed}/{activeProgress.chaptersTotal} · {activeProgress.percent}%
+                      </span>
+                    )}
                   </div>
 
-                  <form onSubmit={(e) => void handleIngestPaste(e)} className="space-y-2 pt-2 border-t border-slate-800/80 text-xs">
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-900 border border-slate-800">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        activeProgress?.step === 'error'
+                          ? 'bg-rose-500'
+                          : activeProgress?.step === 'done'
+                            ? 'bg-emerald-500'
+                            : 'bg-gradient-to-r from-amber-500 to-sky-400'
+                      }`}
+                      style={{ width: `${uploadingDoc ? 8 : activeProgress?.percent ?? 0}%` }}
+                    />
+                  </div>
+
+                  <div className="text-[11px] text-slate-300">
+                    {uploadingDoc
+                      ? 'Estrazione testo e immagini in corso...'
+                      : activeProgress?.error || activeProgress?.currentLabel}
+                  </div>
+
+                  {activeProgress && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-1">
+                      {[
+                        { label: 'Luoghi', val: activeProgress.totals.locations },
+                        { label: 'PNG', val: activeProgress.totals.npcs },
+                        { label: 'Correlazioni', val: activeProgress.totals.relations },
+                        { label: 'Mostri', val: activeProgress.totals.monsters },
+                        { label: 'Oggetti', val: activeProgress.totals.items },
+                        { label: 'Scene', val: activeProgress.totals.sessionBeats },
+                        { label: 'Mappe PDF', val: activeProgress.totals.pdfMapsAssigned },
+                        { label: 'FLUX', val: activeProgress.totals.visualsGenerated },
+                      ].map((stat) => (
+                        <div
+                          key={stat.label}
+                          className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-center"
+                        >
+                          <div className="text-sm font-bold text-amber-300">{stat.val}</div>
+                          <div className="text-[10px] text-slate-400">{stat.label}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeProgress?.finished && activeProgress.step === 'done' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setTab('beats')}
+                        className="rounded-lg bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 px-3 py-1.5 font-semibold text-amber-200 cursor-pointer"
+                      >
+                        Vedi Scaletta ({snapshot.sessionPlanBeats.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab('bestiary')}
+                        className="rounded-lg bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 px-3 py-1.5 font-semibold text-rose-200 cursor-pointer"
+                      >
+                        Vedi Bestiario ({snapshot.campaignMonsters.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTab('items')}
+                        className="rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 px-3 py-1.5 font-semibold text-sky-200 cursor-pointer"
+                      >
+                        Vedi Oggetti ({snapshot.campaignItems.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="ml-auto rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-1.5 font-bold text-white cursor-pointer"
+                      >
+                        Chiudi e Gioca
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Lista compatta Manuali Caricati */}
+              {snapshot.sourceDocuments.length > 0 && (
+                <div className="grimoire-card rounded-xl p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold uppercase tracking-wider text-slate-300">
+                      Manuali caricati ({snapshot.sourceDocuments.length})
+                    </h4>
+                    <span className="text-[11px] text-slate-400">
+                      Puoi rilanciare l'importazione automatica o ispezionare i capitoli sotto
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {snapshot.sourceDocuments.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+                          selectedDocId === doc.id
+                            ? 'border-amber-500/60 bg-amber-500/10'
+                            : 'border-slate-800 bg-slate-950/70'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDocId(doc.id)}
+                          className="flex-1 text-left flex items-center gap-2 cursor-pointer min-w-0"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          <span className="truncate font-semibold text-slate-100">{doc.title}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {doc.chunkCount} cap.
+                            {doc.extractedImages && doc.extractedImages.length > 0
+                              ? ` · ${doc.extractedImages.length} img`
+                              : ''}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void startAutoSetup(doc.id)}
+                          disabled={Boolean(activeProgress && !activeProgress.finished)}
+                          className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer disabled:opacity-50"
+                          title="Rielabora automaticamente questo manuale"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Rielabora auto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await fetch(`/api/prep/documents/${doc.id}`, { method: 'DELETE' });
+                            if (selectedDocId === doc.id) setSelectedDocId(null);
+                            onRefreshState();
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          title="Elimina manuale"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Accordion Strumenti Avanzati */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="w-full flex items-center justify-between px-4 py-3 text-xs font-semibold text-slate-300 hover:text-amber-200 cursor-pointer"
+                >
+                  <span>Strumenti avanzati (singolo capitolo, traduzione testo, mappe PDF, appunti)</span>
+                  {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </button>
+
+                {showAdvanced && (
+                  <div className="border-t border-slate-800 p-4 grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="grimoire-card rounded-xl p-4 space-y-2 text-xs">
+                        <h3 className="font-bold uppercase tracking-wider text-amber-300">
+                          Incolla Appunti / Capitolo Manuale
+                        </h3>
+                        <form onSubmit={(e) => void handleIngestPaste(e)} className="space-y-2 text-xs">
                     <input
                       value={pasteTitle}
                       onChange={(e) => setPasteTitle(e.target.value)}
@@ -693,6 +1036,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
                     </div>
                   </div>
                 )}

@@ -47,6 +47,7 @@ import type {
   Npc,
   GpuNodeStatus,
   PendingProposal,
+  PrepAutoProgress,
   PresenceMember,
   Role,
   SessionRecap,
@@ -115,6 +116,7 @@ export function App() {
     currentLabel: string;
     finished: boolean;
   } | null>(null);
+  const [autoProgress, setAutoProgress] = useState<PrepAutoProgress | null>(null);
   const [recapModal, setRecapModal] = useState<{ mode: 'studio' | 'cinema'; recap: SessionRecap | null } | null>(null);
 
   const [micActive, setMicActive] = useState(false);
@@ -364,6 +366,11 @@ export function App() {
         setBatchProgress(payload);
       }
     );
+
+    socket.on('prep:auto_progress', (payload: PrepAutoProgress) => {
+      if (!active) return;
+      setAutoProgress(payload);
+    });
 
     return () => {
       active = false;
@@ -1168,6 +1175,8 @@ export function App() {
         <PrepStudioModal
           snapshot={snapshot}
           batchProgress={batchProgress}
+          autoProgress={autoProgress}
+          onClearAutoProgress={() => setAutoProgress(null)}
           onClose={() => setShowPrepStudio(false)}
           onRefreshState={() =>
             void fetchSnapshot(session.campaignId, session.role, session.characterId)

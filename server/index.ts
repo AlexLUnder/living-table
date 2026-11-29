@@ -53,6 +53,7 @@ import {
   getMapToken,
   getSourceChunkById,
   getSourceChunks,
+  getSourceDocumentById,
   listCampaigns,
   moveMapToken,
   resolveProposal,
@@ -91,6 +92,7 @@ import type {
   AudioMusic,
   AudioSfx,
   MapAoeTemplate,
+  PrepAutoProgress,
   Role,
   StageMode,
 } from './types.js';
@@ -989,6 +991,205 @@ app.post('/api/campaigns/:id/prep/commit', (req, res) => {
   const result = commitPrepBundle(campaignId, bundle, sourceDocId);
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json(result);
+});
+
+const autoProgressByCampaign = new Map<number, PrepAutoProgress>();
+
+function emitAutoProgress(campaignId: number, state: PrepAutoProgress): void {
+  const snapshotCopy: PrepAutoProgress = {
+    ...state,
+    totals: { ...state.totals },
+  };
+  autoProgressByCampaign.set(campaignId, snapshotCopy);
+  io.to(`campaign:${campaignId}:dm`).emit('prep:auto_progress', snapshotCopy);
+}
+
+app.get('/api/campaigns/:id/prep/auto-status', (req, res) => {
+  const campaignId = Number(req.params.id);
+  res.json({ progress: autoProgressByCampaign.get(campaignId) ?? null });
+});
+
+app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const documentId = Number(req.body?.documentId);
+  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
+  const autoGenerateVisuals = req.body?.autoGenerateVisuals !== false;
+  const maxChapters = Math.max(1, Math.min(8, Number(req.body?.maxChapters ?? 5) || 5));
+
+  const doc = getSourceDocumentById(documentId);
+  if (!doc || doc.campaignId !== campaignId) {
+    res.status(404).json({ error: 'Documento sorgente non trovato' });
+    return;
+  }
+  const allChunks = getSourceChunks(documentId);
+  if (allChunks.length === 0) {
+    res.status(400).json({ error: 'Il documento non contiene sezioni da analizzare' });
+    return;
+  }
+
+  const useful = allChunks.filter((c) => c.content.trim().length >= 80);
+  const pool = useful.length > 0 ? useful : allChunks;
+  const selected =
+    pool.length <= maxChapters
+      ? pool
+      : Array.from({ length: maxChapters }, (_, idx) => {
+          const pick = Math.floor((idx * pool.length) / maxChapters);
+          return pool[pick];
+        });
+
+  const state: PrepAutoProgress = {
+    documentId,
+    documentTitle: doc.title,
+    step: 'extracting',
+    percent: 5,
+    currentLabel: `Avvio preparazione automatica su ${selected.length} ${selected.length === 1 ? 'capitolo' : 'capitoli'}...`,
+    chaptersProcessed: 0,
+    chaptersTotal: selected.length,
+    totals: {
+      locations: 0,
+      npcs: 0,
+      relations: 0,
+      monsters: 0,
+      items: 0,
+      plotThreads: 0,
+      sessionBeats: 0,
+      pdfMapsAssigned: 0,
+      visualsGenerated: 0,
+    },
+    finished: false,
+  };
+
+  emitAutoProgress(campaignId, state);
+  res.status(202).json({ started: true, progress: state });
+
+  void (async () => {
+    const allCreatedLocIds: number[] = [];
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        const ch = selected[i];
+        state.step = 'extracting';
+        state.percent = Math.round(10 + (i / selected.length) * 55);
+        state.currentLabel = `Analisi e traduzione: ${ch.chapterTitle} (${i + 1}/${selected.length})`;
+        emitAutoProgress(campaignId, state);
+
+        const bundle = await extractPrepBundle(
+          campaignId,
+          ch.chapterTitle,
+          ch.translatedContent || ch.content,
+          targetLanguage
+        );
+        const committed = commitPrepBundle(campaignId, bundle, documentId);
+        state.totals.locations += committed.createdCounts.locations ?? 0;
+        state.totals.npcs += committed.createdCounts.npcs ?? 0;
+        state.totals.relations += committed.createdCounts.relations ?? 0;
+        state.totals.monsters += committed.createdCounts.monsters ?? 0;
+        state.totals.items += committed.createdCounts.items ?? 0;
+        state.totals.plotThreads += committed.createdCounts.plotThreads ?? 0;
+        state.totals.sessionBeats += committed.createdCounts.sessionBeats ?? 0;
+        allCreatedLocIds.push(...committed.createdLocationIds);
+
+        state.chaptersProcessed = i + 1;
+        state.percent = Math.round(10 + ((i + 1) / selected.length) * 55);
+        emitAutoProgress(campaignId, state);
+        io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+      }
+
+      if (doc.extractedImages.length > 0 && allCreatedLocIds.length > 0) {
+        const snapNow = getCampaignSnapshot(campaignId, 'dm');
+        const createdSet = new Set(allCreatedLocIds);
+        const targetLocs =
+          snapNow?.locations.filter((l) => createdSet.has(l.id) && !l.mapImageUrl) ?? [];
+        const pairCount = Math.min(targetLocs.length, doc.extractedImages.length);
+        for (let k = 0; k < pairCount; k++) {
+          updateLocationMap(targetLocs[k].id, { mapImageUrl: doc.extractedImages[k].url });
+          state.totals.pdfMapsAssigned += 1;
+        }
+        if (pairCount > 0) {
+          emitAutoProgress(campaignId, state);
+          io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+        }
+      }
+
+      if (autoGenerateVisuals) {
+        const snapVis = getCampaignSnapshot(campaignId, 'dm');
+        if (snapVis) {
+          const createdSet = new Set(allCreatedLocIds);
+          const prioritized = [
+            ...snapVis.locations.filter((l) => createdSet.has(l.id)),
+            ...snapVis.locations.filter((l) => !createdSet.has(l.id)),
+          ]
+            .filter((l) => !l.mapImageUrl || !l.imageUrl)
+            .slice(0, 4);
+
+          const jobs: Array<{ label: string; run: () => Promise<void> }> = [];
+          for (const loc of prioritized) {
+            if (!loc.mapImageUrl) {
+              jobs.push({
+                label: `Generazione mappa FLUX: ${loc.name}`,
+                run: async () => {
+                  const url = await gpuArbiter.runFluxJob(() =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: '',
+                      prompt: `${loc.name}. ${loc.description}`,
+                      locationName: loc.name,
+                      mood: loc.mood,
+                      kind: 'map',
+                    })
+                  );
+                  updateLocationMap(loc.id, { mapImageUrl: url });
+                },
+              });
+            }
+            if (!loc.imageUrl) {
+              jobs.push({
+                label: `Generazione scena FLUX: ${loc.name}`,
+                run: async () => {
+                  const url = await gpuArbiter.runFluxJob(() =>
+                    generateSceneImage({
+                      campaignTitle: snapVis.campaign.title,
+                      stylePrompt: snapVis.campaign.stylePrompt,
+                      loraName: snapVis.campaign.loraName,
+                      prompt: `${loc.name}. ${loc.description}`,
+                      locationName: loc.name,
+                      mood: loc.mood,
+                      kind: 'scene',
+                    })
+                  );
+                  setLocationImage(loc.id, url);
+                },
+              });
+            }
+          }
+
+          for (let j = 0; j < jobs.length; j++) {
+            state.step = 'visuals';
+            state.percent = Math.round(70 + (j / Math.max(1, jobs.length)) * 25);
+            state.currentLabel = jobs[j].label;
+            emitAutoProgress(campaignId, state);
+            await jobs[j].run();
+            state.totals.visualsGenerated += 1;
+            io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+          }
+        }
+      }
+
+      state.step = 'done';
+      state.percent = 100;
+      state.finished = true;
+      state.currentLabel = 'Preparazione completata!';
+      emitAutoProgress(campaignId, state);
+      io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+    } catch (err) {
+      console.error('[PrepAutoSetup] Errore pipeline:', err);
+      state.step = 'error';
+      state.finished = true;
+      state.currentLabel = 'Errore durante la preparazione';
+      state.error = err instanceof Error ? err.message : 'Errore preparazione automatica';
+      emitAutoProgress(campaignId, state);
+    }
+  })();
 });
 
 app.post('/api/campaigns/:id/prep/monsters', (req, res) => {

@@ -2152,6 +2152,11 @@ export function createSourceDocument(
   };
 }
 
+export function getSourceDocumentById(docId: number): SourceDocument | null {
+  const row = db.prepare('SELECT * FROM source_documents WHERE id = ?').get(docId) as Row | undefined;
+  return row ? mapSourceDocument(row) : null;
+}
+
 export function getSourceChunks(documentId: number): SourceChunk[] {
   const rows = db
     .prepare('SELECT * FROM source_chunks WHERE document_id = ? ORDER BY chunk_index ASC')
@@ -2444,7 +2449,7 @@ export function commitPrepBundle(
   campaignId: number,
   bundle: PrepExtractionBundle,
   sourceDocId: number | null = null
-): { createdCounts: Record<string, number> } {
+): { createdCounts: Record<string, number>; createdLocationIds: number[] } {
   const counts: Record<string, number> = {
     locations: 0,
     npcs: 0,
@@ -2454,29 +2459,43 @@ export function commitPrepBundle(
     plotThreads: 0,
     sessionBeats: 0,
   };
+  const createdLocationIds: number[] = [];
 
   const locNameMap = new Map<string, number>();
   const existingLocs = db.prepare('SELECT id, name FROM locations WHERE campaign_id = ?').all(campaignId) as Row[];
   for (const el of existingLocs) {
-    locNameMap.set(String(el.name).toLowerCase(), Number(el.id));
+    locNameMap.set(String(el.name).trim().toLowerCase(), Number(el.id));
   }
 
   for (const loc of bundle.locations ?? []) {
-    if (!loc.name?.trim()) continue;
+    const cleanName = loc.name?.trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (locNameMap.has(key)) continue;
     const created = createLocation(campaignId, {
-      name: loc.name,
-      description: loc.description || loc.name,
+      name: cleanName,
+      description: loc.description || cleanName,
       mood: loc.mood ?? 'mystery',
       ambience: loc.ambience ?? 'none',
     });
-    locNameMap.set(created.name.toLowerCase(), created.id);
+    locNameMap.set(key, created.id);
+    createdLocationIds.push(created.id);
     counts.locations += 1;
   }
 
+  const existingNpcs = new Set(
+    (db.prepare('SELECT name FROM npcs WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+      String(r.name).trim().toLowerCase()
+    )
+  );
   for (const npc of bundle.npcs ?? []) {
-    if (!npc.name?.trim()) continue;
+    const cleanName = npc.name?.trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (existingNpcs.has(key)) continue;
+    existingNpcs.add(key);
     createNpc(campaignId, {
-      name: npc.name,
+      name: cleanName,
       role: npc.role || 'Personaggio',
       personality: npc.personality,
       goals: npc.goals,
@@ -2485,39 +2504,95 @@ export function commitPrepBundle(
     counts.npcs += 1;
   }
 
+  const existingRels = new Set(
+    (
+      db
+        .prepare('SELECT source_name, target_name, relation_type FROM entity_relations WHERE campaign_id = ?')
+        .all(campaignId) as Row[]
+    ).map(
+      (r) =>
+        `${String(r.source_name).trim().toLowerCase()}|${String(r.target_name).trim().toLowerCase()}|${String(
+          r.relation_type
+        )
+          .trim()
+          .toLowerCase()}`
+    )
+  );
   for (const rel of bundle.relations ?? []) {
-    if (!rel.sourceName?.trim() || !rel.targetName?.trim()) continue;
-    createEntityRelation(campaignId, rel);
+    const src = rel.sourceName?.trim();
+    const tgt = rel.targetName?.trim();
+    if (!src || !tgt) continue;
+    const rType = (rel.relationType ?? 'alleato').toLowerCase();
+    const key = `${src.toLowerCase()}|${tgt.toLowerCase()}|${rType}`;
+    if (existingRels.has(key)) continue;
+    existingRels.add(key);
+    createEntityRelation(campaignId, { ...rel, sourceName: src, targetName: tgt });
     counts.relations += 1;
   }
 
+  const existingMonsters = new Set(
+    (db.prepare('SELECT name FROM campaign_monsters WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+      String(r.name).trim().toLowerCase()
+    )
+  );
   for (const m of bundle.monsters ?? []) {
-    if (!m.name?.trim()) continue;
-    createCampaignMonster(campaignId, { ...m, sourceDocId });
+    const cleanName = m.name?.trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (existingMonsters.has(key)) continue;
+    existingMonsters.add(key);
+    createCampaignMonster(campaignId, { ...m, name: cleanName, sourceDocId });
     counts.monsters += 1;
   }
 
+  const existingItems = new Set(
+    (db.prepare('SELECT name FROM campaign_items WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+      String(r.name).trim().toLowerCase()
+    )
+  );
   for (const it of bundle.items ?? []) {
-    if (!it.name?.trim()) continue;
-    createCampaignItem(campaignId, { ...it, sourceDocId });
+    const cleanName = it.name?.trim();
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (existingItems.has(key)) continue;
+    existingItems.add(key);
+    createCampaignItem(campaignId, { ...it, name: cleanName, sourceDocId });
     counts.items += 1;
   }
 
+  const existingThreads = new Set(
+    (db.prepare('SELECT title FROM plot_threads WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+      String(r.title).trim().toLowerCase()
+    )
+  );
   for (const th of bundle.plotThreads ?? []) {
-    if (!th.title?.trim()) continue;
+    const cleanTitle = th.title?.trim();
+    if (!cleanTitle) continue;
+    const key = cleanTitle.toLowerCase();
+    if (existingThreads.has(key)) continue;
+    existingThreads.add(key);
     addPlotThread(campaignId, {
-      title: th.title,
-      description: th.description || th.title,
+      title: cleanTitle,
+      description: th.description || cleanTitle,
       urgency: th.urgency ?? 3,
     });
     counts.plotThreads += 1;
   }
 
+  const existingBeats = new Set(
+    (db.prepare('SELECT title FROM session_plans WHERE campaign_id = ?').all(campaignId) as Row[]).map((r) =>
+      String(r.title).trim().toLowerCase()
+    )
+  );
   for (const b of bundle.sessionBeats ?? []) {
-    if (!b.title?.trim()) continue;
-    const locId = b.locationName ? locNameMap.get(b.locationName.toLowerCase()) ?? null : null;
+    const cleanTitle = b.title?.trim();
+    if (!cleanTitle) continue;
+    const key = cleanTitle.toLowerCase();
+    if (existingBeats.has(key)) continue;
+    existingBeats.add(key);
+    const locId = b.locationName ? locNameMap.get(b.locationName.trim().toLowerCase()) ?? null : null;
     createSessionBeat(campaignId, {
-      title: b.title,
+      title: cleanTitle,
       summary: b.summary,
       locationId: locId,
       monsterNames: b.monsterNames ?? [],
@@ -2527,5 +2602,5 @@ export function commitPrepBundle(
     counts.sessionBeats += 1;
   }
 
-  return { createdCounts: counts };
+  return { createdCounts: counts, createdLocationIds };
 }

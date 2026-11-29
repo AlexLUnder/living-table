@@ -434,3 +434,26 @@ export interface PresenceMember {
   role: Role;
   characterId: number | null;
 }
+
+export interface PrepAutoProgress {
+  documentId: number;
+  documentTitle: string;
+  step: 'idle' | 'extracting' | 'visuals' | 'done' | 'error';
+  percent: number;
+  currentLabel: string;
+  chaptersProcessed: number;
+  chaptersTotal: number;
+  totals: {
+    locations: number;
+    npcs: number;
+    relations: number;
+    monsters: number;
+    items: number;
+    plotThreads: number;
+    sessionBeats: number;
+    pdfMapsAssigned: number;
+    visualsGenerated: number;
+  };
+  finished: boolean;
+  error?: string;
+}
