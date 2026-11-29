@@ -178,7 +178,15 @@ export function matchRoutePolicy(method: string, urlPath: string): RouteMatch | 
           ok = false;
           break;
         }
-        params.push(segs[i]);
+        // Stessa decodifica che Express applica a req.params (es. %31 -> 1).
+        let value = segs[i];
+        try {
+          value = decodeURIComponent(value);
+        } catch {
+          ok = false;
+          break;
+        }
+        params.push(value);
       } else if (pSegs[i] !== segs[i]) {
         ok = false;
         break;

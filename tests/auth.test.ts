@@ -116,6 +116,12 @@ describe('autenticazione e ruoli (senza DM_PIN, DM da loopback)', () => {
       );
       assert.ok(res.status === 401, `${r.method} ${r.path} -> ${res.status}`);
     }
+    // Maiuscole e barre finali non aggirano il controllo (Express non distingue le maiuscole).
+    for (const urlPath of [`/API/campaigns/${campaignId}/state?role=dm`, `/Api/Campaigns/${campaignId}/export`, `/api/campaigns/${campaignId}/state/`]) {
+      assert.equal((await api(urlPath)).status, 401, urlPath);
+    }
+    assert.equal((await api('/API/campaigns', { method: 'POST', body: { title: 'x' } })).status, 401);
+    assert.equal((await api('/GENERATED/x.png')).status, 401);
     // Statici protetti, Lobby pubblica.
     assert.equal((await api('/generated/qualsiasi.png')).status, 401);
     assert.equal((await api('/audio/music/x.mp3')).status, 401);
@@ -306,6 +312,9 @@ describe('autenticazione e ruoli (senza DM_PIN, DM da loopback)', () => {
     // Giocatori e assenza di sessione: mai.
     assert.equal((await api(`/api/campaigns/${campaignId}`, { method: 'PATCH', cookie: player, body: { dmPin: '' } })).status, 403);
     assert.equal((await api(`/api/campaigns/${campaignId}`, { method: 'PATCH', body: { dmPin: '' } })).status, 401);
+    // Un id codificato (%3X) non salta il controllo dello sblocco.
+    const encodedId = campaignId < 10 ? `%3${campaignId}` : String(campaignId);
+    assert.equal((await api(`/api/campaigns/${encodedId}/state?role=dm`, { cookie: freshDm })).status, 403);
     // Il PIN da solo non concede nulla: verify-dm senza sessione DM = 401.
     assert.equal((await api(`/api/campaigns/${campaignId}/verify-dm`, { method: 'POST', body: { pin: '4321' } })).status, 401);
     assert.equal(

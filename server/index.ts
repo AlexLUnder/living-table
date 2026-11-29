@@ -354,11 +354,13 @@ app.use((req, res, next) => {
 
 // Autorizzazione di tutte le route /api secondo ROUTE_POLICIES (default: solo DM).
 app.use((req, res, next) => {
-  if (req.path !== '/api' && !req.path.startsWith('/api/')) {
+  // Express confronta le route senza distinguere maiuscole/minuscole: anche qui (/API/... = /api/...).
+  const reqPath = req.path.toLowerCase();
+  if (reqPath !== '/api' && !reqPath.startsWith('/api/')) {
     next();
     return;
   }
-  const match = matchRoutePolicy(req.method, req.path);
+  const match = matchRoutePolicy(req.method, reqPath);
   const access = match?.policy.access ?? 'dm';
   if (access === 'public') {
     next();
