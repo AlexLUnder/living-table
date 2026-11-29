@@ -45,6 +45,7 @@ import type {
   WorldGraphStickyNote,
 } from '../types';
 import type { InspectTarget } from './EntityInspectModal';
+import { translate, useI18n } from '../i18n';
 
 interface WorldGraphModalProps {
   snapshot: CampaignSnapshot;
@@ -112,14 +113,15 @@ type Selection =
   | { type: 'group'; id: string }
   | null;
 
-const RELATION_META: Record<RelationType, { label: string; color: string }> = {
-  alleato: { label: 'Alleato', color: '#34d399' },
-  famiglia: { label: 'Famiglia', color: '#38bdf8' },
-  fazione: { label: 'Fazione', color: '#f59e0b' },
-  rivale: { label: 'Rivale', color: '#fb923c' },
-  nemico: { label: 'Nemico', color: '#fb7185' },
-  debito: { label: 'Debito', color: '#a78bfa' },
-  segreto: { label: 'Segreto', color: '#e879f9' },
+// Display labels: i18n keys `worldGraph.relation.<type>` (the type is the stored value).
+const RELATION_META: Record<RelationType, { color: string }> = {
+  alleato: { color: '#34d399' },
+  famiglia: { color: '#38bdf8' },
+  fazione: { color: '#f59e0b' },
+  rivale: { color: '#fb923c' },
+  nemico: { color: '#fb7185' },
+  debito: { color: '#a78bfa' },
+  segreto: { color: '#e879f9' },
 };
 
 const STICKY_THEMES: Record<
@@ -131,7 +133,6 @@ const STICKY_THEMES: Record<
     frameBg: string;
     frameBorder: string;
     swatch: string;
-    label: string;
   }
 > = {
   amber: {
@@ -141,7 +142,6 @@ const STICKY_THEMES: Record<
     frameBg: 'rgba(245, 158, 11, 0.06)',
     frameBorder: 'rgba(245, 158, 11, 0.45)',
     swatch: 'bg-amber-400',
-    label: 'Ambra',
   },
   sky: {
     bg: 'bg-sky-950/90',
@@ -150,7 +150,6 @@ const STICKY_THEMES: Record<
     frameBg: 'rgba(56, 189, 248, 0.06)',
     frameBorder: 'rgba(56, 189, 248, 0.45)',
     swatch: 'bg-sky-400',
-    label: 'Cielo',
   },
   emerald: {
     bg: 'bg-emerald-950/90',
@@ -159,7 +158,6 @@ const STICKY_THEMES: Record<
     frameBg: 'rgba(16, 185, 129, 0.06)',
     frameBorder: 'rgba(16, 185, 129, 0.45)',
     swatch: 'bg-emerald-400',
-    label: 'Smeraldo',
   },
   rose: {
     bg: 'bg-rose-950/90',
@@ -168,7 +166,6 @@ const STICKY_THEMES: Record<
     frameBg: 'rgba(244, 63, 94, 0.06)',
     frameBorder: 'rgba(244, 63, 94, 0.45)',
     swatch: 'bg-rose-400',
-    label: 'Rosa',
   },
   violet: {
     bg: 'bg-violet-950/90',
@@ -177,7 +174,6 @@ const STICKY_THEMES: Record<
     frameBg: 'rgba(167, 139, 250, 0.06)',
     frameBorder: 'rgba(167, 139, 250, 0.45)',
     swatch: 'bg-violet-400',
-    label: 'Viola',
   },
 };
 
@@ -318,6 +314,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
   onInspectEntity,
   onClose,
 }) => {
+  const { t, tOr } = useI18n();
+  // Content written into the board (default note/section text) follows the campaign language.
+  const campaignLang = snapshot.campaign.language ?? 'it';
+  const relationLabel = (rt: string) => tOr(`worldGraph.relation.${rt}`, rt);
   const savedGraph: WorldGraphState = snapshot.campaign.worldGraph ?? {
     positions: {},
     notes: [],
@@ -498,7 +498,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: pc.id,
         label: pc.name.split(' ')[0],
         fullName: pc.name,
-        sublabel: `${pc.race} • ${pc.charClass} Lv.${pc.level}`,
+        sublabel: t('common.raceClassLevel', { race: pc.race, charClass: pc.charClass, level: pc.level }),
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -506,16 +506,16 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         imageUrl: pc.referenceImagePath || pc.fullBodyImageUrl || null,
         hasSecret: Boolean(role === 'dm' && pc.secrets),
         badges: [
-          { text: `HP ${pc.hp}/${pc.maxHp}`, tone: 'emerald' },
-          { text: `CA ${pc.ac}`, tone: 'sky' },
+          { text: t('common.hpValue', { hp: pc.hp, maxHp: pc.maxHp }), tone: 'emerald' },
+          { text: t('common.acValue', { ac: pc.ac }), tone: 'sky' },
         ],
         details: [
-          `${pc.race} • ${pc.charClass} Lv.${pc.level}`,
-          ...(pc.traits ? [`Tratti: ${pc.traits}`] : []),
-          ...(pc.bonds ? [`Legami: ${pc.bonds}`] : []),
-          ...(pc.flaws ? [`Difetti: ${pc.flaws}`] : []),
-          ...(pc.oaths ? [`Giuramenti: ${pc.oaths}`] : []),
-          ...(role === 'dm' && pc.secrets ? [`Segreto DM: ${pc.secrets}`] : []),
+          t('common.raceClassLevel', { race: pc.race, charClass: pc.charClass, level: pc.level }),
+          ...(pc.traits ? [t('worldGraph.traits', { text: pc.traits })] : []),
+          ...(pc.bonds ? [t('worldGraph.bonds', { text: pc.bonds })] : []),
+          ...(pc.flaws ? [t('worldGraph.flaws', { text: pc.flaws })] : []),
+          ...(pc.oaths ? [t('worldGraph.oaths', { text: pc.oaths })] : []),
+          ...(role === 'dm' && pc.secrets ? [t('worldGraph.dmSecret', { text: pc.secrets })] : []),
         ],
         pc,
       });
@@ -531,7 +531,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: npc.id,
         label: npc.name,
         fullName: npc.name,
-        sublabel: npc.role || 'PNG',
+        sublabel: npc.role || t('worldGraph.npcFallbackRole'),
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -540,7 +540,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         hasSecret: Boolean(role === 'dm' && npc.secrets),
         badges: [
           {
-            text: npc.status,
+            text: tOr(`worldGraph.npcStatus.${npc.status}`, npc.status),
             tone:
               npc.status === 'vivo'
                 ? 'emerald'
@@ -550,10 +550,13 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
           },
         ],
         details: [
-          `Ruolo: ${npc.role || '—'} (${npc.status})`,
-          ...(npc.personality ? [`Personalità: ${npc.personality}`] : []),
-          ...(npc.goals ? [`Obiettivi: ${npc.goals}`] : []),
-          ...(role === 'dm' && npc.secrets ? [`Segreto DM: ${npc.secrets}`] : []),
+          t('worldGraph.npcRoleLine', {
+            role: npc.role || '—',
+            status: tOr(`worldGraph.npcStatus.${npc.status}`, npc.status),
+          }),
+          ...(npc.personality ? [t('worldGraph.personality', { text: npc.personality })] : []),
+          ...(npc.goals ? [t('worldGraph.goals', { text: npc.goals })] : []),
+          ...(role === 'dm' && npc.secrets ? [t('worldGraph.dmSecret', { text: npc.secrets })] : []),
         ],
         npc,
       });
@@ -569,7 +572,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: th.id,
         label: th.title,
         fullName: th.title,
-        sublabel: `Trama • ${th.status}`,
+        sublabel: t('worldGraph.threadSublabel', { status: th.status }),
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -577,13 +580,15 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         imageUrl: null,
         hasSecret: false,
         badges: [
-          { text: `Urgenza ${th.urgency}/5`, tone: th.urgency >= 4 ? 'rose' : 'amber' },
+          { text: t('worldGraph.urgency', { urgency: th.urgency }), tone: th.urgency >= 4 ? 'rose' : 'amber' },
           { text: th.status, tone: th.status === 'active' ? 'emerald' : 'slate' },
         ],
         details: [
           th.title,
           th.description,
-          ...(th.linkedEntities.length > 0 ? [`Entità: ${th.linkedEntities.join(', ')}`] : []),
+          ...(th.linkedEntities.length > 0
+            ? [t('worldGraph.linkedEntities', { list: th.linkedEntities.join(', ') })]
+            : []),
         ],
         thread: th,
       });
@@ -600,7 +605,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: loc.id,
         label: loc.name,
         fullName: loc.name,
-        sublabel: `Luogo • ${loc.mood}`,
+        sublabel: t('worldGraph.locationSublabel', { mood: loc.mood }),
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -608,10 +613,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         imageUrl: loc.imageUrl || loc.mapImageUrl || null,
         hasSecret: false,
         badges: [
-          ...(isActive ? [{ text: 'Attiva', tone: 'amber' as const }] : []),
+          ...(isActive ? [{ text: t('worldGraph.activeBadge'), tone: 'amber' as const }] : []),
           { text: loc.mood, tone: 'sky' as const },
         ],
-        details: [loc.name, loc.description || 'Nessuna descrizione', `Atmosfera: ${loc.mood} / ${loc.ambience}`],
+        details: [
+          loc.name,
+          loc.description || t('worldGraph.noDescription'),
+          t('worldGraph.atmosphere', { mood: loc.mood, ambience: loc.ambience }),
+        ],
         loc,
       });
     });
@@ -620,13 +629,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
       const id = `item-${it.id}`;
       const p = posOf(id);
       const dims = NODE_DIMENSIONS.item;
+      const itemTypeLabel = tOr(`worldGraph.itemType.${it.itemType}`, it.itemType.replace('_', ' '));
       out.push({
         id,
         kind: 'item',
         entityId: it.id,
         label: it.name,
         fullName: it.name,
-        sublabel: `${it.itemType.replace('_', ' ')} • ${it.rarity}`,
+        sublabel: `${itemTypeLabel} • ${it.rarity}`,
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -635,12 +645,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         hasSecret: Boolean(role === 'dm' && (it.dmSecret || !it.revealedToPlayers)),
         badges: [
           { text: it.rarity, tone: 'violet' },
-          { text: it.revealedToPlayers ? 'Rivelato' : 'DM', tone: it.revealedToPlayers ? 'emerald' : 'slate' },
+          {
+            text: it.revealedToPlayers ? t('worldGraph.revealedBadge') : t('worldGraph.dmBadge'),
+            tone: it.revealedToPlayers ? 'emerald' : 'slate' },
         ],
         details: [
-          `${it.name} (${it.itemType.replace('_', ' ')} • ${it.rarity})`,
-          it.description || 'Nessuna descrizione',
-          ...(role === 'dm' && it.dmSecret ? [`Segreto DM: ${it.dmSecret}`] : []),
+          `${it.name} (${itemTypeLabel} • ${it.rarity})`,
+          it.description || t('worldGraph.noDescription'),
+          ...(role === 'dm' && it.dmSecret ? [t('worldGraph.dmSecret', { text: it.dmSecret })] : []),
         ],
         item: it,
       });
@@ -656,7 +668,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: m.id,
         label: m.name,
         fullName: m.name,
-        sublabel: `Bestiario • GS ${m.cr}`,
+        sublabel: t('worldGraph.monsterSublabel', { cr: m.cr }),
         x: p.x,
         y: p.y,
         width: dims.width,
@@ -664,14 +676,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         imageUrl: m.imageUrl || m.fullBodyImageUrl || null,
         hasSecret: role === 'dm',
         badges: [
-          { text: `HP ${m.hp}`, tone: 'rose' },
-          { text: `CA ${m.ac}`, tone: 'sky' },
+          { text: t('worldGraph.hpBadge', { hp: m.hp }), tone: 'rose' },
+          { text: t('common.acValue', { ac: m.ac }), tone: 'sky' },
         ],
         details: [
-          `${m.name} (GS ${m.cr}, HP ${m.hp}, CA ${m.ac})`,
-          ...(m.attacks ? [`Attacchi: ${m.attacks}`] : []),
-          ...(m.abilities ? [`Capacità: ${m.abilities}`] : []),
-          ...(role === 'dm' && m.notes ? [`Note DM: ${m.notes}`] : []),
+          t('worldGraph.monsterSummary', { name: m.name, cr: m.cr, hp: m.hp, ac: m.ac }),
+          ...(m.attacks ? [t('worldGraph.attacks', { text: m.attacks })] : []),
+          ...(m.abilities ? [t('worldGraph.abilities', { text: m.abilities })] : []),
+          ...(role === 'dm' && m.notes ? [t('worldGraph.dmNotes', { text: m.notes })] : []),
         ],
         monster: m,
       });
@@ -686,23 +698,23 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
         entityId: -(idx + 1),
         label: f.name,
         fullName: f.name,
-        sublabel: 'Entità / Fazione',
+        sublabel: t('worldGraph.factionSublabel'),
         x: p.x,
         y: p.y,
         width: dims.width,
         height: dims.height,
         imageUrl: null,
         hasSecret: false,
-        badges: [{ text: 'Fazione / Nodo', tone: 'slate' }],
+        badges: [{ text: t('worldGraph.factionBadge'), tone: 'slate' }],
         details: [
           f.name,
-          'Nodo collegato dalle relazioni della campagna (fazione, gruppo o riferimento esterno).',
+          t('worldGraph.factionDetail'),
         ],
       });
     });
 
     return out;
-  }, [snapshot, graphState.positions, autoPositions, role, unmatchedRelationEntities]);
+  }, [snapshot, graphState.positions, autoPositions, role, unmatchedRelationEntities, t, tOr]);
 
   const visibleNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -727,13 +739,13 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
       if (!from || !to || from.id === to.id) continue;
       if (!visibleNodeMap.has(from.id) || !visibleNodeMap.has(to.id)) continue;
       if (filters.onlyDmSecrets && role === 'dm' && !rel.secretDm) continue;
-      const meta = RELATION_META[rel.relationType] ?? { label: rel.relationType, color: '#34d399' };
+      const meta = RELATION_META[rel.relationType] ?? { color: '#34d399' };
       out.push({
         id: `rel-${rel.id}`,
         kind: 'relation',
         fromId: from.id,
         toId: to.id,
-        label: meta.label,
+        label: relationLabel(rel.relationType),
         color: meta.color,
         dashed: Boolean(rel.secretDm),
         secretDm: Boolean(rel.secretDm),
@@ -810,7 +822,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     }
 
     return out;
-  }, [snapshot, allNodes, visibleNodeMap, filters, role]);
+  }, [snapshot, allNodes, visibleNodeMap, filters, role, tOr]);
 
   const visibleNotes = useMemo(() => {
     if (!filters.notes) return [];
@@ -944,7 +956,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     const id = `note-${Date.now()}`;
     const note: WorldGraphStickyNote = {
       id,
-      text: 'Nuovo appunto...',
+      text: translate(campaignLang, 'worldGraph.defaultNoteText'),
       x: Math.round(wPos.x - 98),
       y: Math.round(wPos.y - 62),
       color: 'amber',
@@ -958,7 +970,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     setShowInspector(true);
     setTool('select');
     void persistGraph(next);
-  }, [persistGraph, role, screenToWorld]);
+  }, [campaignLang, persistGraph, role, screenToWorld]);
 
   const addGroupFrame = useCallback(() => {
     if (role !== 'dm') return;
@@ -970,7 +982,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     const id = `group-${Date.now()}`;
     const group: WorldGraphGroup = {
       id,
-      title: 'Nuova Fazione / Zona',
+      title: translate(campaignLang, 'worldGraph.defaultGroupTitle'),
       x: Math.round(wPos.x - 190),
       y: Math.round(wPos.y - 140),
       width: 380,
@@ -986,7 +998,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
     setShowInspector(true);
     setTool('select');
     void persistGraph(next);
-  }, [persistGraph, role, screenToWorld]);
+  }, [campaignLang, persistGraph, role, screenToWorld]);
 
   const handleAutoArrange = useCallback(() => {
     if (role !== 'dm') return;
@@ -1220,7 +1232,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
             </span>
             <div className="min-w-0">
               <h2 className="font-display text-sm font-bold text-slate-100 truncate">
-                World Board &amp; Relazioni — {snapshot.campaign.title}
+                {t('worldGraph.title', { title: snapshot.campaign.title })}
               </h2>
             </div>
           </div>
@@ -1245,25 +1257,25 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     }
                   }
                 }}
-                placeholder="Cerca nodo..."
+                placeholder={t('worldGraph.searchPlaceholder')}
                 className="w-36 sm:w-44 rounded-lg border border-slate-800 bg-slate-900 pl-8 pr-2 py-1 text-[11px] text-slate-100 focus:border-amber-500/50 focus:outline-none"
               />
             </div>
 
             {(
               [
-                { key: 'pc', label: 'PG', count: counts.pc, activeCls: 'border-sky-500/50 bg-sky-500/15 text-sky-200' },
-                { key: 'npc', label: 'NPC', count: counts.npc, activeCls: 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200' },
-                { key: 'thread', label: 'Trame', count: counts.thread, activeCls: 'border-amber-500/50 bg-amber-500/15 text-amber-200' },
-                { key: 'loc', label: 'Luoghi', count: counts.loc, activeCls: 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200' },
-                { key: 'item', label: 'Oggetti', count: counts.item, activeCls: 'border-violet-500/50 bg-violet-500/15 text-violet-200' },
+                { key: 'pc', label: t('worldGraph.filterPc'), count: counts.pc, activeCls: 'border-sky-500/50 bg-sky-500/15 text-sky-200' },
+                { key: 'npc', label: t('worldGraph.filterNpc'), count: counts.npc, activeCls: 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200' },
+                { key: 'thread', label: t('worldGraph.filterThreads'), count: counts.thread, activeCls: 'border-amber-500/50 bg-amber-500/15 text-amber-200' },
+                { key: 'loc', label: t('worldGraph.filterLocations'), count: counts.loc, activeCls: 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200' },
+                { key: 'item', label: t('worldGraph.filterItems'), count: counts.item, activeCls: 'border-violet-500/50 bg-violet-500/15 text-violet-200' },
                 ...(counts.monster > 0
-                  ? [{ key: 'monster' as const, label: 'Mostri', count: counts.monster, activeCls: 'border-rose-500/50 bg-rose-500/15 text-rose-200' }]
+                  ? [{ key: 'monster' as const, label: t('worldGraph.filterMonsters'), count: counts.monster, activeCls: 'border-rose-500/50 bg-rose-500/15 text-rose-200' }]
                   : []),
                 ...(counts.faction > 0
-                  ? [{ key: 'faction' as const, label: 'Fazioni', count: counts.faction, activeCls: 'border-teal-500/50 bg-teal-500/15 text-teal-200' }]
+                  ? [{ key: 'faction' as const, label: t('worldGraph.filterFactions'), count: counts.faction, activeCls: 'border-teal-500/50 bg-teal-500/15 text-teal-200' }]
                   : []),
-                { key: 'notes', label: 'Post-it', count: counts.notes, activeCls: 'border-amber-400/50 bg-amber-400/15 text-amber-100' },
+                { key: 'notes', label: t('worldGraph.filterNotes'), count: counts.notes, activeCls: 'border-amber-400/50 bg-amber-400/15 text-amber-100' },
               ] as const
             ).map((f) => (
               <button
@@ -1288,9 +1300,9 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
                   : 'border-slate-800 bg-slate-900/60 text-slate-500'
               }`}
-              title="Mostra/Nascondi collegamenti NPC -> Luogo"
+              title={t('worldGraph.npcLocationToggleTitle')}
             >
-              Luogo→NPC
+              {t('worldGraph.npcLocationToggle')}
             </button>
 
             {role === 'dm' && (
@@ -1302,9 +1314,9 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200'
                     : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
                 }`}
-                title="Mostra solo elementi con segreti DM"
+                title={t('worldGraph.onlyDmTitle')}
               >
-                <Lock className="h-3 w-3" /> Solo DM
+                <Lock className="h-3 w-3" /> {t('worldGraph.onlyDm')}
               </button>
             )}
           </div>
@@ -1318,7 +1330,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
                   : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
               }`}
-              title="Mostra/Nascondi Inspector laterale"
+              title={t('worldGraph.toggleInspectorTitle')}
             >
               <PanelRight className="h-4 w-4" />
             </button>
@@ -1326,7 +1338,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               type="button"
               onClick={onClose}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-              title="Chiudi"
+              title={t('common.close')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -1441,7 +1453,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             });
                           }}
                           className="p-0.5 rounded hover:bg-black/30 cursor-pointer"
-                          title="Elimina sezione"
+                          title={t('worldGraph.deleteSection')}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1464,7 +1476,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                           };
                         }}
                         className="absolute bottom-1 right-1 h-4 w-4 cursor-nwse-resize rounded-br-lg border-r-2 border-b-2 border-slate-400/60 hover:border-amber-300"
-                        title="Ridimensiona sezione"
+                        title={t('worldGraph.resizeSection')}
                       />
                     )}
                   </div>
@@ -1729,7 +1741,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             ? 'opacity-100 scale-100'
                             : 'opacity-0 group-hover:opacity-100 scale-90 group-hover:scale-100'
                         }`}
-                        title="Collega questo nodo a un altro"
+                        title={t('worldGraph.connectNodeTitle')}
                       >
                         <Plus className="h-3 w-3" />
                       </button>
@@ -1775,7 +1787,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     >
                       <span className="flex items-center gap-1">
                         <StickyNote className="h-3 w-3" />
-                        Post-it {note.secretDm ? '• Solo DM' : ''}
+                        {t('worldGraph.noteHeader')} {note.secretDm ? t('worldGraph.noteOnlyDmSuffix') : ''}
                       </span>
                       {role === 'dm' && (
                         <button
@@ -1789,7 +1801,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             });
                           }}
                           className="p-0.5 rounded hover:bg-black/30 cursor-pointer"
-                          title="Elimina Post-it"
+                          title={t('worldGraph.deleteNoteTitle')}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1825,7 +1837,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-amber-200 flex items-center gap-1.5">
-                    <Link2 className="h-3.5 w-3.5" /> Nuova Relazione
+                    <Link2 className="h-3.5 w-3.5" /> {t('worldGraph.newRelation')}
                   </span>
                   <button
                     type="button"
@@ -1846,14 +1858,14 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 >
                   {(Object.keys(RELATION_META) as RelationType[]).map((rt) => (
                     <option key={rt} value={rt}>
-                      {RELATION_META[rt].label}
+                      {relationLabel(rt)}
                     </option>
                   ))}
                 </select>
                 <input
                   value={pendingRelDesc}
                   onChange={(e) => setPendingRelDesc(e.target.value)}
-                  placeholder="Descrizione legame..."
+                  placeholder={t('worldGraph.relationDescPlaceholder')}
                   className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-slate-100"
                 />
                 <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
@@ -1863,7 +1875,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     onChange={(e) => setPendingRelSecret(e.target.checked)}
                     className="accent-amber-500"
                   />
-                  Segreto solo DM (nascosto ai giocatori)
+                  {t('worldGraph.secretOnlyDmHidden')}
                 </label>
                 <div className="flex justify-end gap-2 pt-1">
                   <button
@@ -1871,7 +1883,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     onClick={() => setPendingConnect(null)}
                     className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-slate-300 cursor-pointer"
                   >
-                    Annulla
+                    {t('common.cancel')}
                   </button>
                   <button
                     type="button"
@@ -1889,7 +1901,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     }}
                     className="inline-flex items-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1 font-bold text-slate-950 cursor-pointer"
                   >
-                    <Check className="h-3.5 w-3.5" /> Collega
+                    <Check className="h-3.5 w-3.5" /> {t('worldGraph.connect')}
                   </button>
                 </div>
               </div>
@@ -1900,7 +1912,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 rounded-full border border-amber-400/60 bg-slate-950/92 px-4 py-1.5 text-xs text-amber-200 shadow-lg flex items-center gap-2">
                 <Link2 className="h-3.5 w-3.5" />
                 <span>
-                  Da <strong>{connectSourceNode.label}</strong>: clicca il nodo di destinazione (o Esc per annullare)
+                  {t('worldGraph.connectBannerFrom')} <strong>{connectSourceNode.label}</strong>
+                  {t('worldGraph.connectBannerHint')}
                 </span>
               </div>
             )}
@@ -1925,7 +1938,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               className={`hidden sm:block absolute left-3 z-20 w-44 h-28 rounded-xl border border-slate-700/80 bg-slate-950/90 backdrop-blur overflow-hidden cursor-pointer shadow-lg ${
                 role === 'dm' ? 'bottom-16 xl:bottom-3' : 'bottom-3'
               }`}
-              title="Mini-mappa: clicca per spostare la vista"
+              title={t('worldGraph.miniMapTitle')}
             >
               <svg
                 viewBox={`${miniMapBounds.minX} ${miniMapBounds.minY} ${miniMapBounds.width} ${miniMapBounds.height}`}
@@ -1993,10 +2006,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold cursor-pointer ${
                     tool === 'select' ? 'bg-amber-500/20 text-amber-200' : 'text-slate-300 hover:bg-slate-800'
                   }`}
-                  title="Seleziona e sposta (V)"
+                  title={t('worldGraph.toolSelectTitle')}
                 >
                   <MousePointer2 className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Seleziona</span>
+                  <span className="hidden md:inline">{t('worldGraph.toolSelect')}</span>
                 </button>
                 <button
                   type="button"
@@ -2007,43 +2020,43 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold cursor-pointer ${
                     tool === 'pan' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-300 hover:bg-slate-800'
                   }`}
-                  title="Sposta lavagna (H o Spazio)"
+                  title={t('worldGraph.toolPanTitle')}
                 >
                   <Hand className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Mano</span>
+                  <span className="hidden md:inline">{t('worldGraph.toolPan')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setTool((t) => (t === 'connect' ? 'select' : 'connect'));
+                    setTool((prev) => (prev === 'connect' ? 'select' : 'connect'));
                     setConnectSourceId(null);
                   }}
                   className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold cursor-pointer ${
                     tool === 'connect' ? 'bg-emerald-500/20 text-emerald-200' : 'text-slate-300 hover:bg-slate-800'
                   }`}
-                  title="Collega entità (C)"
+                  title={t('worldGraph.toolConnectTitle')}
                 >
                   <Link2 className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Collega</span>
+                  <span className="hidden md:inline">{t('worldGraph.connect')}</span>
                 </button>
                 <div className="h-5 w-px bg-slate-800 mx-0.5" />
                 <button
                   type="button"
                   onClick={addStickyNote}
                   className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold text-amber-200 hover:bg-amber-500/15 cursor-pointer"
-                  title="Nuovo Post-it (S)"
+                  title={t('worldGraph.toolNoteTitle')}
                 >
                   <StickyNote className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Post-it</span>
+                  <span className="hidden md:inline">{t('worldGraph.noteHeader')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={addGroupFrame}
                   className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold text-sky-200 hover:bg-sky-500/15 cursor-pointer"
-                  title="Nuova Sezione (F)"
+                  title={t('worldGraph.toolSectionTitle')}
                 >
                   <Frame className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Sezione</span>
+                  <span className="hidden md:inline">{t('worldGraph.toolSection')}</span>
                 </button>
                 <div className="h-5 w-px bg-slate-800 mx-0.5" />
                 <button
@@ -2052,7 +2065,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   className={`rounded-xl p-1.5 cursor-pointer ${
                     snapToGrid ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:bg-slate-800'
                   }`}
-                  title="Snap alla griglia (20px)"
+                  title={t('worldGraph.snapTitle')}
                 >
                   <Magnet className="h-3.5 w-3.5" />
                 </button>
@@ -2060,10 +2073,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                   type="button"
                   onClick={handleAutoArrange}
                   className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
-                  title="Riordina nodi in colonne e adatta alla vista"
+                  title={t('worldGraph.autoArrangeTitle')}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">Auto-Ordina</span>
+                  <span className="hidden lg:inline">{t('worldGraph.autoArrange')}</span>
                 </button>
               </div>
             )}
@@ -2077,7 +2090,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 type="button"
                 onClick={() => zoomAtPoint(zoom - 0.12)}
                 className="p-1 text-slate-300 hover:text-white cursor-pointer"
-                title="Riduci zoom"
+                title={t('worldGraph.zoomOut')}
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
@@ -2085,7 +2098,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 type="button"
                 onClick={() => zoomAtPoint(1)}
                 className="font-mono-num text-[11px] font-semibold text-slate-200 px-1.5 cursor-pointer"
-                title="Reimposta 100%"
+                title={t('worldGraph.zoomReset')}
               >
                 {Math.round(zoom * 100)}%
               </button>
@@ -2093,7 +2106,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 type="button"
                 onClick={() => zoomAtPoint(zoom + 0.12)}
                 className="p-1 text-slate-300 hover:text-white cursor-pointer"
-                title="Aumenta zoom"
+                title={t('worldGraph.zoomIn')}
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -2101,10 +2114,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 type="button"
                 onClick={fitView}
                 className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200 hover:border-amber-400 cursor-pointer ml-1"
-                title="Adatta tutto nello schermo (0)"
+                title={t('worldGraph.fitTitle')}
               >
                 <Maximize2 className="h-3 w-3 inline mr-1" />
-                Adatta
+                {t('worldGraph.fit')}
               </button>
             </div>
           </div>
@@ -2115,7 +2128,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {selectedNode && (
                 <div className="space-y-3">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Dettagli Nodo
+                    {t('worldGraph.nodeDetails')}
                   </div>
                   <div className="flex items-center gap-3">
                     {selectedNode.imageUrl && (
@@ -2151,7 +2164,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                         }}
                         className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 py-2 font-semibold text-amber-200 cursor-pointer"
                       >
-                        <Eye className="h-3.5 w-3.5" /> Apri Scheda &amp; Immagine
+                        <Eye className="h-3.5 w-3.5" /> {t('worldGraph.openSheet')}
                       </button>
                     )}
                 </div>
@@ -2160,7 +2173,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {selectedEdge?.relation && (
                 <div className="space-y-3">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Relazione Selezionata
+                    {t('worldGraph.selectedRelation')}
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 space-y-2">
                     <div className="font-bold text-slate-100">
@@ -2175,7 +2188,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                         >
                           {(Object.keys(RELATION_META) as RelationType[]).map((rt) => (
                             <option key={rt} value={rt}>
-                              {RELATION_META[rt].label}
+                              {relationLabel(rt)}
                             </option>
                           ))}
                         </select>
@@ -2183,7 +2196,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                           value={editRelDesc}
                           onChange={(e) => setEditRelDesc(e.target.value)}
                           rows={3}
-                          placeholder="Descrizione legame..."
+                          placeholder={t('worldGraph.relationDescPlaceholder')}
                           className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-100"
                         />
                         <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
@@ -2193,7 +2206,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             onChange={(e) => setEditRelSecret(e.target.checked)}
                             className="accent-amber-500"
                           />
-                          Segreto solo DM
+                          {t('worldGraph.secretOnlyDm')}
                         </label>
                         <div className="flex items-center gap-2 pt-1">
                           {onUpdateRelation && (
@@ -2208,7 +2221,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                               }
                               className="flex-1 rounded-lg bg-amber-500 hover:bg-amber-400 py-1.5 font-bold text-slate-950 cursor-pointer"
                             >
-                              Salva
+                              {t('common.save')}
                             </button>
                           )}
                           {onDeleteRelation && (
@@ -2219,7 +2232,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                                 void onDeleteRelation(selectedEdge.relation!.id);
                               }}
                               className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-2.5 py-1.5 text-rose-300 hover:bg-rose-900/50 cursor-pointer"
-                              title="Elimina relazione"
+                              title={t('worldGraph.deleteRelation')}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -2229,7 +2242,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     ) : (
                       <>
                         <div className="text-amber-300 font-semibold uppercase text-[10px]">
-                          {selectedEdge.relation.relationType}
+                          {relationLabel(selectedEdge.relation.relationType)}
                         </div>
                         <p className="text-slate-300">{selectedEdge.relation.description || '—'}</p>
                       </>
@@ -2241,7 +2254,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {selectedNote && role === 'dm' && (
                 <div className="space-y-3">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Post-it Selezionato
+                    {t('worldGraph.selectedNote')}
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 space-y-3">
                     <div className="flex items-center gap-1.5">
@@ -2260,7 +2273,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                           className={`h-6 w-6 rounded-full ${STICKY_THEMES[c].swatch} cursor-pointer ${
                             selectedNote.color === c ? 'ring-2 ring-white' : 'opacity-70 hover:opacity-100'
                           }`}
-                          title={STICKY_THEMES[c].label}
+                          title={t(`worldGraph.color.${c}`)}
                         />
                       ))}
                     </div>
@@ -2280,11 +2293,11 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                       />
                       {selectedNote.secretDm ? (
                         <span className="flex items-center gap-1 text-amber-200">
-                          <EyeOff className="h-3 w-3" /> Nascosto ai giocatori
+                          <EyeOff className="h-3 w-3" /> {t('worldGraph.hiddenFromPlayers')}
                         </span>
                       ) : (
                         <span className="flex items-center gap-1 text-emerald-200">
-                          <Eye className="h-3 w-3" /> Visibile ai giocatori
+                          <Eye className="h-3 w-3" /> {t('worldGraph.visibleToPlayers')}
                         </span>
                       )}
                     </label>
@@ -2299,7 +2312,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                       }}
                       className="w-full rounded-lg border border-rose-500/40 bg-rose-950/35 py-1.5 text-rose-300 hover:bg-rose-900/50 cursor-pointer"
                     >
-                      Elimina Post-it
+                      {t('worldGraph.deleteNote')}
                     </button>
                   </div>
                 </div>
@@ -2308,7 +2321,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {selectedGroup && role === 'dm' && (
                 <div className="space-y-3">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Sezione Selezionata
+                    {t('worldGraph.selectedSection')}
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 space-y-3">
                     <input
@@ -2341,7 +2354,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                           className={`h-6 w-6 rounded-full ${STICKY_THEMES[c].swatch} cursor-pointer ${
                             selectedGroup.color === c ? 'ring-2 ring-white' : 'opacity-70 hover:opacity-100'
                           }`}
-                          title={STICKY_THEMES[c].label}
+                          title={t(`worldGraph.color.${c}`)}
                         />
                       ))}
                     </div>
@@ -2359,7 +2372,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                         }
                         className="accent-amber-500"
                       />
-                      Sezione solo DM
+                      {t('worldGraph.sectionOnlyDm')}
                     </label>
                     <button
                       type="button"
@@ -2372,7 +2385,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                       }}
                       className="w-full rounded-lg border border-rose-500/40 bg-rose-950/35 py-1.5 text-rose-300 hover:bg-rose-900/50 cursor-pointer"
                     >
-                      Elimina Sezione
+                      {t('worldGraph.deleteSectionButton')}
                     </button>
                   </div>
                 </div>
@@ -2382,10 +2395,11 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                 <p className="text-slate-400 leading-relaxed">
                   {role === 'dm' ? (
                     <>
-                      Trascina le schede come su una lavagna Miro/FigJam, premi <strong className="text-slate-200">C</strong> per collegare due entità oppure aggiungi Post-it e Sezioni.
+                      {t('worldGraph.dmHintBefore')} <strong className="text-slate-200">C</strong>{' '}
+                      {t('worldGraph.dmHintAfter')}
                     </>
                   ) : (
-                    'Esplora le relazioni della campagna: trascina lo sfondo per spostarti, usa la rotellina per lo zoom e clicca un nodo o una relazione per leggerne i dettagli.'
+                    t('worldGraph.playerHint')
                   )}
                 </p>
               )}
@@ -2394,7 +2408,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {role === 'dm' && onCreateRelation && allNodes.length >= 2 && (
                 <div className="space-y-2 pt-3 border-t border-slate-800">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    + Nuova Relazione Rapida
+                    {t('worldGraph.quickRelation')}
                   </div>
                   <select
                     value={newRelFrom}
@@ -2426,7 +2440,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     >
                       {(Object.keys(RELATION_META) as RelationType[]).map((rt) => (
                         <option key={rt} value={rt}>
-                          {RELATION_META[rt].label}
+                          {relationLabel(rt)}
                         </option>
                       ))}
                     </select>
@@ -2437,13 +2451,13 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                         onChange={(e) => setNewRelSecret(e.target.checked)}
                         className="accent-amber-500"
                       />
-                      DM
+                      {t('worldGraph.dmCheckbox')}
                     </label>
                   </div>
                   <input
                     value={newRelDesc}
                     onChange={(e) => setNewRelDesc(e.target.value)}
-                    placeholder="Dettaglio relazione..."
+                    placeholder={t('worldGraph.relationDetailPlaceholder')}
                     className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-100"
                   />
                   <button
@@ -2461,7 +2475,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                     }}
                     className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 py-1.5 font-semibold text-white cursor-pointer"
                   >
-                    Aggiungi Relazione
+                    {t('worldGraph.addRelation')}
                   </button>
                 </div>
               )}
@@ -2470,7 +2484,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               {snapshot.entityRelations.length > 0 && (
                 <div className="space-y-2 pt-3 border-t border-slate-800">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Relazioni ({snapshot.entityRelations.length})
+                    {t('worldGraph.relationsCount', { count: snapshot.entityRelations.length })}
                   </div>
                   <div className="space-y-1.5">
                     {snapshot.entityRelations.map((rel) => (
@@ -2488,7 +2502,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                             {rel.sourceName} → {rel.targetName}
                           </div>
                           <div className="text-[10px] text-amber-300 uppercase">
-                            {rel.relationType} {rel.secretDm ? '• Solo DM' : ''}
+                            {relationLabel(rel.relationType)} {rel.secretDm ? t('worldGraph.noteOnlyDmSuffix') : ''}
                           </div>
                           {rel.description && (
                             <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
@@ -2504,7 +2518,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
                               void onDeleteRelation(rel.id);
                             }}
                             className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                            title="Elimina relazione"
+                            title={t('worldGraph.deleteRelation')}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
