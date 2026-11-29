@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { isLoopbackUrl } from '../localUrl.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from '../ai/runtimeConfig.js';
 
 export interface TranscriptionResult {
@@ -31,7 +32,7 @@ export async function transcribeAudioBuffer(
   const model = isCloud ? rt.cloudSttModel || 'whisper-1' : config.whisperModel;
   const apiKey = isCloud ? resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) : '';
 
-  if (isCloud && !apiKey && !endpoint.includes('127.0.0.1') && !endpoint.includes('localhost')) {
+  if (isCloud && !apiKey && !isLoopbackUrl(endpoint)) {
     return { ok: false, text: '', error: 'API key Cloud STT mancante' };
   }
 
@@ -53,6 +54,8 @@ export async function transcribeAudioBuffer(
       method: 'POST',
       headers,
       body: form,
+      // Provider cloud: niente redirect verso altri host. Il servizio locale resta invariato.
+      redirect: isCloud ? 'error' : 'follow',
       signal: controller.signal,
     });
     clearTimeout(timer);

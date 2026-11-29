@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
+import { isLoopbackUrl } from '../localUrl.js';
 import type { AudioMusic } from '../types.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
@@ -488,7 +489,7 @@ async function generateViaOpenAiCompat(
   apiKey: string,
   model: string
 ): Promise<string> {
-  if (!baseUrl || (!apiKey && !baseUrl.includes('127.0.0.1') && !baseUrl.includes('localhost'))) {
+  if (!baseUrl || (!apiKey && !isLoopbackUrl(baseUrl))) {
     console.warn('[VisualAdapter:cloud] API key Cloud Immagini mancante, uso Mock SVG');
     return generateViaMock(req, id);
   }
@@ -518,6 +519,7 @@ async function generateViaOpenAiCompat(
           size,
           ...(model.toLowerCase().startsWith('dall-e') ? { response_format: 'b64_json' } : {}),
         }),
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);

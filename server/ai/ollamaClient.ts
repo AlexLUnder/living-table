@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { isLoopbackUrl } from '../localUrl.js';
 import type { AiSettingsUpdatePayload, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
 import {
   localArbiter,
@@ -41,10 +42,6 @@ async function pingJson(url: string, timeoutMs = 1500): Promise<boolean> {
   }
 }
 
-function isLocalUrl(url: string): boolean {
-  return url.includes('127.0.0.1') || url.includes('localhost');
-}
-
 function buildOpenAiEndpoint(baseUrl: string, suffix: string): string {
   const clean = baseUrl.replace(/\/+$/, '');
   if (clean.endsWith(suffix)) return clean;
@@ -82,7 +79,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
   const gpuNodeOther = gpuNodePs.filter((m) => !m.toLowerCase().includes(config.ollamaHeavyModel.toLowerCase()));
 
   const hasCloudLlm = rt.llmProvider === 'cloud';
-  const cloudLlmReady = Boolean(rt.cloudLlmBaseUrl && (rt.cloudLlmApiKey || isLocalUrl(rt.cloudLlmBaseUrl)));
+  const cloudLlmReady = Boolean(rt.cloudLlmBaseUrl && (rt.cloudLlmApiKey || isLoopbackUrl(rt.cloudLlmBaseUrl)));
 
   const localOllama: NodeServiceHealth =
     rt.llmProvider === 'none'
@@ -126,7 +123,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
                   : 'Online via Tailscale',
           };
 
-  const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudSttBaseUrl));
+  const sttKeyReady = Boolean(resolveEffectiveKey(rt.cloudSttApiKey, rt.cloudLlmApiKey, rt.cloudSttBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudSttBaseUrl));
   const whisperStt: NodeServiceHealth =
     rt.sttProvider === 'none'
       ? { online: false, label: 'Voce STT (Disattivata)', detail: 'Usa chat, dadi o PTT locale' }
@@ -142,7 +139,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
             detail: whisperOk ? 'Pronto (IT)' : 'Offline (usa chat o simula parlato)',
           };
 
-  const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey, rt.cloudImageBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudImageBaseUrl));
+  const imgKeyReady = Boolean(resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey, rt.cloudImageBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudImageBaseUrl));
   const gpuNodeFlux: NodeServiceHealth =
     rt.imageProvider === 'mock'
       ? { online: true, label: 'Immagini (Mock SVG)', detail: 'Segnaposto SVG rapidi attivi' }
@@ -167,7 +164,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus): Promise<No
                       : 'HTTP Worker pronto',
           };
 
-  const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) || isLocalUrl(rt.cloudTtsBaseUrl));
+  const ttsKeyReady = Boolean(resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) || isLoopbackUrl(rt.cloudTtsBaseUrl));
   const localTts: NodeServiceHealth =
     rt.ttsProvider === 'browser'
       ? { online: true, label: 'Voce TTS (Browser IT)', detail: 'Sintesi vocale gratuita nel browser' }
@@ -317,7 +314,7 @@ async function callOpenAiCompatChat(
   if (!baseUrl) {
     throw new OllamaOfflineError('URL provider Cloud LLM non configurato');
   }
-  if (!apiKey && !isLocalUrl(baseUrl)) {
+  if (!apiKey && !isLoopbackUrl(baseUrl)) {
     throw new OllamaOfflineError('API key Cloud LLM mancante (configurala in Lobby → Configura AI)');
   }
 
@@ -354,6 +351,7 @@ async function callOpenAiCompatChat(
         method: 'POST',
         headers,
         body: JSON.stringify(body),
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -527,7 +525,7 @@ export async function embedText(text: string, priority: QueuePriority = 'low'): 
 
   if (rt.llmProvider === 'cloud') {
     if (!rt.cloudLlmEmbedModel) return null;
-    if (!rt.cloudLlmApiKey && !isLocalUrl(rt.cloudLlmBaseUrl)) return null;
+    if (!rt.cloudLlmApiKey && !isLoopbackUrl(rt.cloudLlmBaseUrl)) return null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -537,6 +535,7 @@ export async function embedText(text: string, priority: QueuePriority = 'low'): 
         method: 'POST',
         headers,
         body: JSON.stringify({ model: rt.cloudLlmEmbedModel, input: text }),
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -584,7 +583,7 @@ export async function describeImageWithFastVision(
   if (rt.llmProvider === 'none') return null;
 
   if (rt.llmProvider === 'cloud') {
-    if (!rt.cloudLlmApiKey && !isLocalUrl(rt.cloudLlmBaseUrl)) return null;
+    if (!rt.cloudLlmApiKey && !isLoopbackUrl(rt.cloudLlmBaseUrl)) return null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -606,6 +605,7 @@ export async function describeImageWithFastVision(
             },
           ],
         }),
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -670,7 +670,7 @@ export function testDraftNeedsOwnKey(draft: AiSettingsUpdatePayload): boolean {
   if (merged.llmProvider !== 'cloud') return false;
   if (merged.cloudLlmBaseUrl === current.cloudLlmBaseUrl) return false;
   if (typeof draft.cloudLlmApiKey === 'string' && draft.cloudLlmApiKey.trim()) return false;
-  return !isLocalUrl(merged.cloudLlmBaseUrl);
+  return !isLoopbackUrl(merged.cloudLlmBaseUrl);
 }
 
 export async function testAiConnection(

@@ -4,6 +4,8 @@ import path from 'node:path';
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   dmPin: (process.env.DM_PIN ?? '').trim(),
+  // Valore Express per 'trust proxy' (es. loopback, 1, 10.0.0.0/8). Vuoto = non fidarsi di X-Forwarded-For.
+  trustProxy: (process.env.TRUST_PROXY ?? '').trim(),
   dbPath: path.resolve(process.cwd(), process.env.DB_PATH ?? './data/living-table.db'),
   generatedDir: path.resolve(process.cwd(), process.env.GENERATED_DIR ?? './data/generated'),
   audioDir: path.resolve(process.cwd(), process.env.AUDIO_DIR ?? './public/audio'),

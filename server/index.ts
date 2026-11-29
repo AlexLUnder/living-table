@@ -112,7 +112,14 @@ import {
   verifyCampaignDmPin,
 } from './db.js';
 import { parseDiceCommand } from './dice.js';
-import { pinLockRetryAfterSec, recordPinFailure, recordPinSuccess, safePinEqual } from './pinGuard.js';
+import {
+  pinGlobalDelayMs,
+  pinLockRetryAfterSec,
+  recordPinFailure,
+  recordPinSuccess,
+  safePinEqual,
+  type PinScope,
+} from './pinGuard.js';
 import {
   aoeUpdateSchema,
   audioDmOverrideSchema,
@@ -165,6 +172,14 @@ process.on('unhandledRejection', (reason) => {
 seedDefaultCampaignIfEmpty();
 
 const app = express();
+if (config.trustProxy) {
+  // Numero di hop ("1") come numero; altrimenti stringa Express (loopback, lista IP/CIDR, ...).
+  const hops = Number(config.trustProxy);
+  app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : config.trustProxy);
+}
+if (config.dmPin && config.dmPin.length < 8) {
+  console.warn('[Living Table] DM_PIN è più corto di 8 caratteri: si consiglia un PIN di almeno 8 caratteri.');
+}
 const server = http.createServer(app);
 const io = new SocketIOServer(server, {
   cors: { origin: '*' },
@@ -366,28 +381,57 @@ function clientIp(req: express.Request): string {
   return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
-/** Ritorna true se la richiesta è bloccata dal limitatore (risposta 429 già inviata). */
-function rejectIfPinLocked(req: express.Request, res: express.Response): boolean {
-  const retryAfter = pinLockRetryAfterSec(clientIp(req));
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+/**
+ * True se la richiesta arriva dalla macchina stessa. Senza TRUST_PROXY, una richiesta con
+ * intestazioni di inoltro è passata da un proxy locale e non viene considerata loopback.
+ */
+function isLoopbackRequest(req: express.Request): boolean {
+  if (!config.trustProxy && (req.headers['x-forwarded-for'] || req.headers['forwarded'])) return false;
+  return LOOPBACK_IPS.has(req.ip ?? '');
+}
+
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Limitatore PIN: 429 se questo IP è bloccato; se il tetto globale è superato, attende un ritardo
+ * fisso prima della verifica. Ritorna false se la risposta 429 è già stata inviata.
+ */
+async function passPinLimiter(scope: PinScope, req: express.Request, res: express.Response): Promise<boolean> {
+  const retryAfter = pinLockRetryAfterSec(scope, clientIp(req));
   if (retryAfter > 0) {
     res.setHeader('Retry-After', String(retryAfter));
     res.status(429).json({ error: `Troppi tentativi PIN errati. Riprova tra ${retryAfter} secondi.` });
-    return true;
+    return false;
   }
-  return false;
+  const delay = pinGlobalDelayMs(scope);
+  if (delay > 0) await sleepMs(delay);
+  return true;
 }
 
-/** Verifica il PIN DM globale (se configurato) con limitatore; invia 403/429 e ritorna false se non valido. */
-function requireGlobalDmPin(req: express.Request, res: express.Response, errorMsg: string): boolean {
-  if (!config.dmPin) return true;
-  if (rejectIfPinLocked(req, res)) return false;
+/**
+ * Autorizza la modifica delle impostazioni AI. Con DM_PIN: PIN obbligatorio da qualsiasi indirizzo.
+ * Senza DM_PIN: solo dalla macchina stessa (loopback). Invia 403/429 e ritorna false se non autorizzato.
+ */
+async function requireGlobalDmPin(req: express.Request, res: express.Response, errorMsg: string): Promise<boolean> {
+  if (!config.dmPin) {
+    if (isLoopbackRequest(req)) return true;
+    res.status(403).json({
+      error:
+        'Le impostazioni AI si possono modificare senza PIN solo dal computer che esegue il server. ' +
+        'Per modificarle da altri dispositivi imposta DM_PIN nel file .env e riavvia il server.',
+    });
+    return false;
+  }
+  if (!(await passPinLimiter('dm', req, res))) return false;
   const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
   if (!safePinEqual(pin, config.dmPin)) {
-    recordPinFailure(clientIp(req));
+    recordPinFailure('dm', clientIp(req));
     res.status(403).json({ error: errorMsg });
     return false;
   }
-  recordPinSuccess(clientIp(req));
+  recordPinSuccess('dm', clientIp(req));
   return true;
 }
 
@@ -400,14 +444,14 @@ function asyncRoute(
 }
 
 app.put('/api/ai/settings', asyncRoute(async (req, res) => {
-  if (!requireGlobalDmPin(req, res, 'PIN DM globale richiesto per modificare le impostazioni AI')) return;
+  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto per modificare le impostazioni AI'))) return;
   const settings = saveAiRuntimeSettings(req.body ?? {});
   const health = await checkNodesHealth(gpuArbiter.getStatus());
   res.json({ settings, health });
 }));
 
 app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
-  if (!requireGlobalDmPin(req, res, 'PIN DM globale richiesto')) return;
+  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto'))) return;
   const draft = (req.body ?? {}) as AiSettingsUpdatePayload;
   if (testDraftNeedsOwnKey(draft)) {
     res.status(400).json({
@@ -637,15 +681,15 @@ app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
   res.json({ ok: true, overlay: cleanOverlay });
 });
 
-app.post('/api/campaigns/:id/verify-dm', (req, res) => {
+app.post('/api/campaigns/:id/verify-dm', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const pin = String(req.body?.pin ?? '');
-  if (rejectIfPinLocked(req, res)) return;
+  if (!(await passPinLimiter('campaign', req, res))) return;
   const ok = verifyCampaignDmPin(campaignId, pin);
-  if (ok) recordPinSuccess(clientIp(req));
-  else recordPinFailure(clientIp(req));
+  if (ok) recordPinSuccess('campaign', clientIp(req));
+  else recordPinFailure('campaign', clientIp(req));
   res.json({ ok });
-});
+}));
 
 app.get('/api/campaigns/:id/export', (req, res) => {
   const campaignId = Number(req.params.id);

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
+import { isLoopbackUrl } from '../localUrl.js';
 import { getAiRuntimeSettings, resolveEffectiveKey } from '../ai/runtimeConfig.js';
 import type { TtsPlayEvent } from '../types.js';
 
@@ -53,7 +54,7 @@ export async function synthesizeSpeech(params: {
   const endpoint = isCloud ? buildSpeechUrl(rt.cloudTtsBaseUrl) : `${config.ttsUrl}/v1/audio/speech`;
   const apiKey = isCloud ? resolveEffectiveKey(rt.cloudTtsApiKey, rt.cloudLlmApiKey, rt.cloudTtsBaseUrl, rt.cloudLlmBaseUrl) : '';
 
-  if (isCloud && !apiKey && !endpoint.includes('127.0.0.1') && !endpoint.includes('localhost')) {
+  if (isCloud && !apiKey && !isLoopbackUrl(endpoint)) {
     return {
       id,
       speakerName: params.speakerName,
@@ -83,6 +84,8 @@ export async function synthesizeSpeech(params: {
         input: cleanText,
         response_format: isCloud ? 'mp3' : 'wav',
       }),
+      // Provider cloud: niente redirect verso altri host. Il servizio locale resta invariato.
+      redirect: isCloud ? 'error' : 'follow',
       signal: controller.signal,
     });
     clearTimeout(timer);
