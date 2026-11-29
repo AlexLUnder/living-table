@@ -124,6 +124,23 @@ a {
   color: var(--text);
 }
 
+/* Language toggle (reuses .sub-btn) */
+.nav-cta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.lang-toggle {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+
+.lang-toggle .sub-btn:focus-visible {
+  outline: 2px solid var(--amber-soft);
+  outline-offset: 2px;
+}
+
 /* Buttons */
 .btn {
   display: inline-flex;
@@ -698,7 +715,26 @@ a {
     padding: 0.5rem 0.78rem;
     font-size: 0.8rem;
   }
+  .nav-cta {
+    gap: 0.4rem;
+  }
+  .lang-toggle .sub-btn {
+    padding: 0.3rem 0.5rem;
+  }
   .download-box {
     padding: 1.35rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-text small,
+  .nav-cta .btn svg {
+    display: none;
+  }
+  .nav-cta .btn {
+    white-space: nowrap;
+  }
+  .brand-mark {
+    flex-shrink: 0;
   }
 }
