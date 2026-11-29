@@ -1,4 +1,4 @@
-import type { TtsPlayEvent } from '../types';
+import type { Language, TtsPlayEvent } from '../types';
 
 const SPEECH_TUNING: Record<string, { rate: number; pitch: number }> = {
   narrator: { rate: 0.94, pitch: 0.94 },
@@ -21,7 +21,8 @@ class TtsPlayer {
     }
   }
 
-  async play(event: TtsPlayEvent, volume = 0.7, muted = false) {
+  /** `language` is the CAMPAIGN language, used only by the browser speech fallback. */
+  async play(event: TtsPlayEvent, volume = 0.7, muted = false, language: Language = 'it') {
     if (muted || !event.text.trim()) return;
     this.stop();
 
@@ -40,15 +41,15 @@ class TtsPlayer {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         const utter = new SpeechSynthesisUtterance(event.text);
-        utter.lang = 'it-IT';
+        utter.lang = language === 'en' ? 'en-US' : 'it-IT';
         utter.volume = Math.max(0.15, Math.min(1, volume * 1.1));
         const tuning = SPEECH_TUNING[event.voiceId] ?? SPEECH_TUNING.npc_neutral;
         utter.rate = tuning.rate;
         utter.pitch = tuning.pitch;
 
         const voices = window.speechSynthesis.getVoices();
-        const itVoice = voices.find((v) => v.lang.toLowerCase().startsWith('it'));
-        if (itVoice) utter.voice = itVoice;
+        const langVoice = voices.find((v) => v.lang.toLowerCase().startsWith(language === 'en' ? 'en' : 'it'));
+        if (langVoice) utter.voice = langVoice;
 
         window.speechSynthesis.speak(utter);
       } catch {

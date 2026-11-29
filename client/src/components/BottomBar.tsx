@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Dices, Mic, MicOff, Send, Volume2, VolumeX } from 'lucide-react';
 
 import type { Role } from '../types';
+import { useI18n } from '../i18n';
 
 interface BottomBarProps {
   role: Role;
@@ -42,6 +43,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   onVolumeChange,
   onToggleMute,
 }) => {
+  const { t } = useI18n();
   const [input, setInput] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -70,18 +72,18 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           }`}
           title={
             singleTableBlocked
-              ? 'Microfoni giocatori disattivati (modalità Mic unico tavolo)'
-              : 'Attiva/Disattiva microfono per trascrizione STT'
+              ? t('bottomBar.micBlockedTitle')
+              : t('bottomBar.micToggleTitle')
           }
         >
           {micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
           {singleTableBlocked
-            ? 'Mic Tavolo'
+            ? t('bottomBar.micTable')
             : micActive
               ? isSpeaking
-                ? 'Parli...'
-                : 'Mic ON'
-              : 'Mic OFF'}
+                ? t('bottomBar.speaking')
+                : t('bottomBar.micOn')
+              : t('bottomBar.micOff')}
         </button>
 
         {!singleTableBlocked && (
@@ -90,10 +92,10 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             disabled={pttForced}
             onChange={(e) => onChangeMicMode(e.target.value as 'vad' | 'ptt')}
             className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-[11px] text-slate-300 focus:outline-none disabled:opacity-60"
-            title={pttForced ? 'In presenza è attivo Solo Push-to-Talk' : 'Modalità microfono'}
+            title={pttForced ? t('bottomBar.pttForcedTitle') : t('bottomBar.micModeTitle')}
           >
-            {!pttForced && <option value="vad">VAD Auto</option>}
-            <option value="ptt">Push-to-Talk</option>
+            {!pttForced && <option value="vad">{t('bottomBar.vadAuto')}</option>}
+            <option value="ptt">{t('bottomBar.pushToTalk')}</option>
           </select>
         )}
 
@@ -114,7 +116,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             onTouchCancel={onPttUp}
             className="rounded-lg bg-amber-500/25 border border-amber-400/50 px-2.5 py-2 text-[11px] font-bold text-amber-200 active:bg-amber-500 active:text-slate-950 cursor-pointer select-none"
           >
-            Tieni premuto
+            {t('bottomBar.holdToTalk')}
           </button>
         )}
 
@@ -134,8 +136,8 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           onChange={(e) => setInput(e.target.value)}
           placeholder={
             role === 'dm'
-              ? 'Azione, /r 1d20+5, /w Nome segreto, o /gm 1d20 (DM)...'
-              : 'Azione, /r 1d20+5 o /w Nome sussurro...'
+              ? t('bottomBar.chatPlaceholderDm')
+              : t('bottomBar.chatPlaceholderPlayer')
           }
           className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
         />
@@ -143,7 +145,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           type="button"
           onClick={() => onSendChat('/r 1d20', 'chat')}
           className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-2 text-xs font-semibold text-amber-300 cursor-pointer"
-          title="Tiro rapido 1d20"
+          title={t('bottomBar.quickRollTitle')}
         >
           <Dices className="h-4 w-4" /> d20
         </button>
@@ -152,13 +154,13 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           onClick={() => onSendChat('/r 1d20 adv', 'chat')}
           className="hidden sm:inline-flex rounded-xl border border-slate-700 bg-slate-950 hover:border-slate-600 px-2.5 py-2 text-xs text-slate-300 cursor-pointer"
         >
-          Adv
+          {t('bottomBar.advantage')}
         </button>
         <button
           type="submit"
           className="inline-flex items-center gap-1 rounded-xl bg-sky-600 hover:bg-sky-500 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
         >
-          <Send className="h-3.5 w-3.5" /> Invia
+          <Send className="h-3.5 w-3.5" /> {t('bottomBar.send')}
         </button>
       </form>
 
@@ -167,15 +169,15 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         {inPersonGlobalAudioMuted && (
           <span
             className="hidden sm:inline-flex items-center rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200"
-            title="In presenza musica e ambiente suonano sulla TV; gli effetti 3D diretti suonano sul tuo dispositivo"
+            title={t('bottomBar.inPersonAudioTitle')}
           >
-            Audio TV • 3D OK
+            {t('bottomBar.inPersonAudioBadge')}
           </span>
         )}
         <button
           onClick={onToggleMute}
           className="rounded-lg border border-slate-800 bg-slate-950 p-2 text-slate-300 hover:text-amber-300 cursor-pointer"
-          title={muted ? 'Riattiva audio' : 'Muta audio locale'}
+          title={muted ? t('bottomBar.unmute') : t('bottomBar.muteLocal')}
         >
           {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
         </button>

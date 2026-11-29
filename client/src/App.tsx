@@ -48,6 +48,8 @@ import { Stage } from './components/Stage';
 import { TvDisplayView } from './components/TvDisplayView';
 import { WorldGraphModal } from './components/WorldGraphModal';
 import { WorldSidebar } from './components/WorldSidebar';
+import { translate, useI18n, type Lang } from './i18n';
+import { LanguageToggle } from './i18n/LanguageToggle';
 import type {
   AudioAmbience,
   AudioLibrary,
@@ -96,6 +98,7 @@ function shouldPlayGlobalAudio(
 }
 
 export function App() {
+  const { t } = useI18n();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<number>(1);
   const [health, setHealth] = useState<NodeHealth | null>(null);
@@ -192,8 +195,11 @@ export function App() {
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
   const globalAudioAllowedRef = useRef(true);
+  // Campaign (content) language: used for browser TTS fallback and names stored in the campaign.
+  const campaignLangRef = useRef<Lang>('it');
   volumeRef.current = volume;
   mutedRef.current = muted;
+  campaignLangRef.current = snapshot?.campaign.language ?? 'it';
 
   useEffect(() => {
     const onResize = () => {
@@ -247,7 +253,7 @@ export function App() {
               campaignId: targetCampaign.id,
               role: 'tv',
               characterId: null,
-              displayName: 'Schermo TV',
+              displayName: translate(targetCampaign.language ?? 'it', 'app.displayNameTv'),
             });
             await fetchSnapshot(targetCampaign.id, 'tv', null);
           }
@@ -304,7 +310,12 @@ export function App() {
         voiceRef.current?.setSuppressed(true);
         window.setTimeout(() => voiceRef.current?.setSuppressed(false), 3200);
       }
-      void ttsPlayer.play(ev, volumeRef.current, mutedRef.current || !canHearGlobal);
+      void ttsPlayer.play(
+        ev,
+        volumeRef.current,
+        mutedRef.current || !canHearGlobal,
+        campaignLangRef.current
+      );
     });
 
     socket.on(
@@ -350,7 +361,8 @@ export function App() {
         void ttsPlayer.play(
           cue.ttsEvent,
           Math.max(0.15, Math.min(1, volumeRef.current * vol * 1.15)),
-          mutedRef.current
+          mutedRef.current,
+          campaignLangRef.current
         );
       }
     });
@@ -563,7 +575,7 @@ export function App() {
         voiceRef.current?.stop();
         setMicActive(false);
         setIsSpeaking(false);
-        setSttStatus('Mic gestito al tavolo DM');
+        setSttStatus(t('app.micManagedByDmTable'));
       }
     }
   }, [
@@ -593,6 +605,7 @@ export function App() {
     soundEngine.unlock();
     if (role === 'tv') setTvAudioUnlocked(true);
     const campaignId = selectedCampaignId || campaigns[0]?.id || 1;
+    const campaignLang: Lang = campaigns.find((c) => c.id === campaignId)?.language ?? 'it';
     setShowLeftSidebar(true);
     setShowRightSidebar(true);
     setDmPreviewLocationId(null);
@@ -604,10 +617,10 @@ export function App() {
       characterId: character?.id ?? null,
       displayName:
         role === 'dm'
-          ? 'Dungeon Master'
+          ? translate(campaignLang, 'common.dungeonMaster')
           : role === 'tv'
-            ? 'Schermo TV'
-            : character?.name ?? 'Giocatore',
+            ? translate(campaignLang, 'app.displayNameTv')
+            : character?.name ?? translate(campaignLang, 'app.displayNamePlayer'),
     });
     if (snapshot) {
       const allowGlobal = shouldPlayGlobalAudio(
@@ -661,7 +674,7 @@ export function App() {
       snapshot?.campaign.sessionMode === 'in_person' &&
       snapshot.campaign.inPersonMicMode === 'single_table'
     ) {
-      setSttStatus('In presenza attivo solo mic tavolo');
+      setSttStatus(t('app.inPersonTableMicOnly'));
       return;
     }
 
@@ -692,7 +705,7 @@ export function App() {
       },
       onLevelChange: (db) => setMicLevelDb(db),
       onChunkReady: async (blob, metrics) => {
-        setSttStatus('Trascrizione...');
+        setSttStatus(t('app.sttTranscribing'));
         const form = new FormData();
         form.append('audio', blob, 'speech.webm');
         form.append('campaignId', String(session.campaignId));
@@ -713,15 +726,19 @@ export function App() {
               winnerSpeaker?: string;
             };
             if (data.suppressedByArbiter) {
-              setSttStatus(data.winnerSpeaker ? `Preso da ${data.winnerSpeaker}` : 'Eco filtrata');
+              setSttStatus(
+                data.winnerSpeaker
+                  ? t('app.sttTakenBy', { name: data.winnerSpeaker })
+                  : t('app.sttEchoFiltered')
+              );
             } else {
               setSttStatus(data.text ? `"${data.text.slice(0, 26)}..."` : null);
             }
           } else {
-            setSttStatus('Whisper offline');
+            setSttStatus(t('app.sttWhisperOffline'));
           }
         } catch {
-          setSttStatus('Errore STT');
+          setSttStatus(t('app.sttError'));
         }
       },
       onError: (msg) => setSttStatus(msg),
@@ -733,7 +750,7 @@ export function App() {
     if (ok) {
       voiceRef.current = mgr;
       setMicActive(true);
-      setSttStatus(effectiveMode === 'ptt' ? 'PTT pronto' : 'In ascolto');
+      setSttStatus(effectiveMode === 'ptt' ? t('app.sttPttReady') : t('app.sttListening'));
     }
   };
 
@@ -802,7 +819,7 @@ export function App() {
       body: JSON.stringify(data),
     });
     if (!res.ok) {
-      throw new Error('Errore durante la creazione del personaggio');
+      throw new Error(t('app.createCharacterError'));
     }
     const out = (await res.json()) as { character: Character };
     if (options.generatePortrait) {
@@ -821,59 +838,62 @@ export function App() {
   };
 
   const seedStarterParty = async (campaignId: number) => {
+    const lang: Lang = campaigns.find((c) => c.id === campaignId)?.language ?? 'it';
+    const tr = (key: Parameters<typeof translate>[1]) => translate(lang, key);
+    const list = (key: Parameters<typeof translate>[1]) => tr(key).split('|');
     const starterParty: CreateCharacterPayload[] = [
       {
-        name: 'Thorin Scudodiferro',
-        playerName: 'Giocatore 1',
-        race: 'Nano',
-        charClass: 'Guerriero',
+        name: tr('app.starter1Name'),
+        playerName: tr('app.starter1Player'),
+        race: tr('app.starter1Race'),
+        charClass: tr('app.starter1Class'),
         level: 3,
         maxHp: 32,
         ac: 17,
         stats: { str: 16, dex: 12, con: 16, int: 10, wis: 12, cha: 9 },
-        inventory: ['Ascia da Battaglia', 'Scudo Torriero', 'Cotta di Maglia'],
-        spells: ['Recuperare Energie (1/riposo)', 'Azione Impetuosa'],
+        inventory: list('app.starter1Inventory'),
+        spells: list('app.starter1Spells'),
         spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-        traits: 'Fermo davanti al pericolo, leale fino all’ultimo respiro.',
-        ideals: 'Onore: proteggere il gruppo prima di sé.',
-        bonds: 'Giurato difensore dei compagni d’avventura.',
-        flaws: 'Testardo quando si tratta di negoziare.',
+        traits: tr('app.starter1Traits'),
+        ideals: tr('app.starter1Ideals'),
+        bonds: tr('app.starter1Bonds'),
+        flaws: tr('app.starter1Flaws'),
         oaths: '',
       },
       {
-        name: 'Lyra Stellachiara',
-        playerName: 'Giocatore 2',
-        race: 'Elfa Alta',
-        charClass: 'Maga',
+        name: tr('app.starter2Name'),
+        playerName: tr('app.starter2Player'),
+        race: tr('app.starter2Race'),
+        charClass: tr('app.starter2Class'),
         level: 3,
         maxHp: 20,
         ac: 13,
         stats: { str: 8, dex: 14, con: 13, int: 16, wis: 13, cha: 11 },
-        inventory: ['Bastone Arcano', 'Grimorio Runico', 'Pergamene Antiche'],
-        spells: ['Dardo Incantato', 'Armatura Magica', 'Scudo', 'Passo Velato'],
+        inventory: list('app.starter2Inventory'),
+        spells: list('app.starter2Spells'),
         spellSlots: { '1': { max: 4, used: 0 }, '2': { max: 2, used: 0 }, '3': { max: 0, used: 0 } },
-        traits: 'Curiosa verso ogni enigma, ragiona sempre due mosse avanti.',
-        ideals: 'Conoscenza: svelare i segreti perduti.',
-        bonds: 'Cerca tracce di un antico ordine arcano.',
-        flaws: 'Distratta dai misteri anche nei momenti critici.',
+        traits: tr('app.starter2Traits'),
+        ideals: tr('app.starter2Ideals'),
+        bonds: tr('app.starter2Bonds'),
+        flaws: tr('app.starter2Flaws'),
         oaths: '',
       },
       {
-        name: 'Vex Ombralesta',
-        playerName: 'Giocatore 3',
-        race: 'Halfling',
-        charClass: 'Ladra',
+        name: tr('app.starter3Name'),
+        playerName: tr('app.starter3Player'),
+        race: tr('app.starter3Race'),
+        charClass: tr('app.starter3Class'),
         level: 3,
         maxHp: 24,
         ac: 15,
         stats: { str: 10, dex: 17, con: 13, int: 13, wis: 12, cha: 14 },
-        inventory: ['Stocco', 'Due Pugnali', 'Arnesi da Scasso', 'Cuoio Borchiato'],
-        spells: ['Attacco Furtivo (+2d6)', 'Azione Scaltra'],
+        inventory: list('app.starter3Inventory'),
+        spells: list('app.starter3Spells'),
         spellSlots: { '1': { max: 0, used: 0 }, '2': { max: 0, used: 0 }, '3': { max: 0, used: 0 } },
-        traits: 'Veloce di mano e di lingua, trova sempre una via d’uscita.',
-        ideals: 'Libertà: nessuna porta resta chiusa a lungo.',
-        bonds: 'Ha un debito di riconoscenza verso il party.',
-        flaws: 'Curiosità irrefrenabile verso forzieri e serrature.',
+        traits: tr('app.starter3Traits'),
+        ideals: tr('app.starter3Ideals'),
+        bonds: tr('app.starter3Bonds'),
+        flaws: tr('app.starter3Flaws'),
         oaths: '',
       },
     ];
@@ -1165,7 +1185,7 @@ export function App() {
           entityType: 'npc',
           entityId: npc.id,
           name: npc.name,
-          subtitle: npc.role || 'PNG',
+          subtitle: npc.role || translate(campaignLangRef.current, 'app.npcSubtitleFallback'),
           imageUrl: npc.fullBodyImageUrl || npc.referenceImagePath || null,
           xPercent,
           scale: 1,
@@ -1181,7 +1201,7 @@ export function App() {
           entityType: 'monster',
           entityId: monster.id,
           name: monster.name,
-          subtitle: `GS ${monster.cr}`,
+          subtitle: translate(campaignLangRef.current, 'app.monsterSubtitle', { cr: monster.cr }),
           imageUrl: monster.fullBodyImageUrl || monster.imageUrl || null,
           xPercent,
           scale: 1.05,
@@ -1348,7 +1368,8 @@ export function App() {
                 <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
                   {myCharacter && (
                     <span className="text-emerald-300 font-mono font-semibold">
-                      HP {myCharacter.hp}/{myCharacter.maxHp} • CA {myCharacter.ac}
+                      {t('common.hpValue', { hp: myCharacter.hp, maxHp: myCharacter.maxHp })} •{' '}
+                      {t('common.acValue', { ac: myCharacter.ac })}
                     </span>
                   )}
                   <span
@@ -1358,7 +1379,9 @@ export function App() {
                         : 'bg-sky-500/20 text-sky-200'
                     }`}
                   >
-                    {snapshot.campaign.sessionMode === 'in_person' ? 'In Presenza' : 'Remota'}
+                    {snapshot.campaign.sessionMode === 'in_person'
+                      ? t('app.sessionInPerson')
+                      : t('app.sessionRemote')}
                   </span>
                 </div>
               </div>
@@ -1368,7 +1391,7 @@ export function App() {
               {snapshot.campaign.sessionMode === 'in_person' && (
                 <span
                   className="rounded-lg border border-violet-500/35 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200"
-                  title="Musica/ambiente sulla TV, suoni 3D sul tuo telefono"
+                  title={t('app.mobile3dTitle')}
                 >
                   3D
                 </span>
@@ -1381,7 +1404,7 @@ export function App() {
                   soundEngine.setMuted(next);
                 }}
                 className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
-                title={muted ? 'Attiva suoni' : 'Muta'}
+                title={muted ? t('app.unmuteSounds') : t('app.mute')}
               >
                 <Radio className={`h-4 w-4 ${muted ? 'text-rose-400' : 'text-emerald-400'}`} />
               </button>
@@ -1389,7 +1412,7 @@ export function App() {
                 type="button"
                 onClick={handleLeave}
                 className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
-                title="Esci"
+                title={t('common.leave')}
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -1469,7 +1492,9 @@ export function App() {
                   onEndCombat={() => {}}
                   onAddReinforcement={() => {}}
                   onUpdateCombatEntry={() => {}}
-                  onSpeakBlindDrop={(txt) => void speakTts(txt, 'Narratore', 'narrator', true)}
+                  onSpeakBlindDrop={(txt) =>
+                    void speakTts(txt, translate(campaignLangRef.current, 'app.narratorName'), 'narrator', true)
+                  }
                 />
               </div>
             )}
@@ -1589,7 +1614,7 @@ export function App() {
                               : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
                             : 'border-slate-700 bg-slate-950 text-slate-300'
                         }`}
-                        title="Microfono"
+                        title={t('app.microphone')}
                       >
                         {micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
                       </button>
@@ -1609,13 +1634,13 @@ export function App() {
                         }}
                         className="shrink-0 rounded-xl border border-amber-400 bg-amber-500/25 px-3 py-2 text-xs font-bold text-amber-100 select-none"
                       >
-                        Parla
+                        {t('app.talk')}
                       </button>
                     )}
                     <input
                       value={mobileChatInput}
                       onChange={(e) => setMobileChatInput(e.target.value)}
-                      placeholder="Azione, /r 1d20+3, /w DM..."
+                      placeholder={t('app.mobileChatPlaceholder')}
                       className="flex-1 min-w-0 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100"
                     />
                     <button
@@ -1676,10 +1701,10 @@ export function App() {
           <nav className="shrink-0 grid grid-cols-4 border-t border-slate-800 bg-[#0b101b] text-[11px] font-semibold">
             {(
               [
-                { id: 'sheet', label: 'Scheda', icon: User },
-                { id: 'stage', label: 'Tavolo', icon: Eye },
-                { id: 'chat', label: 'Chat & Dadi', icon: MessageSquare },
-                { id: 'diary', label: 'Diario', icon: BookOpen },
+                { id: 'sheet', label: t('app.navSheet'), icon: User },
+                { id: 'stage', label: t('app.navTable'), icon: Eye },
+                { id: 'chat', label: t('app.navChatDice'), icon: MessageSquare },
+                { id: 'diary', label: t('app.navDiary'), icon: BookOpen },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -1721,7 +1746,7 @@ export function App() {
                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                   : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
               }`}
-              title="Mostra/Nascondi barra sinistra (Scena, World, Audio)"
+              title={t('app.toggleLeftSidebar')}
             >
               <PanelLeft className="h-4 w-4" />
             </button>
@@ -1730,12 +1755,12 @@ export function App() {
             {snapshot.campaign.title}
           </span>
           <span className="hidden xl:inline shrink-0 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-            Sessione {snapshot.campaign.currentSessionNumber}
+            {t('app.sessionNumber', { number: snapshot.campaign.currentSessionNumber })}
           </span>
           <span className="hidden 2xl:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-800 bg-slate-950 px-2.5 py-0.5 text-[11px] text-slate-300">
             {session.role === 'dm' ? (
               <>
-                <Crown className="h-3 w-3 text-amber-400" /> Dungeon Master
+                <Crown className="h-3 w-3 text-amber-400" /> {t('common.dungeonMaster')}
               </>
             ) : (
               <>
@@ -1754,12 +1779,12 @@ export function App() {
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                 title={
                   snapshot.history?.undoLabel
-                    ? `Annulla: ${snapshot.history.undoLabel} (Ctrl+Z)`
-                    : 'Indietro (Ctrl+Z)'
+                    ? t('app.undoWithLabel', { label: snapshot.history.undoLabel })
+                    : t('app.undoTitle')
                 }
               >
                 <Undo2 className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">Indietro</span>
+                <span className="hidden xl:inline">{t('app.undo')}</span>
               </button>
               <button
                 onClick={() => void handleRedo()}
@@ -1767,12 +1792,12 @@ export function App() {
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                 title={
                   snapshot.history?.redoLabel
-                    ? `Ripristina: ${snapshot.history.redoLabel} (Ctrl+Y)`
-                    : 'Avanti (Ctrl+Y)'
+                    ? t('app.redoWithLabel', { label: snapshot.history.redoLabel })
+                    : t('app.redoTitle')
                 }
               >
                 <Redo2 className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">Avanti</span>
+                <span className="hidden xl:inline">{t('app.redo')}</span>
               </button>
             </div>
           )}
@@ -1786,7 +1811,7 @@ export function App() {
                     ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-amber-500/50'
                 }`}
-                title="Massimizza Scena / Ripristina pannelli"
+                title={t('app.focusSceneTitle')}
               >
                 {isFocusMode && displayedStageMode === 'scene' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
@@ -1794,7 +1819,7 @@ export function App() {
                   <Eye className="h-3.5 w-3.5" />
                 )}
                 <span className="hidden sm:inline">
-                  {isFocusMode && displayedStageMode === 'scene' ? 'Ripristina' : 'Focus Scena'}
+                  {isFocusMode && displayedStageMode === 'scene' ? t('app.restore') : t('app.focusScene')}
                 </span>
               </button>
               <button
@@ -1804,7 +1829,7 @@ export function App() {
                     ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
                 }`}
-                title="Massimizza Mappa / Ripristina pannelli"
+                title={t('app.focusMapTitle')}
               >
                 {isFocusMode && displayedStageMode === 'map' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
@@ -1812,7 +1837,7 @@ export function App() {
                   <Grid className="h-3.5 w-3.5" />
                 )}
                 <span className="hidden sm:inline">
-                  {isFocusMode && displayedStageMode === 'map' ? 'Ripristina' : 'Focus Mappa'}
+                  {isFocusMode && displayedStageMode === 'map' ? t('app.restore') : t('app.focusMap')}
                 </span>
               </button>
             </>
@@ -1824,10 +1849,10 @@ export function App() {
                   ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                   : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
               }`}
-              title="Massimizza Vista / Ripristina pannelli"
+              title={t('app.focusViewTitle')}
             >
               {isFocusMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{isFocusMode ? 'Ripristina' : 'Focus'}</span>
+              <span className="hidden sm:inline">{isFocusMode ? t('app.restore') : t('app.focus')}</span>
             </button>
           )}
 
@@ -1852,12 +1877,12 @@ export function App() {
                 }`}
                 title={
                   dmSyncLive
-                    ? 'Sync Tavolo Live: ogni cambio di luogo/mappa è subito visibile a giocatori e TV'
-                    : 'Regia Privata DM: puoi cambiare luoghi e preparare mappe senza mostrarli a giocatori e TV finché non mandi Live'
+                    ? t('app.syncLiveTitle')
+                    : t('app.syncPrivateTitle')
                 }
               >
                 <Eye className="h-3 w-3" />
-                <span>{dmSyncLive ? 'Sync: Live' : 'Sync: Privato'}</span>
+                <span>{dmSyncLive ? t('app.syncLive') : t('app.syncPrivate')}</span>
               </button>
 
               <button
@@ -1872,10 +1897,14 @@ export function App() {
                     ? 'border-violet-400/60 bg-violet-500/20 text-violet-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
                 }`}
-                title="Alterna modalità Remota / In Presenza"
+                title={t('app.toggleSessionModeTitle')}
               >
                 <Radio className="h-3 w-3" />
-                <span>{snapshot.campaign.sessionMode === 'in_person' ? 'In Presenza' : 'Remota'}</span>
+                <span>
+                  {snapshot.campaign.sessionMode === 'in_person'
+                    ? t('app.sessionInPerson')
+                    : t('app.sessionRemote')}
+                </span>
               </button>
 
               <button
@@ -1886,10 +1915,10 @@ export function App() {
                     ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
                     : 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-200 hover:bg-fuchsia-500/20'
                 }`}
-                title="Apri Schermo TV Pubblico in una nuova scheda/monitor"
+                title={t('app.openTvTitle')}
               >
                 <Tv className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">{tvConnected ? 'TV ON' : 'TV'}</span>
+                <span className="hidden md:inline">{tvConnected ? t('app.tvOn') : t('app.tv')}</span>
               </button>
 
               {tvOverlay && (
@@ -1899,19 +1928,19 @@ export function App() {
                     socketRef.current?.emit('tv:overlay_clear', { campaignId: session.campaignId })
                   }
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
-                  title="Chiudi proiezione attiva sulla TV"
+                  title={t('app.closeTvProjectionTitle')}
                 >
-                  <X className="h-3 w-3" /> In TV
+                  <X className="h-3 w-3" /> {t('app.onTv')}
                 </button>
               )}
 
               <button
                 onClick={() => setShowPrepStudio(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-2.5 py-1 text-xs font-semibold text-fuchsia-200 cursor-pointer"
-                title="Apri Prep Studio (Libro, Scaletta, Bestiario, Oggetti, FLUX Batch)"
+                title={t('app.prepStudioTitle')}
               >
                 <Wand2 className="h-3.5 w-3.5 text-fuchsia-300" />
-                <span className="hidden md:inline">Prep Studio</span>
+                <span className="hidden md:inline">{t('app.prepStudio')}</span>
               </button>
             </>
           )}
@@ -1919,10 +1948,10 @@ export function App() {
           <button
             onClick={() => setShowWorldGraph(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-xs text-slate-300 cursor-pointer"
-            title="Apri mappa relazioni campagna"
+            title={t('app.worldGraphTitle')}
           >
             <GitBranch className="h-3.5 w-3.5 text-amber-400" />
-            <span className="hidden md:inline">Grafo</span>
+            <span className="hidden md:inline">{t('app.worldGraph')}</span>
           </button>
 
           <button
@@ -1933,10 +1962,10 @@ export function App() {
               })
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-xs text-slate-300 cursor-pointer"
-            title="Recap sessione"
+            title={t('app.recapTitle')}
           >
             <BookMarked className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden md:inline">Recap</span>
+            <span className="hidden md:inline">{t('app.recap')}</span>
           </button>
 
           {session.role === 'dm' && !snapshot.campaign.combatActive && (
@@ -1945,7 +1974,7 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1 text-xs font-semibold text-rose-200 cursor-pointer"
             >
               <Swords className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Combattimento</span>
+              <span className="hidden lg:inline">{t('app.combat')}</span>
             </button>
           )}
 
@@ -1957,7 +1986,7 @@ export function App() {
                 void refreshHealth();
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-300 hover:border-slate-700 cursor-pointer"
-              title="Stato nodi AI"
+              title={t('app.nodeStatusTitle')}
             >
               <Activity
                 className={`h-3.5 w-3.5 ${
@@ -1985,29 +2014,29 @@ export function App() {
                   <div key={n.label} className="flex items-center justify-between gap-2" title={n.detail}>
                     <span className="text-slate-200 truncate">{n.label}</span>
                     <span className={n.online ? 'text-emerald-400' : 'text-amber-400'}>
-                      {n.online ? 'ON' : 'Fallback'}
+                      {n.online ? t('app.nodeOn') : t('app.nodeFallback')}
                     </span>
                   </div>
                 ))}
                 {health.queue && (
                   <div className="mt-2 pt-2 border-t border-slate-800 space-y-1 text-[10px] text-slate-300">
                     <div className="font-bold uppercase tracking-wider text-slate-400">
-                      Code &amp; Processi Esterni
+                      {t('app.queuesHeading')}
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>Coda GPU node / local server</span>
+                      <span>{t('app.queueGpuNodeLocal')}</span>
                       <span className="font-mono text-amber-300">
                         {health.queue.gpuNodePending} / {health.queue.localPending}
                       </span>
                     </div>
                     {health.queue.fluxExternalBusy && (
                       <div className="rounded bg-orange-500/20 border border-orange-500/40 px-2 py-1 text-orange-200 font-semibold">
-                        FLUX occupato da altro processo
+                        {t('app.fluxBusyExternal')}
                       </div>
                     )}
                     {health.queue.gpuNodeExternalModels.length > 0 && (
                       <div className="text-slate-400 truncate" title={health.queue.gpuNodeExternalModels.join(', ')}>
-                        VRAM GPU node: {health.queue.gpuNodeExternalModels.join(', ')}
+                        {t('app.vramGpuNode', { models: health.queue.gpuNodeExternalModels.join(', ') })}
                       </div>
                     )}
                     {health.queue.localExternalModels.length > 0 && (
@@ -2015,11 +2044,15 @@ export function App() {
                         className="text-slate-400 truncate"
                         title={health.queue.localExternalModels.join(', ')}
                       >
-                        VRAM local server: {health.queue.localExternalModels.join(', ')}
+                        {t('app.vramLocal', { models: health.queue.localExternalModels.join(', ') })}
                       </div>
                     )}
                   </div>
                 )}
+                <div className="mt-2 pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-slate-300">{t('common.uiLanguage')}</span>
+                  <LanguageToggle />
+                </div>
                 {session.role === 'dm' && (
                   <button
                     type="button"
@@ -2029,7 +2062,7 @@ export function App() {
                     }}
                     className="mt-2 w-full rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 py-1.5 text-[11px] font-semibold text-amber-200 cursor-pointer"
                   >
-                    Configura AI ({health.architectureLabel ?? 'Locale'})
+                    {t('app.configureAi', { label: health.architectureLabel ?? t('app.configureAiLocal') })}
                   </button>
                 )}
               </div>
@@ -2056,7 +2089,7 @@ export function App() {
                 ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                 : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
             }`}
-            title="Mostra/Nascondi barra destra"
+            title={t('app.toggleRightSidebar')}
           >
             <PanelRight className="h-4 w-4" />
           </button>
@@ -2064,7 +2097,7 @@ export function App() {
           <button
             onClick={handleLeave}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 hover:border-slate-700 px-2 py-1 text-xs text-slate-300 cursor-pointer"
-            title="Torna alla Lobby"
+            title={t('common.backToLobby')}
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
@@ -2244,11 +2277,11 @@ export function App() {
               <div className="flex items-center gap-2 text-amber-100 min-w-0">
                 <Eye className="h-3.5 w-3.5 text-amber-300 shrink-0" />
                 <span className="font-bold text-amber-300 uppercase tracking-wider text-[10px]">
-                  Anteprima Privata DM
+                  {t('app.dmPrivatePreview')}
                 </span>
                 <span className="text-slate-200 truncate">
-                  Giocatori e TV vedono ancora: <strong>{liveLocation?.name ?? '—'}</strong> (
-                  {snapshot.campaign.stageMode === 'map' ? 'Mappa' : 'Scena'})
+                  {t('app.playersStillSee')} <strong>{liveLocation?.name ?? '—'}</strong> (
+                  {snapshot.campaign.stageMode === 'map' ? t('app.stageModeMap') : t('app.stageModeScene')})
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2262,7 +2295,7 @@ export function App() {
                   }
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 cursor-pointer"
                 >
-                  <Radio className="h-3 w-3" /> Manda Live al Tavolo &amp; TV
+                  <Radio className="h-3 w-3" /> {t('app.sendLive')}
                 </button>
                 <button
                   type="button"
@@ -2272,7 +2305,7 @@ export function App() {
                   }}
                   className="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
                 >
-                  Torna al Live
+                  {t('app.backToLive')}
                 </button>
               </div>
             </div>

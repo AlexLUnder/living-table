@@ -18,6 +18,7 @@ import type {
   MapToken,
   TvDisplayOverlay,
 } from '../types';
+import { useI18n } from '../i18n';
 import { CombatRibbon } from './CombatRibbon';
 import { TacticalMap } from './TacticalMap';
 
@@ -60,6 +61,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
   onToggleMute,
   onLeave,
 }) => {
+  const { t } = useI18n();
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const bgImage = stageImageUrl || location?.imageUrl || null;
@@ -149,7 +151,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
               <div className="text-center space-y-2 p-8">
                 <Sparkles className="h-12 w-12 text-amber-400/70 mx-auto" />
                 <div className="font-display text-2xl text-amber-200">{campaign.title}</div>
-                <div className="text-sm text-slate-400">{location?.name ?? 'In attesa della scena...'}</div>
+                <div className="text-sm text-slate-400">{location?.name ?? t('tv.waitingScene')}</div>
               </div>
             )}
 
@@ -219,7 +221,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
           <div className="absolute inset-0 z-30 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px] p-6">
             <div className="w-full max-w-2xl rounded-2xl border border-rose-500/55 bg-slate-950/92 p-6 shadow-2xl space-y-3 animate-fade-in">
               <div className="inline-flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-rose-300">
-                <Flame className="h-4 w-4" /> Evento Improvviso
+                <Flame className="h-4 w-4" /> {t('tv.suddenEvent')}
               </div>
               <h2 className="font-display text-2xl font-bold text-slate-50">{blindDrop.title}</h2>
               <p className="text-base text-slate-200 leading-relaxed">{blindDrop.publicDescription}</p>
@@ -240,7 +242,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
               </div>
               <div className="w-full md:w-1/2 space-y-3 text-left">
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                  <Tv className="h-3.5 w-3.5" /> Proiezione Tavolo
+                  <Tv className="h-3.5 w-3.5" /> {t('tv.tableProjection')}
                 </div>
                 <h2 className="font-display text-3xl font-bold text-amber-200">{tvOverlay.title}</h2>
                 {tvOverlay.subtitle && (
@@ -264,7 +266,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
           onClick={(e) => e.stopPropagation()}
         >
           <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-            <Tv className="h-3.5 w-3.5" /> TV
+            <Tv className="h-3.5 w-3.5" /> {t('tv.tv')}
           </span>
 
           {!audioUnlocked && (
@@ -273,7 +275,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
               onClick={onUnlockAudio}
               className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 font-bold text-slate-950 animate-pulse cursor-pointer"
             >
-              Attiva Audio TV
+              {t('tv.enableAudio')}
             </button>
           )}
 
@@ -281,7 +283,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
             type="button"
             onClick={onToggleMute}
             className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-200 hover:text-amber-300 cursor-pointer"
-            title={muted ? 'Riattiva audio TV' : 'Silenzia TV'}
+            title={muted ? t('tv.unmuteTitle') : t('tv.muteTitle')}
           >
             {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-400" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
@@ -294,14 +296,14 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
             value={volume}
             onChange={(e) => onVolumeChange(Number(e.target.value))}
             className="w-20 accent-amber-400 cursor-pointer"
-            title="Volume TV"
+            title={t('tv.volumeTitle')}
           />
 
           <button
             type="button"
             onClick={() => void toggleFullscreen()}
             className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-200 hover:text-sky-300 cursor-pointer"
-            title="Schermo intero"
+            title={t('tv.fullscreen')}
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
@@ -310,7 +312,7 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
             type="button"
             onClick={onLeave}
             className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:text-rose-300 cursor-pointer"
-            title="Torna alla Lobby"
+            title={t('common.backToLobby')}
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>

@@ -16,7 +16,9 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { Campaign, Character, NodeHealth, Role } from '../types';
+import type { Campaign, Character, Language, NodeHealth, Role } from '../types';
+import { useI18n } from '../i18n';
+import { LanguageToggle } from '../i18n/LanguageToggle';
 import { CharacterCreatorModal, type CreateCharacterPayload } from './CharacterCreatorModal';
 
 interface LobbyProps {
@@ -25,7 +27,12 @@ interface LobbyProps {
   characters: Character[];
   health: NodeHealth | null;
   onSelectCampaign: (id: number) => void;
-  onCreateCampaign: (data: { title: string; setting: string; stylePrompt: string }) => Promise<void>;
+  onCreateCampaign: (data: {
+    title: string;
+    setting: string;
+    stylePrompt: string;
+    language: Language;
+  }) => Promise<void>;
   onDeleteCampaign: (id: number) => Promise<void>;
   onCreateCharacter: (
     campaignId: number,
@@ -69,12 +76,14 @@ export const Lobby: React.FC<LobbyProps> = ({
   onJoin,
   onOpenAiSettings,
 }) => {
+  const { t, lang } = useI18n();
   const campaign = campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0];
   const [creating, setCreating] = useState(false);
   const [showCreator, setShowCreator] = useState(false);
   const [seedingParty, setSeedingParty] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newSetting, setNewSetting] = useState('');
+  const [newLanguage, setNewLanguage] = useState<Language>(lang);
   const [newStyle, setNewStyle] = useState(
     'high fantasy digital painting, warm daylight, vivid colors, crisp brushwork'
   );
@@ -90,6 +99,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       title: newTitle.trim(),
       setting: newSetting.trim(),
       stylePrompt: newStyle.trim(),
+      language: newLanguage,
     });
     setNewTitle('');
     setNewSetting('');
@@ -115,7 +125,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       setPinError('');
       onJoin('dm', null);
     } else {
-      setPinError('PIN errato');
+      setPinError(t('lobby.pinWrong'));
     }
   };
 
@@ -127,30 +137,43 @@ export const Lobby: React.FC<LobbyProps> = ({
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-amber-300">
                 <Sparkles className="h-3.5 w-3.5" />
-                Living Table — AI Co-DM Studio
+                {t('lobby.brand')}
               </div>
               <h1 className="font-display mt-3 text-3xl md:text-4xl font-bold tracking-tight text-slate-50">
-                {campaign?.title ?? 'Le Ombre di Valdris'}
+                {campaign?.title ?? t('lobby.defaultTitle')}
+                {campaign && (
+                  <span
+                    title={t('lobby.campaignLanguageBadgeTitle', {
+                      language: (campaign.language ?? 'it') === 'en' ? t('common.langEn') : t('common.langIt'),
+                    })}
+                    className="ml-3 inline-flex items-center rounded-md border border-slate-700 bg-slate-950/70 px-1.5 py-0.5 align-middle font-sans text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+                  >
+                    {campaign.language ?? 'it'}
+                  </span>
+                )}
               </h1>
               <p className="mt-2 max-w-2xl text-sm text-slate-300 leading-relaxed">
                 {campaign?.setting ??
-                  'Tavolo standalone con World Graph deterministico, AI Director per imprevisti live, regia audio e mappa tattica 2D.'}
+                  t('lobby.defaultSetting')}
               </p>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3 text-right">
-              <div className="text-xs uppercase tracking-wider text-slate-400">Architettura AI</div>
+              <div className="text-xs uppercase tracking-wider text-slate-400">{t('lobby.aiArchitecture')}</div>
               <div className="mt-1 flex items-center justify-end gap-2 text-sm font-medium text-amber-300">
                 <HardDrive className="h-4 w-4" /> {health?.architectureLabel ?? 'local server + GPU node 4090'}
               </div>
+              <div className="mt-2 flex items-center justify-end gap-2">
+              <LanguageToggle />
               {onOpenAiSettings && (
                 <button
                   type="button"
                   onClick={onOpenAiSettings}
-                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
                 >
-                  <Settings className="h-3 w-3" /> Configura AI (Locale / Cloud BYOK)
+                  <Settings className="h-3 w-3" /> {t('lobby.configureAi')}
                 </button>
               )}
+              </div>
             </div>
           </div>
 
@@ -173,10 +196,13 @@ export const Lobby: React.FC<LobbyProps> = ({
               </button>
             ))}
             <button
-              onClick={() => setCreating((v) => !v)}
+              onClick={() => {
+                setNewLanguage(lang);
+                setCreating((v) => !v);
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" /> Nuova Campagna
+              <Plus className="h-3.5 w-3.5" /> {t('lobby.newCampaign')}
             </button>
             {campaigns.length > 1 && campaign && (
               <button
@@ -184,16 +210,16 @@ export const Lobby: React.FC<LobbyProps> = ({
                 onClick={async () => {
                   if (
                     window.confirm(
-                      `Eliminare definitivamente la campagna "${campaign.title}" e tutti i suoi dati?`
+                      t('lobby.deleteCampaignConfirm', { title: campaign.title })
                     )
                   ) {
                     await onDeleteCampaign(campaign.id);
                   }
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 px-3 py-1.5 text-xs font-semibold text-rose-200 cursor-pointer"
-                title="Elimina la campagna selezionata"
+                title={t('lobby.deleteCampaignTitle')}
               >
-                <Trash2 className="h-3.5 w-3.5" /> Elimina campagna
+                <Trash2 className="h-3.5 w-3.5" /> {t('lobby.deleteCampaign')}
               </button>
             )}
           </div>
@@ -206,28 +232,53 @@ export const Lobby: React.FC<LobbyProps> = ({
               <input
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Titolo campagna..."
+                placeholder={t('lobby.campaignTitlePlaceholder')}
                 className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
               />
               <input
                 value={newSetting}
                 onChange={(e) => setNewSetting(e.target.value)}
-                placeholder="Ambientazione breve..."
+                placeholder={t('lobby.settingPlaceholder')}
                 className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
               />
               <div className="flex gap-2">
                 <input
                   value={newStyle}
                   onChange={(e) => setNewStyle(e.target.value)}
-                  placeholder="Style prompt FLUX..."
+                  placeholder={t('lobby.stylePlaceholder')}
                   className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-100"
                 />
                 <button
                   type="submit"
                   className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer"
                 >
-                  Crea
+                  {t('lobby.create')}
                 </button>
+              </div>
+              <div className="md:col-span-3 flex items-center gap-2 text-slate-400">
+                <span>{t('lobby.campaignLanguage')}</span>
+                <div
+                  role="radiogroup"
+                  aria-label={t('lobby.campaignLanguage')}
+                  title={t('lobby.campaignLanguageHint')}
+                  className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5"
+                >
+                  {(['it', 'en'] as const).map((l) => (
+                    <button
+                      key={l}
+                      type="button"
+                      role="radio"
+                      aria-checked={newLanguage === l}
+                      onClick={() => setNewLanguage(l)}
+                      title={l === 'it' ? t('common.langIt') : t('common.langEn')}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase cursor-pointer ${
+                        newLanguage === l ? 'bg-amber-500/20 text-amber-200' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
               </div>
             </form>
           )}
@@ -253,32 +304,32 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-300">
                   {campaign?.hasDmPin && <Lock className="h-3 w-3" />}
-                  Cabina di Regia
+                  {t('lobby.dmBooth')}
                 </span>
               </div>
-              <h2 className="mt-4 text-xl font-bold text-slate-50">Entra come Dungeon Master</h2>
+              <h2 className="mt-4 text-xl font-bold text-slate-50">{t('lobby.enterAsDm')}</h2>
               <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-                Controlla scena, mappa tattica 2D, Fog of War, Sacred Rails, Whisper Cards, Blind Drop live e stile FLUX.
+                {t('lobby.dmDescription')}
               </p>
             </div>
 
             {askingPin ? (
               <form onSubmit={(e) => void submitPin(e)} className="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs">
-                <div className="text-amber-200 font-semibold">Inserisci PIN Dungeon Master:</div>
+                <div className="text-amber-200 font-semibold">{t('lobby.enterDmPin')}</div>
                 <div className="flex gap-2">
                   <input
                     type="password"
                     autoFocus
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
-                    placeholder="PIN DM..."
+                    placeholder={t('lobby.dmPinPlaceholder')}
                     className="flex-1 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 text-slate-100"
                   />
                   <button
                     type="submit"
                     className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer"
                   >
-                    Entra
+                    {t('lobby.enter')}
                   </button>
                 </div>
                 {pinError && <div className="text-rose-400 font-semibold">{pinError}</div>}
@@ -288,7 +339,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 onClick={handleDmClick}
                 className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
               >
-                <span>Apri Regia DM</span>
+                <span>{t('lobby.openDmBooth')}</span>
                 <span>→</span>
               </button>
             )}
@@ -296,10 +347,10 @@ export const Lobby: React.FC<LobbyProps> = ({
               type="button"
               onClick={() => onJoin('tv', null)}
               className="mt-3 flex items-center justify-between rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-200 cursor-pointer"
-              title="Apri vista pubblica a schermo intero per TV / proiettore (senza segreti DM)"
+              title={t('lobby.openTvTitle')}
             >
               <span className="inline-flex items-center gap-1.5">
-                <Tv className="h-4 w-4" /> Apri Schermo TV (Proiezione Pubblica)
+                <Tv className="h-4 w-4" /> {t('lobby.openTv')}
               </span>
               <span>→</span>
             </button>
@@ -309,20 +360,20 @@ export const Lobby: React.FC<LobbyProps> = ({
           <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-lg font-bold text-slate-100">Scegli il tuo Personaggio</h2>
-                <p className="text-xs text-slate-400">Ogni browser parla dal proprio microfono ed è associato al PG.</p>
+                <h2 className="text-lg font-bold text-slate-100">{t('lobby.chooseCharacter')}</h2>
+                <p className="text-xs text-slate-400">{t('lobby.chooseCharacterHint')}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                <span className="hidden xl:inline-flex items-center gap-1"><Mic className="h-3.5 w-3.5 text-emerald-400" /> Voce</span>
-                <span className="hidden xl:inline-flex items-center gap-1"><Palette className="h-3.5 w-3.5 text-sky-400" /> Mappa &amp; Scene</span>
-                <span className="hidden xl:inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-amber-400" /> Co-DM</span>
+                <span className="hidden xl:inline-flex items-center gap-1"><Mic className="h-3.5 w-3.5 text-emerald-400" /> {t('lobby.featureVoice')}</span>
+                <span className="hidden xl:inline-flex items-center gap-1"><Palette className="h-3.5 w-3.5 text-sky-400" /> {t('lobby.featureMapScenes')}</span>
+                <span className="hidden xl:inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5 text-amber-400" /> {t('lobby.featureCoDm')}</span>
                 {campaign && (
                   <button
                     type="button"
                     onClick={() => setShowCreator(true)}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-sky-200 cursor-pointer"
                   >
-                    <UserPlus className="h-3.5 w-3.5" /> Nuovo PG
+                    <UserPlus className="h-3.5 w-3.5" /> {t('lobby.newPc')}
                   </button>
                 )}
               </div>
@@ -331,7 +382,7 @@ export const Lobby: React.FC<LobbyProps> = ({
             {characters.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/50 p-6 text-center space-y-4">
                 <p className="text-xs text-slate-300 leading-relaxed max-w-md mx-auto">
-                  Nessun personaggio ancora in questa campagna. Crea i tuoi eroi su misura oppure genera subito un party base pronto per giocare.
+                  {t('lobby.noCharacters')}
                 </p>
                 {campaign && (
                   <div className="flex flex-wrap items-center justify-center gap-3">
@@ -340,7 +391,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                       onClick={() => setShowCreator(true)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
                     >
-                      <UserPlus className="h-4 w-4" /> Crea Personaggio
+                      <UserPlus className="h-4 w-4" /> {t('lobby.createCharacter')}
                     </button>
                     <button
                       type="button"
@@ -360,7 +411,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                       ) : (
                         <Users className="h-4 w-4" />
                       )}
-                      Crea Party Base (3 PG)
+                      {t('lobby.createStarterParty')}
                     </button>
                   </div>
                 )}
@@ -396,18 +447,18 @@ export const Lobby: React.FC<LobbyProps> = ({
                         )}
                         <div className="flex items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                            <Shield className="h-3.5 w-3.5 text-slate-400" /> CA {pc.ac}
+                            <Shield className="h-3.5 w-3.5 text-slate-400" /> {t('common.acValue', { ac: pc.ac })}
                           </span>
                           <button
                             type="button"
                             onClick={async (e) => {
                               e.stopPropagation();
-                              if (window.confirm(`Eliminare "${pc.name}" da questa campagna?`)) {
+                              if (window.confirm(t('lobby.deleteCharacterConfirm', { name: pc.name }))) {
                                 await onDeleteCharacter(pc.id);
                               }
                             }}
                             className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer opacity-70 group-hover:opacity-100"
-                            title={`Elimina ${pc.name}`}
+                            title={t('lobby.deleteCharacterTitle', { name: pc.name })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -415,17 +466,17 @@ export const Lobby: React.FC<LobbyProps> = ({
                       </div>
                       <h3 className="mt-3 font-bold text-slate-100 group-hover:text-sky-200">{pc.name}</h3>
                       <p className="text-xs text-slate-400">
-                        {pc.race} • {pc.charClass} Lv.{pc.level}
+                        {t('common.raceClassLevel', { race: pc.race, charClass: pc.charClass, level: pc.level })}
                       </p>
                       <p className="mt-2 line-clamp-2 text-[11px] text-slate-400 italic">"{pc.traits}"</p>
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
                       <span className="text-emerald-400 font-medium">
-                        HP {pc.hp}/{pc.maxHp}
+                        {t('common.hpValue', { hp: pc.hp, maxHp: pc.maxHp })}
                       </span>
                       <span className="text-sky-300 font-semibold group-hover:translate-x-0.5 transition-transform">
-                        Gioca →
+                        {t('lobby.play')}
                       </span>
                     </div>
                   </div>

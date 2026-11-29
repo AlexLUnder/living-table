@@ -23,6 +23,7 @@ import type {
   SpellSlotLevel,
 } from '../types';
 import type { InspectTarget } from './EntityInspectModal';
+import { useI18n } from '../i18n';
 
 interface PlayerDrawerProps {
   character: Character | null;
@@ -58,6 +59,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
   onRest,
   mobileSection,
 }) => {
+  const { t, tOr } = useI18n();
   const [tab, setTab] = useState<'sheet' | 'diary' | 'log'>('log');
   const effectiveTab = mobileSection ?? tab;
   const heroImg = character?.referenceImagePath || character?.fullBodyImageUrl || null;
@@ -81,7 +83,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
               type="button"
               onClick={() => onInspectEntity?.({ kind: 'pc', data: character })}
               className="relative h-16 w-16 rounded-xl overflow-hidden border-2 border-amber-500/50 bg-slate-900 shrink-0 group cursor-pointer shadow-lg"
-              title="Clicca per ingrandire immagine e scheda completa"
+              title={t('playerDrawer.enlargeTitle')}
             >
               {heroImg ? (
                 <img
@@ -103,23 +105,27 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                 {character.name}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {character.race} • {character.charClass} Lv.{character.level}
+                {t('common.raceClassLevel', {
+                  race: character.race,
+                  charClass: character.charClass,
+                  level: character.level,
+                })}
               </div>
               <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-semibold">
                 <span className="rounded bg-emerald-950/60 border border-emerald-500/35 px-1.5 py-0.5 text-emerald-300 font-mono-num">
-                  HP {character.hp}/{character.maxHp}
+                  {t('common.hpValue', { hp: character.hp, maxHp: character.maxHp })}
                 </span>
                 <span className="rounded bg-sky-950/60 border border-sky-500/35 px-1.5 py-0.5 text-sky-300 font-mono-num">
-                  CA {character.ac}
+                  {t('common.acValue', { ac: character.ac })}
                 </span>
                 {onInspectEntity && (
                   <button
                     type="button"
                     onClick={() => onInspectEntity({ kind: 'pc', data: character })}
                     className="ml-auto inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-1.5 py-0.5 text-amber-200 cursor-pointer"
-                    title="Apri scheda e immagine completa"
+                    title={t('playerDrawer.openSheetTitle')}
                   >
-                    <Eye className="h-2.5 w-2.5" /> Vedi
+                    <Eye className="h-2.5 w-2.5" /> {t('playerDrawer.view')}
                   </button>
                 )}
               </div>
@@ -131,16 +137,16 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
       {!mobileSection && (
         <div className="grid grid-cols-3 border-b border-slate-800 text-[11px] font-semibold">
           {[
-            { id: 'log', label: 'Tavolo', icon: MessageSquare },
-            { id: 'sheet', label: 'Scheda PG', icon: User },
-            { id: 'diary', label: 'Diario', icon: BookOpen },
-          ].map((t) => {
-            const Icon = t.icon;
-            const active = effectiveTab === t.id;
+            { id: 'log', label: t('playerDrawer.tabTable'), icon: MessageSquare },
+            { id: 'sheet', label: t('playerDrawer.tabSheet'), icon: User },
+            { id: 'diary', label: t('playerDrawer.tabDiary'), icon: BookOpen },
+          ].map((tabDef) => {
+            const Icon = tabDef.icon;
+            const active = effectiveTab === tabDef.id;
             return (
               <button
-                key={t.id}
-                onClick={() => setTab(t.id as typeof tab)}
+                key={tabDef.id}
+                onClick={() => setTab(tabDef.id as typeof tab)}
                 className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition cursor-pointer ${
                   active
                     ? 'border-sky-400 text-sky-300 bg-slate-950/50'
@@ -148,7 +154,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {t.label}
+                {tabDef.label}
               </button>
             );
           })}
@@ -180,11 +186,11 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                       {m.senderName}
                       {isWhisper && (
                         <span className="ml-1.5 text-violet-300">
-                          → {String(m.metadata?.whisperToName ?? 'Privato')}
+                          → {String(m.metadata?.whisperToName ?? t('playerDrawer.privateRecipient'))}
                         </span>
                       )}
                     </span>
-                    <span className="uppercase">{isWhisper ? 'SUSSURRO' : m.source}</span>
+                    <span className="uppercase">{isWhisper ? t('playerDrawer.whisperTag') : m.source}</span>
                   </div>
                   <div className="text-slate-200 leading-relaxed">{m.content}</div>
                 </div>
@@ -200,7 +206,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                 type="button"
                 onClick={() => onInspectEntity?.({ kind: 'pc', data: character })}
                 className="relative w-full h-52 rounded-xl overflow-hidden border border-amber-500/35 bg-slate-950 group cursor-pointer block"
-                title="Clicca per aprire ritratto e figura intera a schermo intero"
+                title={t('playerDrawer.sheetHeroTitle')}
               >
                 <img
                   src={sheetHeroImg}
@@ -210,7 +216,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                   }`}
                 />
                 <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/85 px-2 py-1 text-[10px] font-semibold text-amber-200">
-                  <Maximize2 className="h-3 w-3" /> Ingrandisci
+                  <Maximize2 className="h-3 w-3" /> {t('playerDrawer.enlarge')}
                 </span>
               </button>
             )}
@@ -220,25 +226,29 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                 <div className="min-w-0">
                   <h3 className="font-display text-sm font-bold text-slate-100 truncate">{character.name}</h3>
                   <p className="text-xs text-slate-400">
-                    {character.race} • {character.charClass} Lv.{character.level}
+                    {t('common.raceClassLevel', {
+                      race: character.race,
+                      charClass: character.charClass,
+                      level: character.level,
+                    })}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     onClick={() => onEditCharacter(character)}
                     className="rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-400 p-1.5 text-amber-300 cursor-pointer"
-                    title="Modifica Scheda PG"
+                    title={t('playerDrawer.editSheetTitle')}
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                   </button>
                   <span className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-bold text-sky-300">
-                    <Shield className="h-3.5 w-3.5" /> CA {character.ac}
+                    <Shield className="h-3.5 w-3.5" /> {t('common.acValue', { ac: character.ac })}
                   </span>
                 </div>
               </div>
 
               <div className="mt-3 flex items-center justify-between rounded-lg bg-slate-900 px-3 py-2">
-                <span className="text-xs text-slate-300 font-semibold">Punti Ferita</span>
+                <span className="text-xs text-slate-300 font-semibold">{t('playerDrawer.hitPoints')}</span>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => onAdjustHp(character.id, character.hp - 1)}
@@ -267,7 +277,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                       type="button"
                       onClick={() => onRollExpression(`/r 1d20${mod === '+0' ? '' : mod}`)}
                       className="rounded-lg border border-slate-800 bg-slate-900 hover:border-amber-500/60 hover:bg-slate-800 py-1.5 transition cursor-pointer"
-                      title={`Clicca per tirare ${k.toUpperCase()} (${mod})`}
+                      title={t('playerDrawer.rollAbilityTitle', { ability: k.toUpperCase(), mod })}
                     >
                       <div className="text-[9px] uppercase text-slate-400">{k}</div>
                       <div className="font-mono-num text-xs font-bold text-slate-100">{v}</div>
@@ -289,24 +299,24 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                   }`}
                 >
                   <Star className={`h-3 w-3 ${character.inspiration ? 'fill-amber-400 text-amber-400' : ''}`} />
-                  Ispirazione
+                  {t('playerDrawer.inspiration')}
                 </button>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => onRest(character.id, 'short')}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:border-emerald-500/50 px-2 py-1 text-slate-300 cursor-pointer"
-                    title="Riposo Breve (+25% HP)"
+                    title={t('playerDrawer.shortRestTitle')}
                   >
-                    <Coffee className="h-3 w-3 text-emerald-400" /> Breve
+                    <Coffee className="h-3 w-3 text-emerald-400" /> {t('playerDrawer.shortRest')}
                   </button>
                   <button
                     type="button"
                     onClick={() => onRest(character.id, 'long')}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:border-sky-500/50 px-2 py-1 text-slate-300 cursor-pointer"
-                    title="Riposo Lungo (HP max, reset slot)"
+                    title={t('playerDrawer.longRestTitle')}
                   >
-                    <Flame className="h-3 w-3 text-amber-400" /> Lungo
+                    <Flame className="h-3 w-3 text-amber-400" /> {t('playerDrawer.longRest')}
                   </button>
                 </div>
               </div>
@@ -315,13 +325,13 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
               {Object.values(character.spellSlots ?? {}).some((s) => s.max > 0) && (
                 <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 space-y-1.5 text-[11px]">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                    Slot Incantesimi
+                    {t('playerDrawer.spellSlots')}
                   </div>
                   {Object.entries(character.spellSlots)
                     .filter(([, val]) => val.max > 0)
                     .map(([lvl, val]) => (
                       <div key={lvl} className="flex items-center justify-between">
-                        <span className="text-slate-300">Livello {lvl}</span>
+                        <span className="text-slate-300">{t('playerDrawer.slotLevel', { level: lvl })}</span>
                         <div className="flex gap-1.5">
                           {Array.from({ length: val.max }).map((_, i) => {
                             const isUsed = i < val.used;
@@ -341,7 +351,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                                     ? 'border-slate-700 bg-slate-900'
                                     : 'border-sky-400 bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.5)]'
                                 }`}
-                                title={isUsed ? 'Ripristina slot' : 'Consuma slot'}
+                                title={isUsed ? t('playerDrawer.restoreSlot') : t('playerDrawer.useSlot')}
                               />
                             );
                           })}
@@ -358,7 +368,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                       key={c}
                       className="rounded bg-purple-500/20 border border-purple-500/35 px-2 py-0.5 text-[10px] text-purple-200"
                     >
-                      {c}
+                      {tOr(`combat.condition.${c.toLowerCase()}`, c)}
                     </span>
                   ))}
                 </div>
@@ -368,7 +378,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
             {character.spells.length > 0 && (
               <div className="grimoire-card rounded-xl p-3.5 space-y-1.5">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5" /> Incantesimi &amp; Capacità
+                  <Sparkles className="h-3.5 w-3.5" /> {t('playerDrawer.spellsAbilities')}
                 </h4>
                 <div className="flex flex-wrap gap-1.5">
                   {character.spells.map((sp, i) => (
@@ -385,19 +395,19 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
 
             <div className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5 space-y-2 text-xs">
               <h4 className="font-bold uppercase tracking-wider text-amber-300 text-[11px]">
-                Profilo di Coerenza
+                {t('playerDrawer.coherenceProfile')}
               </h4>
-              <p><strong className="text-slate-200">Tratti:</strong> <span className="text-slate-300">{character.traits}</span></p>
-              <p><strong className="text-slate-200">Ideali:</strong> <span className="text-slate-300">{character.ideals}</span></p>
-              <p><strong className="text-slate-200">Legami:</strong> <span className="text-slate-300">{character.bonds}</span></p>
-              <p><strong className="text-slate-200">Difetti:</strong> <span className="text-slate-300">{character.flaws}</span></p>
+              <p><strong className="text-slate-200">{t('playerDrawer.traits')}</strong> <span className="text-slate-300">{character.traits}</span></p>
+              <p><strong className="text-slate-200">{t('playerDrawer.ideals')}</strong> <span className="text-slate-300">{character.ideals}</span></p>
+              <p><strong className="text-slate-200">{t('playerDrawer.bonds')}</strong> <span className="text-slate-300">{character.bonds}</span></p>
+              <p><strong className="text-slate-200">{t('playerDrawer.flaws')}</strong> <span className="text-slate-300">{character.flaws}</span></p>
               {character.oaths && (
-                <p><strong className="text-amber-300">Giuramenti:</strong> <span className="text-amber-100">{character.oaths}</span></p>
+                <p><strong className="text-amber-300">{t('playerDrawer.oaths')}</strong> <span className="text-amber-100">{character.oaths}</span></p>
               )}
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
-              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Inventario</h4>
+              <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">{t('playerDrawer.inventory')}</h4>
               <ul className="space-y-1 text-xs text-slate-300">
                 {character.inventory.map((item, idx) => (
                   <li key={idx} className="flex items-center gap-2">
@@ -411,7 +421,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
             {visibleItems.length > 0 && (
               <div className="rounded-xl border border-amber-500/25 bg-slate-950/80 p-3.5 space-y-2">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Package className="h-3.5 w-3.5" /> Oggetti &amp; Indizi
+                  <Package className="h-3.5 w-3.5" /> {t('playerDrawer.itemsClues')}
                 </h4>
                 <div className="space-y-1.5">
                   {visibleItems.map((it) => (
@@ -435,7 +445,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-semibold text-slate-100 truncate">{it.name}</div>
                         <div className="text-[10px] text-slate-400 truncate">
-                          {it.itemType.replace('_', ' ')} • {it.rarity}
+                          {tOr(`playerDrawer.itemType.${it.itemType}`, it.itemType.replace('_', ' '))} • {it.rarity}
                         </div>
                       </div>
                       <Eye className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -450,11 +460,11 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
         {effectiveTab === 'diary' && (
           <div className="space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Diario della Campagna
+              {t('playerDrawer.diaryHeading')}
             </h3>
             {events.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-400 leading-relaxed">
-                Nessun evento registrato nel diario della campagna. Le imprese e le tappe approvate dal DM compariranno qui.
+                {t('playerDrawer.diaryEmpty')}
               </div>
             ) : (
               events.map((ev) => (

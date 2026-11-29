@@ -1,3 +1,5 @@
+import { getLang, translate } from '../i18n';
+
 export interface VoiceChunkMetrics {
   deviceId: string;
   startedAt: number;
@@ -82,8 +84,8 @@ export class VoiceCaptureManager {
     } catch (err) {
       this.callbacks.onError(
         err instanceof Error
-          ? `Microfono non disponibile (${err.message}). Puoi usare chat o "Simula parlato".`
-          : 'Microfono non disponibile.'
+          ? translate(getLang(), 'bottomBar.micUnavailableWithReason', { reason: err.message })
+          : translate(getLang(), 'bottomBar.micUnavailable')
       );
       return false;
     }
