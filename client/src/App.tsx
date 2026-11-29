@@ -356,7 +356,13 @@ export function App() {
 
     socket.on('auth:error', (payload: { code?: string }) => {
       if (!active) return;
-      handleUnauthorized(payload?.code === 'campaign_locked' ? t('app.campaignLockedNotice') : undefined);
+      handleUnauthorized(
+        payload?.code === 'campaign_locked'
+          ? t('app.campaignLockedNotice')
+          : payload?.code === 'session_revoked'
+            ? t('app.signedOutByDm')
+            : undefined
+      );
     });
 
     socket.on('room:presence', (members: PresenceMember[]) => {
@@ -2233,6 +2239,9 @@ export function App() {
                         method: 'POST',
                       });
                       if (res.ok) await fetchSnapshot(session.campaignId, session.role, session.characterId);
+                    }}
+                    onSignEveryoneOut={async () => {
+                      await fetch(`/api/campaigns/${session.campaignId}/sessions/revoke`, { method: 'POST' });
                     }}
                   />
                 </div>

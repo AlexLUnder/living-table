@@ -1,18 +1,26 @@
 import React, { useState } from 'react';
-import { Copy, KeyRound, Link2, RefreshCw, Tv } from 'lucide-react';
+import { Copy, KeyRound, Link2, LogOut, RefreshCw, Tv } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface TableAccessPanelProps {
   campaignId: number;
   joinCode: string;
   onRegenerate: () => Promise<void>;
+  /** Signs out every player and TV session of this campaign (they must enter the code again). */
+  onSignEveryoneOut: () => Promise<void>;
 }
 
-/** DM-only panel: campaign join code, invite links for players and the TV, and code regeneration. */
-export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({ campaignId, joinCode, onRegenerate }) => {
+/** DM-only panel: campaign join code, invite links for players and the TV, code regeneration and sign-out of everyone. */
+export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
+  campaignId,
+  joinCode,
+  onRegenerate,
+  onSignEveryoneOut,
+}) => {
   const { t } = useI18n();
   const [copied, setCopied] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const playerLink = `${origin}/?campaign=${campaignId}&code=${encodeURIComponent(joinCode)}`;
@@ -67,6 +75,22 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({ campaignId, 
           }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} /> {t('app.regenerateCode')}
+        </button>
+        <button
+          type="button"
+          disabled={signingOut}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 cursor-pointer disabled:opacity-50"
+          onClick={async () => {
+            if (!window.confirm(t('app.signEveryoneOutConfirm'))) return;
+            setSigningOut(true);
+            try {
+              await onSignEveryoneOut();
+            } finally {
+              setSigningOut(false);
+            }
+          }}
+        >
+          <LogOut className="h-3.5 w-3.5" /> {t('app.signEveryoneOut')}
         </button>
       </div>
     </div>

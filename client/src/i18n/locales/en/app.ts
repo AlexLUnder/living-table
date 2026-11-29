@@ -124,12 +124,16 @@ export default {
   tableAccessTitle: 'Join code and invite links for players and the TV',
   joinCodeLabel: 'Join code',
   joinCodeHint:
-    "Players and the TV screen need this code to join. Changing it won't kick out anyone already at the table.",
+    "Players and the TV screen need this code to join. A new code won't kick out anyone already at the table: use Sign everyone out for that.",
   copyCode: 'Copy code',
   copyPlayerLink: 'Copy player invite',
   copyTvLink: 'Copy TV link',
   copied: 'Copied!',
   regenerateCode: 'New code',
   regenerateConfirm:
-    'Generate a new join code? The old one stops working for new joins, but players and screens already at the table stay connected.',
+    'Generate a new join code? The old one stops working for new joins, but players and screens already at the table stay connected. To remove them too, use Sign everyone out.',
+  signEveryoneOut: 'Sign everyone out',
+  signEveryoneOutConfirm:
+    'Sign out every player and TV screen at this table? They will need to enter the join code again to come back. You stay signed in.',
+  signedOutByDm: 'The DM signed everyone out of this table. Enter the join code to come back.',
 } as const;

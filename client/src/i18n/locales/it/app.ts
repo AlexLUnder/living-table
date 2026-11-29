@@ -131,12 +131,16 @@ export default {
   tableAccessTitle: 'Codice di accesso e link di invito per giocatori e TV',
   joinCodeLabel: 'Codice di accesso',
   joinCodeHint:
-    'Giocatori e schermo TV usano questo codice per entrare. Cambiarlo non fa uscire chi è già al tavolo.',
+    'Giocatori e schermo TV usano questo codice per entrare. Un nuovo codice non fa uscire chi è già al tavolo: per quello usa «Fai uscire tutti».',
   copyCode: 'Copia codice',
   copyPlayerLink: 'Copia invito giocatori',
   copyTvLink: 'Copia link TV',
   copied: 'Copiato!',
   regenerateCode: 'Nuovo codice',
   regenerateConfirm:
-    'Generare un nuovo codice di accesso? Il vecchio non varrà più per i nuovi ingressi, ma chi è già al tavolo (giocatori e schermi) resta collegato.',
+    'Generare un nuovo codice di accesso? Il vecchio non varrà più per i nuovi ingressi, ma chi è già al tavolo (giocatori e schermi) resta collegato. Per far uscire anche loro usa «Fai uscire tutti».',
+  signEveryoneOut: 'Fai uscire tutti',
+  signEveryoneOutConfirm:
+    'Far uscire tutti i giocatori e gli schermi TV da questo tavolo? Per rientrare dovranno inserire di nuovo il codice di accesso. Tu resti dentro.',
+  signedOutByDm: 'Il DM ha fatto uscire tutti da questo tavolo. Inserisci il codice di accesso per rientrare.',
 } as const;
