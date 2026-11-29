@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -359,6 +360,8 @@ ensureColumn('campaigns', 'in_person_mic_mode', "TEXT NOT NULL DEFAULT 'multi_db
 ensureColumn('campaigns', 'secondary_ambience', "TEXT NOT NULL DEFAULT 'none'");
 // Le campagne esistenti restano in italiano.
 ensureColumn('campaigns', 'language', "TEXT NOT NULL DEFAULT 'it'");
+// Codice di accesso al tavolo per giocatori e TV (generato all'avvio per le campagne che non lo hanno).
+ensureColumn('campaigns', 'join_code', "TEXT NOT NULL DEFAULT ''");
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -385,7 +388,8 @@ function parseWorldGraph(raw: unknown, includeSecrets: boolean): WorldGraphState
 type Row = Record<string, unknown>;
 
 function mapCampaign(r: Row, includeSecrets = false): Campaign {
-  const effectivePin = String(r.dm_pin ?? '').trim() || config.dmPin;
+  // Solo il PIN proprio della campagna: il PIN DM globale serve ad aprire la sessione DM, non a questo lucchetto.
+  const ownPin = String(r.dm_pin ?? '').trim();
   return {
     id: Number(r.id),
     title: String(r.title),
@@ -414,8 +418,9 @@ function mapCampaign(r: Row, includeSecrets = false): Campaign {
     combatActive: Boolean(r.combat_active),
     combatRound: Number(r.combat_round ?? 1),
     combatTurnIndex: Number(r.combat_turn_index ?? 0),
-    hasDmPin: Boolean(effectivePin),
+    hasDmPin: Boolean(ownPin),
     dmNotes: includeSecrets ? String(r.dm_notes ?? '') : '',
+    ...(includeSecrets ? { joinCode: String(r.join_code ?? '') } : {}),
     worldGraph: parseWorldGraph(r.world_graph_json, includeSecrets),
     createdAt: String(r.created_at),
   };
@@ -905,11 +910,109 @@ export function getCampaignLanguage(campaignId: number | null | undefined): Lang
   return row.language === 'en' ? 'en' : 'it';
 }
 
+/** True se la campagna ha un proprio PIN DM (secondo lucchetto oltre alla sessione DM). */
+export function campaignHasOwnDmPin(campaignId: number): boolean {
+  const row = db.prepare('SELECT dm_pin FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  return Boolean(String(row?.dm_pin ?? '').trim());
+}
+
 export function verifyCampaignDmPin(campaignId: number, pin: string): boolean {
   const row = db.prepare('SELECT dm_pin FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
-  const effectivePin = String(row?.dm_pin ?? '').trim() || config.dmPin;
-  if (!effectivePin) return true;
-  return safePinEqual(pin.trim(), effectivePin);
+  const ownPin = String(row?.dm_pin ?? '').trim();
+  if (!ownPin) return true;
+  return safePinEqual(pin.trim(), ownPin);
+}
+
+// --- Codici di accesso al tavolo (join code) ---
+/** Alfabeto senza caratteri ambigui (niente 0/O, 1/I/L). */
+const JOIN_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const JOIN_CODE_LENGTH = 6;
+
+export function generateJoinCode(): string {
+  let out = '';
+  for (let i = 0; i < JOIN_CODE_LENGTH; i++) {
+    out += JOIN_CODE_ALPHABET[crypto.randomInt(JOIN_CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+/** Assegna un codice di accesso alle campagne che non lo hanno ancora (campagne nuove ed esistenti). */
+export function ensureJoinCodes(): void {
+  const rows = db.prepare("SELECT id FROM campaigns WHERE join_code = '' OR join_code IS NULL").all() as Row[];
+  const upd = db.prepare('UPDATE campaigns SET join_code = ? WHERE id = ?');
+  for (const r of rows) upd.run(generateJoinCode(), Number(r.id));
+}
+
+export function getCampaignJoinCode(campaignId: number): string | null {
+  const row = db.prepare('SELECT join_code FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  return row ? String(row.join_code ?? '') : null;
+}
+
+export function regenerateCampaignJoinCode(campaignId: number): string | null {
+  const code = generateJoinCode();
+  const res = db.prepare('UPDATE campaigns SET join_code = ? WHERE id = ?').run(code, campaignId);
+  return res.changes > 0 ? code : null;
+}
+
+export interface LobbyCharacter {
+  id: number;
+  name: string;
+  race: string;
+  charClass: string;
+  level: number;
+  portraitUrl: string | null;
+}
+
+export interface LobbyCampaign {
+  id: number;
+  title: string;
+  setting: string;
+  language: Language;
+  hasDmPin: boolean;
+  characters: LobbyCharacter[];
+}
+
+/** URL pubblico del ritratto di un personaggio nella Lobby (servito da una route dedicata). */
+export function lobbyPortraitUrl(characterId: number): string {
+  return `/api/lobby/portraits/${characterId}`;
+}
+
+/** Elenco pubblico delle campagne: solo i campi che servono alla Lobby prima di entrare. */
+export function listLobbyCampaigns(): LobbyCampaign[] {
+  const rows = db.prepare('SELECT id, title, setting, language, dm_pin FROM campaigns ORDER BY id ASC').all() as Row[];
+  const charStmt = db.prepare(
+    'SELECT id, name, race, char_class, level, reference_image_path FROM characters WHERE campaign_id = ? ORDER BY id ASC'
+  );
+  return rows.map((r) => ({
+    id: Number(r.id),
+    title: String(r.title),
+    setting: String(r.setting),
+    language: r.language === 'en' ? 'en' : 'it',
+    hasDmPin: Boolean(String(r.dm_pin ?? '').trim()),
+    characters: (charStmt.all(Number(r.id)) as Row[]).map((c) => ({
+      id: Number(c.id),
+      name: String(c.name),
+      race: String(c.race),
+      charClass: String(c.char_class),
+      level: Number(c.level),
+      portraitUrl: isGeneratedPath(c.reference_image_path) ? lobbyPortraitUrl(Number(c.id)) : null,
+    })),
+  }));
+}
+
+function isGeneratedPath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/generated/') && !value.includes('..');
+}
+
+/** Percorso /generated/... del ritratto di un personaggio, se esiste. */
+export function getCharacterPortraitPath(characterId: number): string | null {
+  const row = db.prepare('SELECT reference_image_path FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  return isGeneratedPath(row?.reference_image_path) ? row.reference_image_path : null;
+}
+
+export function getCharacterBrief(characterId: number): { id: number; campaignId: number; name: string } | null {
+  const row = db.prepare('SELECT id, campaign_id, name FROM characters WHERE id = ?').get(characterId) as Row | undefined;
+  return row ? { id: Number(row.id), campaignId: Number(row.campaign_id), name: String(row.name) } : null;
 }
 
 export function getCampaignSnapshot(
@@ -1557,6 +1660,7 @@ export function createCampaign(data: {
     `INSERT INTO messages (campaign_id, sender_name, sender_role, source, content)
      VALUES (?, ?, 'dm', 'system', ?)`
   ).run(campaignId, tr(lang, 'sys.senderName'), tr(lang, 'sys.campaignStarted', { title: data.title.trim() }));
+  db.prepare('UPDATE campaigns SET join_code = ? WHERE id = ?').run(generateJoinCode(), campaignId);
   return getCampaign(campaignId)!;
 }
 

@@ -1,0 +1,147 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Sessioni senza stato: cookie firmato con HMAC-SHA256, nessun account utente.
+
+export const SESSION_COOKIE = 'lt_session';
+export const DM_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
+export const TABLE_SESSION_TTL_SEC = 30 * 24 * 60 * 60;
+
+export type SessionRole = 'dm' | 'player' | 'tv';
+
+export interface SessionPayload {
+  role: SessionRole;
+  /** Campagna della sessione (giocatore/TV). Assente per il DM, che può entrare in qualsiasi campagna. */
+  campaignId?: number;
+  /** Personaggio del giocatore. */
+  characterId?: number;
+  /** Campagne con PIN proprio sbloccate dal DM in questa sessione. */
+  dmUnlocked?: number[];
+  iat: number;
+  exp: number;
+}
+
+/**
+ * Segreto HMAC: SESSION_SECRET se impostata, altrimenti 32 byte casuali generati una volta e
+ * salvati in `<cartella del database>/session-secret` (permessi 0600).
+ */
+export function loadSessionSecret(envSecret: string, dbPath: string): Buffer {
+  if (envSecret) return Buffer.from(envSecret, 'utf8');
+  const file = path.join(path.dirname(dbPath), 'session-secret');
+  try {
+    const existing = fs.readFileSync(file);
+    if (existing.length >= 32) return existing;
+  } catch {
+    // File assente: lo crea sotto.
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const secret = crypto.randomBytes(32);
+  fs.writeFileSync(file, secret, { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Filesystem senza permessi POSIX: ignora.
+  }
+  return secret;
+}
+
+function b64url(buf: Buffer): string {
+  return buf.toString('base64url');
+}
+
+function hmac(secret: Buffer, data: string): Buffer {
+  return crypto.createHmac('sha256', secret).update(data).digest();
+}
+
+export function signSession(payload: SessionPayload, secret: Buffer): string {
+  const body = b64url(Buffer.from(JSON.stringify(payload), 'utf8'));
+  return `${body}.${b64url(hmac(secret, body))}`;
+}
+
+function isPositiveInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v > 0;
+}
+
+/** Verifica firma (a tempo costante), forma e scadenza. Ritorna null se il cookie non è valido. */
+export function verifySession(token: string | undefined, secret: Buffer, nowSec = Math.floor(Date.now() / 1000)): SessionPayload | null {
+  if (!token || token.length > 4096) return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0 || dot !== token.lastIndexOf('.')) return null;
+  const body = token.slice(0, dot);
+  const sig = Buffer.from(token.slice(dot + 1), 'base64url');
+  const expected = hmac(secret, body);
+  if (sig.length !== expected.length || !crypto.timingSafeEqual(sig, expected)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const p = parsed as Record<string, unknown>;
+  if (p.role !== 'dm' && p.role !== 'player' && p.role !== 'tv') return null;
+  if (typeof p.iat !== 'number' || typeof p.exp !== 'number' || p.exp <= nowSec) return null;
+  if (p.role !== 'dm' && !isPositiveInt(p.campaignId)) return null;
+  if (p.campaignId !== undefined && !isPositiveInt(p.campaignId)) return null;
+  if (p.characterId !== undefined && !isPositiveInt(p.characterId)) return null;
+  if (p.dmUnlocked !== undefined && (!Array.isArray(p.dmUnlocked) || !p.dmUnlocked.every(isPositiveInt))) return null;
+  return {
+    role: p.role,
+    ...(p.campaignId !== undefined ? { campaignId: p.campaignId as number } : {}),
+    ...(p.characterId !== undefined ? { characterId: p.characterId as number } : {}),
+    ...(p.dmUnlocked !== undefined ? { dmUnlocked: p.dmUnlocked as number[] } : {}),
+    iat: p.iat,
+    exp: p.exp,
+  };
+}
+
+/** Legge un cookie dall'intestazione Cookie (senza dipendenze esterne). */
+export function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    let value = part.slice(eq + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function newSessionPayload(
+  role: SessionRole,
+  fields: { campaignId?: number; characterId?: number; dmUnlocked?: number[] } = {},
+  nowSec = Math.floor(Date.now() / 1000)
+): SessionPayload {
+  const ttl = role === 'dm' ? DM_SESSION_TTL_SEC : TABLE_SESSION_TTL_SEC;
+  return {
+    role,
+    ...(fields.campaignId !== undefined ? { campaignId: fields.campaignId } : {}),
+    ...(fields.characterId !== undefined ? { characterId: fields.characterId } : {}),
+    ...(fields.dmUnlocked?.length ? { dmUnlocked: fields.dmUnlocked } : {}),
+    iat: nowSec,
+    exp: nowSec + ttl,
+  };
+}
+
+/** Intestazione Set-Cookie per la sessione (HttpOnly, SameSite=Strict, Path=/, Secure su https). */
+export function sessionCookieHeader(token: string, maxAgeSec: number, secure: boolean): string {
+  return [
+    `${SESSION_COOKIE}=${token}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`,
+    ...(secure ? ['Secure'] : []),
+  ].join('; ');
+}
+
+export function clearSessionCookieHeader(secure: boolean): string {
+  return sessionCookieHeader('', 0, secure);
+}

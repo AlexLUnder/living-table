@@ -17,8 +17,9 @@ export const roomJoinSchema = z.object({
 
 export const chatSendSchema = z.object({
   campaignId: id,
-  senderName: z.string(),
-  senderRole: roleEnum,
+  // Mittente: deciso dal server in base alla sessione (senderName usato solo dal DM).
+  senderName: z.string().optional(),
+  senderRole: roleEnum.optional(),
   characterId: id.nullish(),
   content: z.string(),
   source: z.enum(['chat', 'voice']).optional(),

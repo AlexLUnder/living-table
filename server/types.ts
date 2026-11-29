@@ -137,6 +137,8 @@ export interface Campaign {
   combatRound: number;
   combatTurnIndex: number;
   hasDmPin: boolean;
+  /** Codice di accesso al tavolo: presente solo nello snapshot DM. */
+  joinCode?: string;
   dmNotes: string;
   worldGraph?: WorldGraphState;
   createdAt: string;

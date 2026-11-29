@@ -12,13 +12,16 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // xfwd: il server vede il vero indirizzo del browser (con TRUST_PROXY=loopback nello script dev),
+    // così i browser della LAN che passano dal proxy di Vite non contano come loopback.
     proxy: {
-      '/api': 'http://127.0.0.1:3001',
-      '/generated': 'http://127.0.0.1:3001',
-      '/audio': 'http://127.0.0.1:3001',
+      '/api': { target: 'http://127.0.0.1:3001', xfwd: true },
+      '/generated': { target: 'http://127.0.0.1:3001', xfwd: true },
+      '/audio': { target: 'http://127.0.0.1:3001', xfwd: true },
       '/socket.io': {
         target: 'http://127.0.0.1:3001',
         ws: true,
+        xfwd: true,
       },
     },
   },

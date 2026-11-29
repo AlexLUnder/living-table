@@ -2,10 +2,26 @@ import 'dotenv/config';
 import path from 'node:path';
 import type { Language } from './types.js';
 
+/** Lunghezza minima di DM_PIN: un valore più corto viene trattato come non impostato. */
+export const DM_PIN_MIN_LENGTH = 8;
+const rawDmPin = (process.env.DM_PIN ?? '').trim();
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
-  dmPin: (process.env.DM_PIN ?? '').trim(),
-  // Valore Express per 'trust proxy' (es. loopback, 1, 10.0.0.0/8). Vuoto = non fidarsi di X-Forwarded-For.
+  // Indirizzo di ascolto (vuoto = tutte le interfacce, come prima).
+  host: (process.env.HOST ?? '').trim(),
+  // PIN DM globale effettivo: vuoto se assente o più corto di DM_PIN_MIN_LENGTH.
+  dmPin: rawDmPin.length >= DM_PIN_MIN_LENGTH ? rawDmPin : '',
+  /** True se DM_PIN è impostato ma troppo corto (e quindi ignorato). */
+  dmPinTooShort: rawDmPin.length > 0 && rawDmPin.length < DM_PIN_MIN_LENGTH,
+  // Segreto HMAC dei cookie di sessione; vuoto = generato e salvato accanto al database.
+  sessionSecret: (process.env.SESSION_SECRET ?? '').trim(),
+  // Origini ammesse per CORS (elenco separato da virgole); vuoto = solo stessa origine.
+  allowedOrigins: (process.env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean),
+  // 'loopback' oppure un elenco di IP/CIDR (validato all'avvio). Vuoto = non fidarsi di X-Forwarded-For.
   trustProxy: (process.env.TRUST_PROXY ?? '').trim(),
   // Lingua delle nuove campagne e della campagna demo iniziale: 'it' | 'en' (valori non validi -> 'en').
   defaultLanguage: ((process.env.DEFAULT_LANGUAGE ?? 'en').trim().toLowerCase() === 'it' ? 'it' : 'en') as Language,

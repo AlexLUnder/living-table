@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n SERVER,CLIENT -c blue,magenta \"tsx watch server/index.ts\" \"vite\"",
+    "dev": "concurrently -k -n SERVER,CLIENT -c blue,magenta \"TRUST_PROXY=loopback tsx watch server/index.ts\" \"vite\"",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist-server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json",

@@ -27,7 +27,28 @@ import {
   readLocalGeneratedImageBase64,
   type VisualGenRequest,
 } from './ai/visualAdapter.js';
-import { config } from './config.js';
+import { DM_PIN_MIN_LENGTH, config } from './config.js';
+import {
+  PLAYER_EDITABLE_CHARACTER_FIELDS,
+  ROUTE_POLICIES,
+  isLocalMediaUrl,
+  matchRoutePolicy,
+  normalizeRoutePath,
+  type CampaignTable,
+  type RouteMatch,
+} from './authz.js';
+import { EXIT_CONFIG, parseTrustProxy } from './netConfig.js';
+import {
+  SESSION_COOKIE,
+  clearSessionCookieHeader,
+  loadSessionSecret,
+  newSessionPayload,
+  readCookie,
+  sessionCookieHeader,
+  signSession,
+  verifySession,
+  type SessionPayload,
+} from './session.js';
 import {
   activateSessionBeat,
   addCombatEntryFromToken,
@@ -39,6 +60,7 @@ import {
   advanceSessionNumber,
   assignCampaignItem,
   bringPartyToLocation,
+  campaignHasOwnDmPin,
   commitPrepBundle,
   createCampaign,
   createCampaignItem,
@@ -64,20 +86,26 @@ import {
   deleteSessionBeat,
   deleteSourceDocument,
   endCombat,
+  ensureJoinCodes,
   exportCampaignBundle,
   getCampaign,
   getCampaignLanguage,
   getCampaignMonster,
+  getCampaignJoinCode,
   getCampaignSnapshot,
+  getCharacterBrief,
+  getCharacterPortraitPath,
   getEntityRelationCampaignId,
   getMapToken,
   getSourceChunkById,
   getSourceChunks,
   getSourceDocumentById,
   listCampaigns,
+  listLobbyCampaigns,
   moveMapToken,
   pushUndoSnapshot,
   redoCampaign,
+  regenerateCampaignJoinCode,
   resolveProposal,
   restCharacter,
   revealCampaignItem,
@@ -115,7 +143,7 @@ import {
 import { parseDiceCommand } from './dice.js';
 import { isLanguage, reqLang, tr, type I18nKey } from './i18n.js';
 import {
-  pinGlobalDelayMs,
+  awaitPinTurn,
   pinLockRetryAfterSec,
   recordPinFailure,
   recordPinSuccess,
@@ -172,7 +200,21 @@ process.on('unhandledRejection', (reason) => {
   console.error('[unhandledRejection]', reason);
 });
 
+// TRUST_PROXY: solo 'loopback' o IP/CIDR. Numeri di hop e 'true' sono aggirabili: avvio rifiutato.
+const trustProxyParsed = parseTrustProxy(config.trustProxy);
+if (!trustProxyParsed.ok) {
+  console.error(
+    `[Living Table] ${trustProxyParsed.error}. Use TRUST_PROXY=loopback (Tailscale Serve, local reverse proxy) ` +
+      'or a comma-separated list of proxy IPs/CIDRs. Hop counts and "true" are not accepted.'
+  );
+  process.exit(EXIT_CONFIG);
+}
+const trustProxy = trustProxyParsed.value;
+
 seedDefaultCampaignIfEmpty();
+ensureJoinCodes();
+
+const sessionSecret = loadSessionSecret(config.sessionSecret, config.dbPath);
 
 type I18nVars = Record<string, string | number>;
 
@@ -187,20 +229,53 @@ function ht(req: express.Request, key: I18nKey, vars?: I18nVars): string {
 }
 
 const app = express();
-if (config.trustProxy) {
-  // Numero di hop ("1") come numero; altrimenti stringa Express (loopback, lista IP/CIDR, ...).
-  const hops = Number(config.trustProxy);
-  app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : config.trustProxy);
+if (trustProxy) {
+  app.set('trust proxy', trustProxy);
 }
-if (config.dmPin && config.dmPin.length < 8) {
-  console.warn('[Living Table] DM_PIN è più corto di 8 caratteri: si consiglia un PIN di almeno 8 caratteri.');
+if (config.dmPinTooShort) {
+  console.warn(
+    `[Living Table] DM_PIN è più corto di ${DM_PIN_MIN_LENGTH} caratteri: viene ignorato e trattato come non impostato.`
+  );
+}
+if (!config.dmPin) {
+  console.warn(
+    '[Living Table] DM_PIN non impostato: si entra come DM solo dal computer che esegue il server (loopback), senza PIN. ' +
+      `Per entrare come DM da altri dispositivi imposta DM_PIN (almeno ${DM_PIN_MIN_LENGTH} caratteri) nel file .env.`
+  );
 }
 const server = http.createServer(app);
+
+/** True se l'origine indicata è quella del server stesso o è in ALLOWED_ORIGINS. Nessuna Origin = ammessa. */
+function isOriginAllowed(origin: string | undefined, headers: http.IncomingHttpHeaders): boolean {
+  if (!origin) return true;
+  const clean = origin.replace(/\/$/, '');
+  if (config.allowedOrigins.includes(clean)) return true;
+  let originHost: string;
+  try {
+    originHost = new URL(clean).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const hosts = [headers.host];
+  if (trustProxy) {
+    const fwd = headers['x-forwarded-host'];
+    hosts.push(...(Array.isArray(fwd) ? fwd : fwd ? fwd.split(',') : []));
+  }
+  return hosts.some((h) => typeof h === 'string' && h.trim().toLowerCase() === originHost);
+}
+
 const io = new SocketIOServer(server, {
-  cors: { origin: '*' },
+  // CORS solo per le origini esplicitamente ammesse; i WebSocket non passano dal CORS, quindi
+  // l'origine viene controllata anche in allowRequest.
+  ...(config.allowedOrigins.length ? { cors: { origin: config.allowedOrigins, credentials: true } } : {}),
+  allowRequest: (req, callback) => {
+    callback(null, isOriginAllowed(req.headers.origin, req.headers));
+  },
 });
 
-app.use(cors());
+if (config.allowedOrigins.length) {
+  app.use(cors({ origin: config.allowedOrigins, credentials: true }));
+}
 app.use(express.json({ limit: '4mb' }));
 
 fs.mkdirSync(config.generatedDir, { recursive: true });
@@ -208,8 +283,129 @@ for (const sub of ['music', 'ambience', 'sfx']) {
   fs.mkdirSync(path.join(config.audioDir, sub), { recursive: true });
 }
 
-app.use('/generated', express.static(config.generatedDir));
-app.use('/audio', express.static(config.audioDir));
+// --- Sessioni e autorizzazione ---
+const sessionCache = new WeakMap<express.Request, SessionPayload | null>();
+
+/** Sessione valida della richiesta (cookie lt_session firmato e non scaduto), altrimenti null. */
+function getSession(req: express.Request): SessionPayload | null {
+  if (sessionCache.has(req)) return sessionCache.get(req) ?? null;
+  const s = verifySession(readCookie(req.headers.cookie, SESSION_COOKIE), sessionSecret);
+  sessionCache.set(req, s);
+  return s;
+}
+
+function issueSession(req: express.Request, res: express.Response, payload: SessionPayload): void {
+  const maxAge = payload.exp - Math.floor(Date.now() / 1000);
+  res.append('Set-Cookie', sessionCookieHeader(signSession(payload, sessionSecret), maxAge, req.secure));
+  sessionCache.set(req, payload);
+}
+
+function publicSessionInfo(s: SessionPayload | null) {
+  if (!s) return null;
+  return {
+    role: s.role,
+    campaignId: s.campaignId ?? null,
+    characterId: s.characterId ?? null,
+    dmUnlocked: s.dmUnlocked ?? [],
+    expiresAt: s.exp,
+  };
+}
+
+/** True se il DM della sessione può agire sulla campagna (nessun PIN proprio, oppure sbloccata). */
+function dmCampaignUnlocked(s: SessionPayload | null, campaignId: number): boolean {
+  if (!s || s.role !== 'dm') return false;
+  if (!campaignHasOwnDmPin(campaignId)) return true;
+  return Boolean(s.dmUnlocked?.includes(campaignId));
+}
+
+function getTableRowCampaignId(table: CampaignTable, id: number): number | null {
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const r = db.prepare(`SELECT campaign_id FROM ${table} WHERE id = ?`).get(id) as { campaign_id?: number } | undefined;
+  return typeof r?.campaign_id === 'number' ? r.campaign_id : null;
+}
+
+/** Campagna toccata dalla richiesta secondo la regola (null = nessuna o entità inesistente). */
+function resolvePolicyCampaignId(match: RouteMatch, req: express.Request): number | null {
+  const src = match.policy.campaign;
+  if (!src) return null;
+  if (src.from === 'param') {
+    const n = Number(match.params[src.index]);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  if (src.from === 'row') return getTableRowCampaignId(src.table, Number(match.params[src.index]));
+  const n = Number(req.body?.campaignId ?? 1);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function sendAuthError(req: express.Request, res: express.Response, status: 401 | 403, key: I18nKey, code: string): void {
+  res.status(status).json({ error: ht(req, key), code });
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// Richieste che modificano dati da un'altra origine: rifiutate (oltre a SameSite=Strict sul cookie).
+app.use((req, res, next) => {
+  if (!SAFE_METHODS.has(req.method) && !isOriginAllowed(req.headers.origin, req.headers)) {
+    sendAuthError(req, res, 403, 'err.originNotAllowed', 'origin_not_allowed');
+    return;
+  }
+  next();
+});
+
+// Autorizzazione di tutte le route /api secondo ROUTE_POLICIES (default: solo DM).
+app.use((req, res, next) => {
+  if (req.path !== '/api' && !req.path.startsWith('/api/')) {
+    next();
+    return;
+  }
+  const match = matchRoutePolicy(req.method, req.path);
+  const access = match?.policy.access ?? 'dm';
+  if (access === 'public') {
+    next();
+    return;
+  }
+  const session = getSession(req);
+  if (!session) {
+    sendAuthError(req, res, 401, 'err.authRequired', 'auth_required');
+    return;
+  }
+  if (access === 'session') {
+    next();
+    return;
+  }
+  const campaignId = match ? resolvePolicyCampaignId(match, req) : null;
+  if (session.role !== 'dm') {
+    const tableOk = access === 'member' || (access === 'table' && session.role === 'player');
+    if (!tableOk) {
+      sendAuthError(req, res, 403, 'err.dmOnly', 'dm_only');
+      return;
+    }
+    // Route 'table' senza campagna nel percorso (STT): controllata nel gestore.
+    if (match?.policy.campaign && campaignId !== session.campaignId) {
+      sendAuthError(req, res, 403, 'err.otherCampaign', 'other_campaign');
+      return;
+    }
+    next();
+    return;
+  }
+  if (campaignId !== null && !match?.policy.skipUnlock && !dmCampaignUnlocked(session, campaignId)) {
+    sendAuthError(req, res, 403, 'err.campaignLocked', 'campaign_locked');
+    return;
+  }
+  next();
+});
+
+/** File generati e audio: solo con una sessione valida. */
+function requireAnySession(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  if (!getSession(req)) {
+    sendAuthError(req, res, 401, 'err.authRequired', 'auth_required');
+    return;
+  }
+  next();
+}
+
+app.use('/generated', requireAnySession, express.static(config.generatedDir));
+app.use('/audio', requireAnySession, express.static(config.audioDir));
 
 function scanAudioLibrary(): AudioLibrary {
   const lib: AudioLibrary = { music: {}, ambience: {}, sfx: {} };
@@ -388,8 +584,20 @@ app.get('/api/health', asyncRoute(async (req, res) => {
   res.json(health);
 }));
 
-app.get('/api/ai/settings', (_req, res) => {
-  res.json(getPublicAiSettings());
+app.get('/api/ai/settings', (req, res) => {
+  const full = getPublicAiSettings();
+  if (getSession(req)?.role === 'dm') {
+    res.json(full);
+    return;
+  }
+  // Giocatori e TV: solo modalità e provider, niente base URL né anteprime delle chiavi (A10).
+  res.json({
+    aiMode: full.aiMode,
+    llmProvider: full.llmProvider,
+    imageProvider: full.imageProvider,
+    sttProvider: full.sttProvider,
+    ttsProvider: full.ttsProvider,
+  });
 });
 
 function clientIp(req: express.Request): string {
@@ -407,44 +615,122 @@ function isLoopbackRequest(req: express.Request): boolean {
   return LOOPBACK_IPS.has(req.ip ?? '');
 }
 
-const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /**
- * Limitatore PIN: 429 se questo IP è bloccato; se il tetto globale è superato, attende un ritardo
- * fisso prima della verifica. Ritorna false se la risposta 429 è già stata inviata.
+ * Limitatore PIN: 429 se questo IP (o /64 IPv6) è bloccato; se il tetto globale è superato, le
+ * verifiche passano una alla volta da una coda limitata (coda piena = 429).
+ * Ritorna false se la risposta 429 è già stata inviata.
  */
 async function passPinLimiter(scope: PinScope, req: express.Request, res: express.Response): Promise<boolean> {
   const retryAfter = pinLockRetryAfterSec(scope, clientIp(req));
   if (retryAfter > 0) {
     res.setHeader('Retry-After', String(retryAfter));
-    res.status(429).json({ error: ht(req, 'err.pinLocked', { seconds: retryAfter }) });
+    res.status(429).json({
+      error: ht(req, scope === 'join' ? 'err.joinLocked' : 'err.pinLocked', { seconds: retryAfter }),
+      retryAfter,
+    });
     return false;
   }
-  const delay = pinGlobalDelayMs(scope);
-  if (delay > 0) await sleepMs(delay);
+  if (!(await awaitPinTurn(scope))) {
+    res.setHeader('Retry-After', '5');
+    res.status(429).json({ error: ht(req, 'err.pinQueueFull'), retryAfter: 5 });
+    return false;
+  }
   return true;
 }
 
-/**
- * Autorizza la modifica delle impostazioni AI. Con DM_PIN: PIN obbligatorio da qualsiasi indirizzo.
- * Senza DM_PIN: solo dalla macchina stessa (loopback). Invia 403/429 e ritorna false se non autorizzato.
- */
-async function requireGlobalDmPin(req: express.Request, res: express.Response, errorKey: I18nKey): Promise<boolean> {
+/** Come si ottiene una sessione DM su questo server, vista dalla richiesta. */
+function dmLoginMode(req: express.Request): 'pin' | 'loopback' | 'disabled' {
+  if (config.dmPin) return 'pin';
+  return isLoopbackRequest(req) ? 'loopback' : 'disabled';
+}
+
+// --- Autenticazione: sessione DM (PIN globale), giocatori e TV (codice di accesso) ---
+app.post('/api/auth/dm', asyncRoute(async (req, res) => {
+  const previous = getSession(req);
+  const keepUnlocked = previous?.role === 'dm' ? previous.dmUnlocked : undefined;
   if (!config.dmPin) {
-    if (isLoopbackRequest(req)) return true;
-    res.status(403).json({ error: ht(req, 'err.aiSettingsLoopbackOnly') });
-    return false;
+    // Senza DM_PIN (o con un PIN troppo corto): sessione DM solo dalla macchina stessa.
+    if (!isLoopbackRequest(req)) {
+      sendAuthError(req, res, 403, 'err.dmLoginLoopbackOnly', 'dm_loopback_only');
+      return;
+    }
+    const payload = newSessionPayload('dm', { dmUnlocked: keepUnlocked });
+    issueSession(req, res, payload);
+    res.json({ ok: true, session: publicSessionInfo(payload) });
+    return;
   }
-  if (!(await passPinLimiter('dm', req, res))) return false;
-  const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
+  if (!(await passPinLimiter('dm', req, res))) return;
+  const pin = String(req.body?.pin ?? '').trim();
   if (!safePinEqual(pin, config.dmPin)) {
     recordPinFailure('dm', clientIp(req));
-    res.status(403).json({ error: ht(req, errorKey) });
-    return false;
+    sendAuthError(req, res, 401, 'err.dmPinWrong', 'dm_pin_wrong');
+    return;
   }
   recordPinSuccess('dm', clientIp(req));
-  return true;
-}
+  const payload = newSessionPayload('dm', { dmUnlocked: keepUnlocked });
+  issueSession(req, res, payload);
+  res.json({ ok: true, session: publicSessionInfo(payload) });
+}));
+
+app.post('/api/auth/join', asyncRoute(async (req, res) => {
+  const campaignId = Number(req.body?.campaignId);
+  const role = req.body?.role;
+  if (role !== 'player' && role !== 'tv') {
+    res.status(400).json({ error: ht(req, 'err.invalidRole') });
+    return;
+  }
+  const expectedCode = Number.isInteger(campaignId) && campaignId > 0 ? getCampaignJoinCode(campaignId) : null;
+  if (!expectedCode) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  const rawCharacterId = req.body?.characterId;
+  let characterId: number | undefined;
+  if (role === 'player' && rawCharacterId !== undefined && rawCharacterId !== null) {
+    const pc = getCharacterBrief(Number(rawCharacterId));
+    if (!pc || pc.campaignId !== campaignId) {
+      res.status(400).json({ error: ht(req, 'err.characterNotInCampaign') });
+      return;
+    }
+    characterId = pc.id;
+  }
+  // Chi ha già una sessione giocatore/TV di questa campagna può cambiare personaggio o passare alla TV.
+  const current = getSession(req);
+  const sameTable = current && current.role !== 'dm' && current.campaignId === campaignId;
+  if (!sameTable) {
+    if (!(await passPinLimiter('join', req, res))) return;
+    const code = String(req.body?.joinCode ?? '').trim().toUpperCase();
+    if (!safePinEqual(code, expectedCode)) {
+      recordPinFailure('join', clientIp(req));
+      sendAuthError(req, res, 401, 'err.joinCodeWrong', 'join_code_wrong');
+      return;
+    }
+    recordPinSuccess('join', clientIp(req));
+  }
+  const payload = newSessionPayload(role, { campaignId, characterId });
+  issueSession(req, res, payload);
+  res.json({ ok: true, session: publicSessionInfo(payload) });
+}));
+
+app.get('/api/auth/me', (req, res) => {
+  res.json({ session: publicSessionInfo(getSession(req)), dmLogin: dmLoginMode(req) });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.append('Set-Cookie', clearSessionCookieHeader(req.secure));
+  res.json({ ok: true });
+});
+
+/** Ritratti per la Lobby (prima di entrare): solo i file /generated/ referenziati da un personaggio. */
+app.get('/api/lobby/portraits/:characterId', (req, res) => {
+  const rel = getCharacterPortraitPath(Number(req.params.characterId));
+  const file = rel ? path.resolve(config.generatedDir, rel.slice('/generated/'.length)) : null;
+  if (!file || !file.startsWith(config.generatedDir + path.sep) || !fs.existsSync(file)) {
+    res.status(404).end();
+    return;
+  }
+  res.sendFile(file);
+});
 
 function asyncRoute(
   fn: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<unknown>
@@ -455,14 +741,12 @@ function asyncRoute(
 }
 
 app.put('/api/ai/settings', asyncRoute(async (req, res) => {
-  if (!(await requireGlobalDmPin(req, res, 'err.aiSettingsPin'))) return;
   const settings = saveAiRuntimeSettings(req.body ?? {});
   const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req));
   res.json({ settings, health });
 }));
 
 app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
-  if (!(await requireGlobalDmPin(req, res, 'err.dmPinRequired'))) return;
   const draft = (req.body ?? {}) as AiSettingsUpdatePayload;
   if (testDraftNeedsOwnKey(draft)) {
     res.status(400).json({ error: ht(req, 'err.testNeedsOwnKey') });
@@ -473,7 +757,8 @@ app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/campaigns', (_req, res) => {
-  res.json({ campaigns: listCampaigns() });
+  // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso.
+  res.json({ campaigns: listLobbyCampaigns() });
 });
 
 app.post('/api/campaigns', (req, res) => {
@@ -505,10 +790,21 @@ app.patch('/api/campaigns/:id', (req, res) => {
     res.status(400).json({ error: ht(req, 'err.invalidLanguage') });
     return;
   }
+  const rawPin = req.body?.dmPin;
+  if (rawPin !== undefined && typeof rawPin !== 'string') {
+    res.status(400).json({ error: ht(req, 'err.badRequest') });
+    return;
+  }
+  // Il middleware ha già verificato sessione DM e sblocco (se la campagna ha un PIN proprio).
   const updated = updateCampaign(id, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
     return;
+  }
+  const session = getSession(req);
+  if (session?.role === 'dm' && typeof rawPin === 'string' && rawPin.trim() && !session.dmUnlocked?.includes(id)) {
+    // Chi imposta il PIN ha la campagna già sbloccata nella propria sessione.
+    issueSession(req, res, { ...session, dmUnlocked: [...(session.dmUnlocked ?? []), id] });
   }
   io.to(`campaign:${id}`).emit('state:invalidate', { campaignId: id });
   res.json({ campaign: updated });
@@ -527,7 +823,7 @@ app.delete('/api/campaigns/:id', (req, res) => {
     return;
   }
   autoProgressByCampaign.delete(id);
-  res.json({ ok: true, campaigns: listCampaigns() });
+  res.json({ ok: true, campaigns: listLobbyCampaigns() });
 });
 
 // --- Audio Library & Upload ---
@@ -686,6 +982,10 @@ app.post('/api/campaigns/:id/audio/spatial', asyncRoute(async (req, res) => {
 app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
   const campaignId = Number(req.params.id);
   const overlay = (req.body?.overlay as TvDisplayOverlay | null | undefined) ?? null;
+  if (overlay && overlay.imageUrl && !isLocalMediaUrl(overlay.imageUrl)) {
+    res.status(400).json({ error: ht(req, 'err.overlayImageNotLocal') });
+    return;
+  }
   const cleanOverlay: TvDisplayOverlay | null =
     overlay && overlay.imageUrl
       ? {
@@ -705,12 +1005,33 @@ app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
 app.post('/api/campaigns/:id/verify-dm', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const pin = String(req.body?.pin ?? '');
+  if (!getCampaign(campaignId)) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
   if (!(await passPinLimiter('campaign', req, res))) return;
   const ok = verifyCampaignDmPin(campaignId, pin);
   if (ok) recordPinSuccess('campaign', clientIp(req));
   else recordPinFailure('campaign', clientIp(req));
+  const session = getSession(req);
+  if (ok && session?.role === 'dm' && campaignHasOwnDmPin(campaignId) && !session.dmUnlocked?.includes(campaignId)) {
+    // Sblocco memorizzato nella sessione DM (stessa scadenza).
+    issueSession(req, res, { ...session, dmUnlocked: [...(session.dmUnlocked ?? []), campaignId] });
+  }
   res.json({ ok });
 }));
+
+app.post('/api/campaigns/:id/join-code/regenerate', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const joinCode = regenerateCampaignJoinCode(campaignId);
+  if (!joinCode) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  // Le sessioni già aperte restano valide: cambia solo il codice per i nuovi ingressi.
+  io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
+  res.json({ joinCode });
+});
 
 app.get('/api/campaigns/:id/export', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -725,8 +1046,17 @@ app.get('/api/campaigns/:id/export', (req, res) => {
 
 app.get('/api/campaigns/:id/state', (req, res) => {
   const campaignId = Number(req.params.id);
-  const role: Role = req.query.role === 'dm' ? 'dm' : req.query.role === 'tv' ? 'tv' : 'player';
-  const charId = req.query.characterId ? Number(req.query.characterId) : null;
+  const session = getSession(req);
+  let role: Role;
+  let charId: number | null;
+  if (session?.role === 'dm') {
+    // Solo il DM può scegliere la vista (DM, TV o anteprima giocatore).
+    role = req.query.role === 'tv' ? 'tv' : req.query.role === 'player' ? 'player' : 'dm';
+    charId = req.query.characterId ? Number(req.query.characterId) : null;
+  } else {
+    role = session?.role === 'tv' ? 'tv' : 'player';
+    charId = session?.role === 'player' ? session.characterId ?? null : null;
+  }
   const snapshot = getCampaignSnapshot(campaignId, role, Number.isFinite(charId) ? charId : null);
   if (!snapshot) {
     res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
@@ -965,6 +1295,12 @@ app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
   const entityId = Number(req.body?.entityId);
   const variant: 'portrait' | 'standee' = req.body?.variant === 'standee' ? 'standee' : 'portrait';
   const customPrompt = typeof req.body?.customPrompt === 'string' ? req.body.customPrompt.trim() : '';
+  const session = getSession(req);
+  if (session?.role === 'player' && (entityType !== 'pc' || entityId !== session.characterId)) {
+    // Un giocatore può generare solo il ritratto del proprio personaggio.
+    sendAuthError(req, res, 403, 'err.notYourCharacter', 'not_your_character');
+    return;
+  }
 
   const built = await buildEntityVisualGenRequest({
     campaignId,
@@ -1198,13 +1534,23 @@ app.post('/api/campaigns/:id/visuals/generate', asyncRoute(async (req, res) => {
 // --- Characters & NPCs ---
 app.post('/api/campaigns/:id/characters', (req, res) => {
   const campaignId = Number(req.params.id);
+  const session = getSession(req);
+  // Un giocatore entrato senza personaggio può crearne uno (che diventa il suo); il DM ne crea quanti vuole.
+  if (session?.role === 'player' && session.characterId !== undefined) {
+    sendAuthError(req, res, 403, 'err.dmOnly', 'dm_only');
+    return;
+  }
   const name = String(req.body?.name ?? '').trim();
   if (!name) {
     res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
+  const body = session?.role === 'dm' ? req.body : { ...req.body, secrets: undefined };
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newPc', { name }));
-  const character = createCharacter(campaignId, req.body);
+  const character = createCharacter(campaignId, body);
+  if (session?.role === 'player') {
+    issueSession(req, res, { ...session, characterId: character.id });
+  }
   io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
   res.json({ character });
 });
@@ -1222,9 +1568,21 @@ app.delete('/api/characters/:id', (req, res) => {
 
 app.patch('/api/characters/:id', (req, res) => {
   const id = Number(req.params.id);
+  const session = getSession(req);
+  let patch = (req.body ?? {}) as Record<string, unknown>;
+  if (session?.role === 'player') {
+    if (session.characterId !== id) {
+      sendAuthError(req, res, 403, 'err.notYourCharacter', 'not_your_character');
+      return;
+    }
+    // Solo i campi della scheda che la UI del giocatore modifica (niente segreti né condizioni).
+    patch = Object.fromEntries(
+      PLAYER_EDITABLE_CHARACTER_FIELDS.filter((k) => k in patch).map((k) => [k, patch[k]])
+    );
+  }
   const existingCampId = getRowCampaignId('characters', id);
   if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.pcEdit'));
-  const updated = updateCharacter(id, req.body ?? {});
+  const updated = updateCharacter(id, patch);
   if (!updated) {
     res.status(404).json({ error: ht(req, 'err.characterNotFound') });
     return;
@@ -1235,6 +1593,11 @@ app.patch('/api/characters/:id', (req, res) => {
 
 app.post('/api/characters/:id/rest', (req, res) => {
   const id = Number(req.params.id);
+  const restSession = getSession(req);
+  if (restSession?.role === 'player' && restSession.characterId !== id) {
+    sendAuthError(req, res, 403, 'err.notYourCharacter', 'not_your_character');
+    return;
+  }
   const existingCampId = getRowCampaignId('characters', id);
   if (existingCampId !== null) pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.pcRest'));
   const kind = req.body?.kind === 'short' ? 'short' : 'long';
@@ -2569,11 +2932,21 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
 
 // --- Speech-to-Text ---
 app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, res) => {
-  const campaignId = Number(req.body?.campaignId ?? 1);
+  const session = getSession(req);
+  const isDm = session?.role === 'dm';
+  // Giocatore: campagna, ruolo, personaggio e nome dalla sessione. DM: dal modulo, con lo sblocco della campagna.
+  const campaignId = isDm ? Number(req.body?.campaignId ?? 1) : Number(session?.campaignId);
+  if (isDm && !dmCampaignUnlocked(session, campaignId)) {
+    sendAuthError(req, res, 403, 'err.campaignLocked', 'campaign_locked');
+    return;
+  }
   const language = getCampaignLanguage(campaignId);
-  const speakerName = String(req.body?.speakerName ?? tr(language, 'pc.defaultPlayer'));
-  const senderRole: Role = req.body?.role === 'dm' ? 'dm' : 'player';
-  const characterId = req.body?.characterId ? Number(req.body.characterId) : null;
+  const ownPc = !isDm && session?.characterId ? getCharacterBrief(session.characterId) : null;
+  const speakerName = isDm
+    ? String(req.body?.speakerName ?? tr(language, 'pc.defaultPlayer'))
+    : ownPc?.name ?? tr(language, 'pc.defaultPlayer');
+  const senderRole: Role = isDm && req.body?.role === 'dm' ? 'dm' : 'player';
+  const characterId = isDm ? (req.body?.characterId ? Number(req.body.characterId) : null) : ownPc?.id ?? null;
   const deviceId = String(req.body?.deviceId ?? `${senderRole}-${speakerName}`);
   const startedAt = Number(req.body?.startedAt ?? 0);
   const endedAt = Number(req.body?.endedAt ?? 0);
@@ -2706,8 +3079,43 @@ if (fs.existsSync(config.clientDistDir)) {
 // --- Socket.IO Realtime ---
 const presenceByCampaign = new Map<number, Map<string, { displayName: string; role: Role; characterId: number | null }>>();
 
+// Connessione socket solo con un cookie di sessione valido nel handshake.
+io.use((socket, next) => {
+  const session = verifySession(readCookie(socket.request.headers.cookie, SESSION_COOKIE), sessionSecret);
+  if (!session) {
+    next(new Error('unauthorized'));
+    return;
+  }
+  socket.data.session = session;
+  next();
+});
+
+/** Stato di un socket dopo room:join: ruolo e personaggio decisi dal server. */
+interface SocketSeat {
+  campaignId: number;
+  role: Role;
+  characterId: number | null;
+  displayName: string;
+}
+
 io.on('connection', (socket) => {
   let joinedCampaignId: number | null = null;
+  const session = socket.data.session as SessionPayload;
+  let seat: SocketSeat | null = null;
+
+  /** True se il socket siede a questo tavolo (room:join fatto per questa campagna). */
+  const atTable = (campaignId: number) => seat !== null && seat.campaignId === campaignId;
+  /** True se il socket è il DM di questa campagna (sessione DM + stanza DM, che richiede lo sblocco). */
+  const isDmOf = (campaignId: number) => session.role === 'dm' && socket.rooms.has(`campaign:${campaignId}:dm`);
+  /** Gestore di un evento solo DM: ignorato (con una riga di log) se il socket non è il DM della campagna. */
+  const dmOnly = <T extends { campaignId: number }>(event: string, fn: (payload: T) => unknown) =>
+    (payload: T) => {
+      if (!isDmOf(payload.campaignId)) {
+        console.warn(`[Socket] '${event}' da ${socket.id} ignorato: solo DM`);
+        return;
+      }
+      return fn(payload);
+    };
 
   onSocket(
     socket,
@@ -2715,8 +3123,48 @@ io.on('connection', (socket) => {
     roomJoinSchema,
     (payload) => {
       const campaignId = Number(payload.campaignId);
-      const role: Role = payload.role === 'dm' ? 'dm' : payload.role === 'tv' ? 'tv' : 'player';
+      const camp = getCampaign(campaignId);
+      if (!camp) return;
+      let role: Role;
+      let characterId: number | null;
+      let displayName: string;
+      if (session.role === 'dm') {
+        // Il DM può aprire la propria cabina, la TV o l'anteprima giocatore di qualsiasi campagna.
+        role = payload.role === 'dm' ? 'dm' : payload.role === 'tv' ? 'tv' : 'player';
+        if (role === 'dm' && !dmCampaignUnlocked(session, campaignId)) {
+          socket.emit('auth:error', { code: 'campaign_locked' });
+          return;
+        }
+        const pc = payload.characterId ? getCharacterBrief(payload.characterId) : null;
+        characterId = pc && pc.campaignId === campaignId ? pc.id : null;
+        displayName = payload.displayName || '';
+      } else {
+        // Giocatore/TV: ruolo, campagna e personaggio dalla sessione; il ruolo dichiarato viene ignorato.
+        if (session.campaignId !== campaignId) {
+          socket.emit('auth:error', { code: 'other_campaign' });
+          return;
+        }
+        role = session.role;
+        const pc = session.role === 'player' && session.characterId ? getCharacterBrief(session.characterId) : null;
+        characterId = pc && pc.campaignId === campaignId ? pc.id : null;
+        displayName = pc?.name ?? '';
+      }
+      if (joinedCampaignId !== null && joinedCampaignId !== campaignId) {
+        // Cambio di tavolo: esce dalle stanze della campagna precedente.
+        for (const room of Array.from(socket.rooms)) {
+          if (room.startsWith(`campaign:${joinedCampaignId}`)) socket.leave(room);
+        }
+        presenceByCampaign.get(joinedCampaignId)?.delete(socket.id);
+      }
       joinedCampaignId = campaignId;
+      seat = {
+        campaignId,
+        role,
+        characterId,
+        displayName:
+          displayName ||
+          ct(campaignId, role === 'dm' ? 'presence.dm' : role === 'tv' ? 'presence.tv' : 'presence.player'),
+      };
 
       socket.join(`campaign:${campaignId}`);
       if (role === 'dm') {
@@ -2729,19 +3177,20 @@ io.on('connection', (socket) => {
         socket.leave(`campaign:${campaignId}:dm`);
         socket.leave(`campaign:${campaignId}:tv`);
       }
-      if (payload.characterId) {
-        socket.join(`campaign:${campaignId}:char:${payload.characterId}`);
+      for (const room of Array.from(socket.rooms)) {
+        if (room.startsWith(`campaign:${campaignId}:char:`)) socket.leave(room);
+      }
+      if (characterId) {
+        socket.join(`campaign:${campaignId}:char:${characterId}`);
       }
 
       if (!presenceByCampaign.has(campaignId)) {
         presenceByCampaign.set(campaignId, new Map());
       }
       presenceByCampaign.get(campaignId)!.set(socket.id, {
-        displayName:
-          payload.displayName ||
-          ct(campaignId, role === 'dm' ? 'presence.dm' : role === 'tv' ? 'presence.tv' : 'presence.player'),
+        displayName: seat.displayName,
         role,
-        characterId: payload.characterId ?? null,
+        characterId,
       });
 
       io.to(`campaign:${campaignId}`).emit(
@@ -2764,16 +3213,20 @@ io.on('connection', (socket) => {
     (payload) => {
       const campaignId = Number(payload.campaignId);
       const content = String(payload.content ?? '').trim();
-      if (!content) return;
+      if (!content || !seat || !atTable(campaignId) || seat.role === 'tv') return;
+      // Mittente deciso dal server: ruolo, nome e personaggio vengono dal posto al tavolo, non dal payload.
+      const senderRole: Role = seat.role;
+      const senderName = senderRole === 'dm' ? payload.senderName?.trim() || seat.displayName : seat.displayName;
+      const senderCharacterId = seat.characterId;
 
       const dice = parseDiceCommand(content, getCampaignLanguage(campaignId));
       if (dice) {
-        const isSecretDm = dice.isSecret && payload.senderRole === 'dm';
+        const isSecretDm = dice.isSecret && senderRole === 'dm';
         const msg = addMessage({
           campaignId,
-          senderName: payload.senderName,
-          senderRole: payload.senderRole,
-          characterId: payload.characterId ?? null,
+          senderName,
+          senderRole,
+          characterId: senderCharacterId,
           source: 'dice',
           content: dice.formatted,
           metadata: { ...dice, secretDm: isSecretDm },
@@ -2811,9 +3264,9 @@ io.on('connection', (socket) => {
 
         const msg = addMessage({
           campaignId,
-          senderName: payload.senderName,
-          senderRole: payload.senderRole,
-          characterId: payload.characterId ?? null,
+          senderName,
+          senderRole,
+          characterId: senderCharacterId,
           source: 'chat',
           content: whisperBody,
           metadata: {
@@ -2825,9 +3278,9 @@ io.on('connection', (socket) => {
 
         const recipients = new Set<string>([`campaign:${campaignId}:dm`]);
         if (targetPc) recipients.add(`campaign:${campaignId}:char:${targetPc.id}`);
-        if (payload.characterId) recipients.add(`campaign:${campaignId}:char:${payload.characterId}`);
+        if (senderCharacterId) recipients.add(`campaign:${campaignId}:char:${senderCharacterId}`);
         for (const r of recipients) io.to(r).emit('chat:message', msg);
-        if (payload.senderRole !== 'dm' && !payload.characterId) {
+        if (senderRole !== 'dm' && !senderCharacterId) {
           socket.emit('chat:message', msg);
         }
         return;
@@ -2835,9 +3288,9 @@ io.on('connection', (socket) => {
 
       const msg = addMessage({
         campaignId,
-        senderName: payload.senderName,
-        senderRole: payload.senderRole,
-        characterId: payload.characterId ?? null,
+        senderName,
+        senderRole,
+        characterId: senderCharacterId,
         source: payload.source === 'voice' ? 'voice' : 'chat',
         content,
       });
@@ -2851,7 +3304,12 @@ io.on('connection', (socket) => {
     'voice:speaking',
     voiceSpeakingSchema,
     (payload) => {
-      io.to(`campaign:${payload.campaignId}`).emit('voice:speaking', payload);
+      if (!seat || !atTable(payload.campaignId) || seat.role === 'tv') return;
+      const out =
+        seat.role === 'dm'
+          ? payload
+          : { ...payload, characterId: seat.characterId, displayName: seat.displayName };
+      io.to(`campaign:${payload.campaignId}`).emit('voice:speaking', out);
     }
   );
 
@@ -2859,7 +3317,7 @@ io.on('connection', (socket) => {
     socket,
     'audio:dm_override',
     audioDmOverrideSchema,
-    (payload) => {
+    dmOnly('audio:dm_override', (payload) => {
       const updated = updateCampaignAudio(payload.campaignId, {
         mode: payload.mode,
         music: payload.music as AudioMusic | undefined,
@@ -2878,18 +3336,22 @@ io.on('connection', (socket) => {
       } else if (payload.sfx) {
         io.to(`campaign:${payload.campaignId}`).emit('audio:sfx', { sfx: payload.sfx });
       }
-    }
+    })
   );
 
-  onSocket(socket, 'audio:spatial_send', audioSpatialSendSchema, async (payload) => {
+  onSocket(socket, 'audio:spatial_send', audioSpatialSendSchema, dmOnly('audio:spatial_send', async (payload) => {
     await dispatchSpatialAudioCue({ ...payload, id: payload.id ?? '' } as SpatialAudioCue);
-  });
+  }));
 
   onSocket(
     socket,
     'tv:overlay_set',
     tvOverlaySetSchema,
-    (payload) => {
+    dmOnly('tv:overlay_set', (payload) => {
+      if (payload.overlay?.imageUrl && !isLocalMediaUrl(payload.overlay.imageUrl)) {
+        console.warn(`[Socket] 'tv:overlay_set' da ${socket.id} ignorato: immagine non locale`);
+        return;
+      }
       const cleanOverlay: TvDisplayOverlay | null =
         payload.overlay && payload.overlay.imageUrl
           ? {
@@ -2900,28 +3362,42 @@ io.on('connection', (socket) => {
           : null;
       tvOverlayByCampaign.set(payload.campaignId, cleanOverlay);
       io.to(`campaign:${payload.campaignId}`).emit('tv:overlay', { overlay: cleanOverlay });
-    }
+    })
   );
 
-  onSocket(socket, 'tv:overlay_clear', campaignOnlySchema, (payload) => {
+  onSocket(socket, 'tv:overlay_clear', campaignOnlySchema, dmOnly('tv:overlay_clear', (payload) => {
     tvOverlayByCampaign.set(payload.campaignId, null);
     io.to(`campaign:${payload.campaignId}`).emit('tv:overlay', { overlay: null });
-  });
+  }));
 
-  onSocket(socket, 'tension:set', tensionSetSchema, (payload) => {
+  onSocket(socket, 'tension:set', tensionSetSchema, dmOnly('tension:set', (payload) => {
     const next = updateTension(payload.campaignId, Number(payload.tension), false);
     io.to(`campaign:${payload.campaignId}`).emit('tension:updated', { tension: next });
-  });
+  }));
 
-  onSocket(socket, 'stage:mode', stageModeSchema, (payload) => {
+  onSocket(socket, 'stage:mode', stageModeSchema, dmOnly('stage:mode', (payload) => {
     const camp = setStageMode(payload.campaignId, payload.stageMode);
     if (camp) {
       io.to(`campaign:${payload.campaignId}`).emit('stage:mode_updated', { stageMode: camp.stageMode });
     }
-  });
+  }));
 
   onSocket(socket, 'map:token_move', tokenMoveSchema, (payload) => {
     const tokenId = Number(payload.tokenId);
+    const token = getMapToken(tokenId);
+    if (!token || token.campaignId !== payload.campaignId || !seat || !atTable(payload.campaignId)) return;
+    // DM: qualsiasi token. Giocatore: solo il token del proprio personaggio.
+    const allowed = isDmOf(payload.campaignId)
+      ? true
+      : seat.role === 'player' &&
+        session.role === 'player' &&
+        token.entityType === 'pc' &&
+        seat.characterId !== null &&
+        token.entityId === seat.characterId;
+    if (!allowed) {
+      console.warn(`[Socket] 'map:token_move' da ${socket.id} ignorato: token non consentito`);
+      return;
+    }
     const now = Date.now();
     const lastUndo = lastTokenMoveUndoAt.get(tokenId) ?? 0;
     const pushedUndo = now - lastUndo > 900;
@@ -2945,7 +3421,8 @@ io.on('connection', (socket) => {
     socket,
     'map:fog_update',
     fogUpdateSchema,
-    (payload) => {
+    dmOnly('map:fog_update', (payload) => {
+      if (getRowCampaignId('locations', Number(payload.locationId)) !== payload.campaignId) return;
       pushUndoSnapshot(payload.campaignId, ct(payload.campaignId, 'undo.fog'));
       const loc = updateLocationMap(Number(payload.locationId), {
         fogEnabled: Boolean(payload.fogEnabled),
@@ -2959,7 +3436,7 @@ io.on('connection', (socket) => {
       });
       // Rende subito visibili/nascosti i token coperti dalla nebbia ai client player
       io.to(`campaign:${payload.campaignId}`).emit('state:invalidate', { campaignId: payload.campaignId });
-    }
+    })
   );
 
   onSocket(
@@ -2967,26 +3444,28 @@ io.on('connection', (socket) => {
     'map:ping',
     mapPingSchema,
     (payload) => {
+      if (!seat || !atTable(payload.campaignId) || seat.role === 'tv') return;
+      const senderName = seat.role === 'dm' ? payload.senderName : seat.displayName;
       io.to(`campaign:${payload.campaignId}`).emit('map:ping', {
         locationId: payload.locationId,
         x: payload.x,
         y: payload.y,
         color: payload.color ?? '#f59e0b',
-        senderName: payload.senderName ?? ct(payload.campaignId, 'map.pingSender'),
+        senderName: senderName ?? ct(payload.campaignId, 'map.pingSender'),
         ts: Date.now(),
       });
     }
   );
 
-  onSocket(socket, 'map:aoe_update', aoeUpdateSchema, (payload) => {
+  onSocket(socket, 'map:aoe_update', aoeUpdateSchema, dmOnly('map:aoe_update', (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('map:aoe_updated', payload.aoe);
-  });
+  }));
 
   onSocket(
     socket,
     'director:play_whisper',
     playWhisperSchema,
-    (payload) => {
+    dmOnly('director:play_whisper', (payload) => {
       const msg = addMessage({
         campaignId: payload.campaignId,
         senderName: ct(payload.campaignId, 'director.senderName'),
@@ -3003,16 +3482,16 @@ io.on('connection', (socket) => {
       }
       const next = updateTension(payload.campaignId, 10, true);
       io.to(`campaign:${payload.campaignId}`).emit('tension:updated', { tension: next });
-    }
+    })
   );
 
-  onSocket(socket, 'recap:present', recapPresentSchema, (payload) => {
+  onSocket(socket, 'recap:present', recapPresentSchema, dmOnly('recap:present', (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('recap:show', payload.recap);
-  });
+  }));
 
-  onSocket(socket, 'recap:dismiss', campaignOnlySchema, (payload) => {
+  onSocket(socket, 'recap:dismiss', campaignOnlySchema, dmOnly('recap:dismiss', (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('recap:hide');
-  });
+  }));
 
   socket.on('disconnect', () => {
     runSocketHandler(socket, 'disconnect', () => {
@@ -3027,6 +3506,30 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(config.port, () => {
-  console.log(`[Living Table] Server attivo su http://127.0.0.1:${config.port}`);
-});
+// Verifica di coerenza: ogni route /api registrata deve avere una regola esplicita in server/authz.ts.
+{
+  const known = new Set(ROUTE_POLICIES.map((p) => `${p.method} ${normalizeRoutePath(p.path)}`));
+  const stack = (app as unknown as { _router?: { stack: Array<{ route?: { path: unknown; methods: Record<string, boolean> } }> } })
+    ._router?.stack ?? [];
+  for (const layer of stack) {
+    const route = layer.route;
+    if (!route || typeof route.path !== 'string' || !route.path.startsWith('/api')) continue;
+    for (const method of Object.keys(route.methods)) {
+      const key = `${method.toUpperCase()} ${normalizeRoutePath(route.path)}`;
+      if (!known.has(key)) console.warn(`[Auth] Route senza regola esplicita (solo DM): ${key}`);
+    }
+  }
+}
+
+const onListening = () => {
+  const addr = server.address();
+  const shown =
+    addr && typeof addr === 'object'
+      ? addr.address === '::' || addr.address === '0.0.0.0'
+        ? `http://${addr.family === 'IPv6' ? '[::]' : '0.0.0.0'}:${addr.port} (tutte le interfacce)`
+        : `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`
+      : `porta ${config.port}`;
+  console.log(`[Living Table] Server in ascolto su ${shown}`);
+};
+if (config.host) server.listen(config.port, config.host, onListening);
+else server.listen(config.port, onListening);
