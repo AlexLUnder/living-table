@@ -490,6 +490,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       {showCreator && campaign && (
         <CharacterCreatorModal
           campaignTitle={campaign.title}
+          campaignLanguage={campaign.language ?? 'it'}
           role="lobby"
           onCreate={(data, options) => onCreateCharacter(campaign.id, data, options)}
           onClose={() => setShowCreator(false)}

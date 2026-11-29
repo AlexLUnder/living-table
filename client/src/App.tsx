@@ -1424,6 +1424,7 @@ export function App() {
             {mobileTab === 'stage' && (
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                 <Stage
+                  campaignLang={snapshot.campaign.language ?? 'it'}
                   role={session.role}
                   activeCharacterId={session.characterId}
                   location={activeLocation}
@@ -2312,6 +2313,7 @@ export function App() {
           )}
 
         <Stage
+          campaignLang={snapshot.campaign.language ?? 'it'}
           role={session.role}
           activeCharacterId={session.characterId}
           location={displayedLocation}
@@ -2693,6 +2695,7 @@ export function App() {
       {showCharacterCreator && session.role === 'dm' && (
         <CharacterCreatorModal
           campaignTitle={snapshot.campaign.title}
+          campaignLanguage={snapshot.campaign.language ?? 'it'}
           role="dm"
           onCreate={(data, options) => createCharacterInCampaign(session.campaignId, data, options)}
           onClose={() => setShowCharacterCreator(false)}
@@ -2717,6 +2720,7 @@ export function App() {
 
       {activeInspectTarget && (
         <EntityInspectModal
+          campaignLang={snapshot.campaign.language ?? 'it'}
           target={activeInspectTarget}
           role={session.role}
           generatingVisualKey={generatingEntityKey}
@@ -2735,6 +2739,7 @@ export function App() {
 
       {recapModal && (
         <SessionRecapModal
+          campaignLang={snapshot.campaign.language ?? 'it'}
           mode={recapModal.mode}
           role={session.role}
           currentSessionNumber={snapshot.campaign.currentSessionNumber}
