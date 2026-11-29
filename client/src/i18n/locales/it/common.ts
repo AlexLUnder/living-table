@@ -1,0 +1,18 @@
+export default {
+  save: 'Salva',
+  cancel: 'Annulla',
+  close: 'Chiudi',
+  delete: 'Elimina',
+  edit: 'Modifica',
+  loading: 'Caricamento...',
+  errorGeneric: 'Si è verificato un errore',
+  leave: 'Esci',
+  backToLobby: 'Torna alla Lobby',
+  uiLanguage: 'Lingua interfaccia',
+  langIt: 'Italiano',
+  langEn: 'Inglese',
+  dungeonMaster: 'Dungeon Master',
+  acValue: 'CA {ac}',
+  hpValue: 'HP {hp}/{maxHp}',
+  raceClassLevel: '{race} • {charClass} Lv.{level}',
+} as const;

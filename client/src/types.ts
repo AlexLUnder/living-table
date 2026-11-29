@@ -123,6 +123,8 @@ export interface WorldGraphState {
   groups: WorldGraphGroup[];
 }
 
+export type Language = 'it' | 'en';
+
 export interface Campaign {
   id: number;
   title: string;
@@ -147,6 +149,7 @@ export interface Campaign {
   hasDmPin: boolean;
   dmNotes: string;
   worldGraph?: WorldGraphState;
+  language: Language;
 }
 
 export interface SpellSlotLevel {
