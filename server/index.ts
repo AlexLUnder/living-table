@@ -8,7 +8,13 @@ import multer from 'multer';
 import { Server as SocketIOServer } from 'socket.io';
 import { generateWhisperCards, triggerBlindDrop } from './ai/director.js';
 import { scheduleFastLoop } from './ai/fastLoop.js';
-import { checkNodesHealth, describeImageWithFastVision, embedText, testAiConnection } from './ai/ollamaClient.js';
+import {
+  checkNodesHealth,
+  describeImageWithFastVision,
+  embedText,
+  testAiConnection,
+  testDraftNeedsOwnKey,
+} from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
 import { getPublicAiSettings, saveAiRuntimeSettings } from './ai/runtimeConfig.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
@@ -106,25 +112,50 @@ import {
   verifyCampaignDmPin,
 } from './db.js';
 import { parseDiceCommand } from './dice.js';
+import {
+  pinGlobalDelayMs,
+  pinLockRetryAfterSec,
+  recordPinFailure,
+  recordPinSuccess,
+  safePinEqual,
+  type PinScope,
+} from './pinGuard.js';
+import {
+  aoeUpdateSchema,
+  audioDmOverrideSchema,
+  audioSpatialSendSchema,
+  campaignOnlySchema,
+  chatSendSchema,
+  fogUpdateSchema,
+  mapPingSchema,
+  onSocket,
+  playWhisperSchema,
+  recapPresentSchema,
+  roomJoinSchema,
+  runSocketHandler,
+  stageModeSchema,
+  tensionSetSchema,
+  tokenMoveSchema,
+  tvOverlaySetSchema,
+  voiceSpeakingSchema,
+} from './socketSchemas.js';
 import { parseDocumentFile, splitIntoChunks } from './prep/docParser.js';
 import { transcribeAudioBuffer } from './stt/whisperClient.js';
 import { synthesizeSpeech } from './tts/ttsClient.js';
 import type {
+  AiSettingsUpdatePayload,
   AudioAmbience,
   AudioLibrary,
-  AudioMode,
   AudioMusic,
   AudioSfx,
   Campaign,
   CampaignSnapshot,
   InPersonMicMode,
-  MapAoeTemplate,
   PrepAutoProgress,
   Role,
   SceneActor,
   SessionMode,
   SpatialAudioCue,
-  StageMode,
   StickyNoteColor,
   TableAudioOutput,
   TvDisplayOverlay,
@@ -134,9 +165,21 @@ import type {
   WorldGraphStickyNote,
 } from './types.js';
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason);
+});
+
 seedDefaultCampaignIfEmpty();
 
 const app = express();
+if (config.trustProxy) {
+  // Numero di hop ("1") come numero; altrimenti stringa Express (loopback, lista IP/CIDR, ...).
+  const hops = Number(config.trustProxy);
+  app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : config.trustProxy);
+}
+if (config.dmPin && config.dmPin.length < 8) {
+  console.warn('[Living Table] DM_PIN è più corto di 8 caratteri: si consiglia un PIN di almeno 8 caratteri.');
+}
 const server = http.createServer(app);
 const io = new SocketIOServer(server, {
   cors: { origin: '*' },
@@ -325,39 +368,101 @@ async function buildEntityVisualGenRequest(params: {
 }
 
 // --- Health, AI Runtime Settings & Campaigns ---
-app.get('/api/health', async (_req, res) => {
+app.get('/api/health', asyncRoute(async (_req, res) => {
   const health = await checkNodesHealth(gpuArbiter.getStatus());
   res.json(health);
-});
+}));
 
 app.get('/api/ai/settings', (_req, res) => {
   res.json(getPublicAiSettings());
 });
 
-app.put('/api/ai/settings', async (req, res) => {
-  if (config.dmPin) {
-    const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
-    if (pin !== config.dmPin) {
-      res.status(403).json({ error: 'PIN DM globale richiesto per modificare le impostazioni AI' });
-      return;
-    }
+function clientIp(req: express.Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+/**
+ * True se la richiesta arriva dalla macchina stessa. Senza TRUST_PROXY, una richiesta con
+ * intestazioni di inoltro è passata da un proxy locale e non viene considerata loopback.
+ */
+function isLoopbackRequest(req: express.Request): boolean {
+  if (!config.trustProxy && (req.headers['x-forwarded-for'] || req.headers['forwarded'])) return false;
+  return LOOPBACK_IPS.has(req.ip ?? '');
+}
+
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Limitatore PIN: 429 se questo IP è bloccato; se il tetto globale è superato, attende un ritardo
+ * fisso prima della verifica. Ritorna false se la risposta 429 è già stata inviata.
+ */
+async function passPinLimiter(scope: PinScope, req: express.Request, res: express.Response): Promise<boolean> {
+  const retryAfter = pinLockRetryAfterSec(scope, clientIp(req));
+  if (retryAfter > 0) {
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ error: `Troppi tentativi PIN errati. Riprova tra ${retryAfter} secondi.` });
+    return false;
   }
+  const delay = pinGlobalDelayMs(scope);
+  if (delay > 0) await sleepMs(delay);
+  return true;
+}
+
+/**
+ * Autorizza la modifica delle impostazioni AI. Con DM_PIN: PIN obbligatorio da qualsiasi indirizzo.
+ * Senza DM_PIN: solo dalla macchina stessa (loopback). Invia 403/429 e ritorna false se non autorizzato.
+ */
+async function requireGlobalDmPin(req: express.Request, res: express.Response, errorMsg: string): Promise<boolean> {
+  if (!config.dmPin) {
+    if (isLoopbackRequest(req)) return true;
+    res.status(403).json({
+      error:
+        'Le impostazioni AI si possono modificare senza PIN solo dal computer che esegue il server. ' +
+        'Per modificarle da altri dispositivi imposta DM_PIN nel file .env e riavvia il server.',
+    });
+    return false;
+  }
+  if (!(await passPinLimiter('dm', req, res))) return false;
+  const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
+  if (!safePinEqual(pin, config.dmPin)) {
+    recordPinFailure('dm', clientIp(req));
+    res.status(403).json({ error: errorMsg });
+    return false;
+  }
+  recordPinSuccess('dm', clientIp(req));
+  return true;
+}
+
+function asyncRoute(
+  fn: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<unknown>
+): express.RequestHandler {
+  return (req, res, next) => {
+    fn(req, res, next).catch(next);
+  };
+}
+
+app.put('/api/ai/settings', asyncRoute(async (req, res) => {
+  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto per modificare le impostazioni AI'))) return;
   const settings = saveAiRuntimeSettings(req.body ?? {});
   const health = await checkNodesHealth(gpuArbiter.getStatus());
   res.json({ settings, health });
-});
+}));
 
-app.post('/api/ai/settings/test', async (req, res) => {
-  if (config.dmPin) {
-    const pin = String(req.headers['x-dm-pin'] ?? req.body?.dmPin ?? '').trim();
-    if (pin !== config.dmPin) {
-      res.status(403).json({ error: 'PIN DM globale richiesto' });
-      return;
-    }
+app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
+  if (!(await requireGlobalDmPin(req, res, 'PIN DM globale richiesto'))) return;
+  const draft = (req.body ?? {}) as AiSettingsUpdatePayload;
+  if (testDraftNeedsOwnKey(draft)) {
+    res.status(400).json({
+      error:
+        'URL del provider diverso da quello salvato: inserisci la API key per questo URL (la chiave salvata non viene inviata a un altro host).',
+    });
+    return;
   }
-  const result = await testAiConnection(req.body ?? {});
+  const result = await testAiConnection(draft);
   res.json(result);
-});
+}));
 
 app.get('/api/campaigns', (_req, res) => {
   res.json({ campaigns: listCampaigns() });
@@ -524,7 +629,7 @@ app.patch('/api/campaigns/:id/session-settings', (req, res) => {
   res.json({ campaign: updated });
 });
 
-app.post('/api/campaigns/:id/audio/spatial', async (req, res) => {
+app.post('/api/campaigns/:id/audio/spatial', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   if (!camp) {
@@ -555,7 +660,7 @@ app.post('/api/campaigns/:id/audio/spatial', async (req, res) => {
   };
   const sent = await dispatchSpatialAudioCue(cue);
   res.json({ ok: true, cue: sent });
-});
+}));
 
 app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -576,12 +681,15 @@ app.post('/api/campaigns/:id/tv/overlay', (req, res) => {
   res.json({ ok: true, overlay: cleanOverlay });
 });
 
-app.post('/api/campaigns/:id/verify-dm', (req, res) => {
+app.post('/api/campaigns/:id/verify-dm', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const pin = String(req.body?.pin ?? '');
+  if (!(await passPinLimiter('campaign', req, res))) return;
   const ok = verifyCampaignDmPin(campaignId, pin);
+  if (ok) recordPinSuccess('campaign', clientIp(req));
+  else recordPinFailure('campaign', clientIp(req));
   res.json({ ok });
-});
+}));
 
 app.get('/api/campaigns/:id/export', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -785,7 +893,7 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
   res.json({ location: loc });
 });
 
-app.post('/api/campaigns/:id/visuals/portrait', async (req, res) => {
+app.post('/api/campaigns/:id/visuals/portrait', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
@@ -819,9 +927,9 @@ app.post('/api/campaigns/:id/visuals/portrait', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore ritratto' });
   }
-});
+}));
 
-app.post('/api/campaigns/:id/visuals/entity', async (req, res) => {
+app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
@@ -879,9 +987,9 @@ app.post('/api/campaigns/:id/visuals/entity', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione visuale entità' });
   }
-});
+}));
 
-app.post('/api/campaigns/:id/visuals/map', async (req, res) => {
+app.post('/api/campaigns/:id/visuals/map', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   const snap = getCampaignSnapshot(campaignId, 'dm');
@@ -922,7 +1030,7 @@ app.post('/api/campaigns/:id/visuals/map', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore mappa FLUX' });
   }
-});
+}));
 
 app.post('/api/campaigns/:id/tokens', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -1023,7 +1131,7 @@ app.post('/api/campaigns/:id/locations/active', (req, res) => {
   res.json({ location: loc });
 });
 
-app.post('/api/campaigns/:id/visuals/generate', async (req, res) => {
+app.post('/api/campaigns/:id/visuals/generate', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const camp = getCampaign(campaignId);
   if (!camp) {
@@ -1065,7 +1173,7 @@ app.post('/api/campaigns/:id/visuals/generate', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione immagine' });
   }
-});
+}));
 
 // --- Characters & NPCs ---
 app.post('/api/campaigns/:id/characters', (req, res) => {
@@ -1257,7 +1365,7 @@ app.delete('/api/threads/:id', (req, res) => {
 });
 
 // --- Proposals ---
-app.post('/api/proposals/:id/resolve', async (req, res) => {
+app.post('/api/proposals/:id/resolve', asyncRoute(async (req, res) => {
   const proposalId = Number(req.params.id);
   const action = req.body?.action === 'accept' ? 'accept' : 'reject';
   let embedding: number[] | null = null;
@@ -1271,10 +1379,10 @@ app.post('/api/proposals/:id/resolve', async (req, res) => {
   }
   broadcastSnapshotRefresh(result.proposal.campaignId);
   res.json(result);
-});
+}));
 
 // --- AI Director ---
-app.post('/api/campaigns/:id/director/whispers', async (req, res) => {
+app.post('/api/campaigns/:id/director/whispers', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   try {
     const cards = await generateWhisperCards(campaignId);
@@ -1282,9 +1390,9 @@ app.post('/api/campaigns/:id/director/whispers', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore Whisper Cards' });
   }
-});
+}));
 
-app.post('/api/campaigns/:id/director/blind-drop', async (req, res) => {
+app.post('/api/campaigns/:id/director/blind-drop', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   try {
     const result = await triggerBlindDrop(campaignId, io);
@@ -1292,7 +1400,7 @@ app.post('/api/campaigns/:id/director/blind-drop', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore Blind Drop' });
   }
-});
+}));
 
 // --- Combat Initiative Tracker ---
 app.post('/api/campaigns/:id/combat/start', (req, res) => {
@@ -1371,7 +1479,7 @@ app.post('/api/campaigns/:id/combat/add', (req, res) => {
 });
 
 // --- Session Recaps ---
-app.post('/api/campaigns/:id/sessions/recap', async (req, res) => {
+app.post('/api/campaigns/:id/sessions/recap', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   try {
     const recap = await generateSessionRecap(campaignId);
@@ -1380,7 +1488,7 @@ app.post('/api/campaigns/:id/sessions/recap', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore generazione recap' });
   }
-});
+}));
 
 app.post('/api/campaigns/:id/sessions/advance', (req, res) => {
   const campaignId = Number(req.params.id);
@@ -1394,7 +1502,7 @@ app.post('/api/campaigns/:id/sessions/advance', (req, res) => {
 });
 
 // --- Local TTS ---
-app.post('/api/tts/speak', async (req, res) => {
+app.post('/api/tts/speak', asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
   const text = String(req.body?.text ?? '').trim();
   const speakerName = String(req.body?.speakerName ?? 'Narratore');
@@ -1410,10 +1518,10 @@ app.post('/api/tts/speak', async (req, res) => {
     io.to(`campaign:${campaignId}`).emit('tts:play', ttsEvent);
   }
   res.json(ttsEvent);
-});
+}));
 
 // --- DM Prep Studio: Sourcebooks, AI Extraction, Bestiary, Items, Relations, Beats & Batch Visuals ---
-app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), async (req, res) => {
+app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const uploadedPath = req.file?.path;
   try {
@@ -1477,7 +1585,7 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), async (r
       }
     }
   }
-});
+}));
 
 app.get('/api/prep/documents/:docId/chunks', (req, res) => {
   const chunks = getSourceChunks(Number(req.params.docId));
@@ -1489,7 +1597,7 @@ app.delete('/api/prep/documents/:docId', (req, res) => {
   res.json({ ok });
 });
 
-app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
+app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   let title = String(req.body?.title ?? 'Estratto');
   let text = String(req.body?.text ?? '');
@@ -1521,9 +1629,9 @@ app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore estrazione AI' });
   }
-});
+}));
 
-app.post('/api/prep/chunks/:chunkId/translate', async (req, res) => {
+app.post('/api/prep/chunks/:chunkId/translate', asyncRoute(async (req, res) => {
   const chunkId = Number(req.params.chunkId);
   const chunk = getSourceChunkById(chunkId);
   if (!chunk) {
@@ -1547,7 +1655,7 @@ app.post('/api/prep/chunks/:chunkId/translate', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore traduzione capitolo' });
   }
-});
+}));
 
 app.post('/api/locations/:id/assign-image', (req, res) => {
   const locId = Number(req.params.id);
@@ -2138,7 +2246,7 @@ app.post('/api/campaigns/:id/prep/beats/:id/activate', (req, res) => {
   res.json({ beat });
 });
 
-app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
+app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const snap = getCampaignSnapshot(campaignId, 'dm');
   if (!snap) {
@@ -2409,10 +2517,10 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
   });
 
   res.json({ queued: jobs.length, generated: done, fallbackCount });
-});
+}));
 
 // --- Speech-to-Text ---
-app.post('/api/stt/transcribe', upload.single('audio'), async (req, res) => {
+app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
   const speakerName = String(req.body?.speakerName ?? 'Giocatore');
   const senderRole: Role = req.body?.role === 'dm' ? 'dm' : 'player';
@@ -2503,9 +2611,14 @@ app.post('/api/stt/transcribe', upload.single('audio'), async (req, res) => {
   io.to(`campaign:${campaignId}`).emit('chat:message', msg);
   scheduleFastLoop(campaignId, io);
   res.json({ ok: true, text: stt.text, message: msg });
-});
+}));
 
-app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    console.error('[HTTP Error] (risposta già inviata)', err);
+    next(err);
+    return;
+  }
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
       res.status(413).json({ error: 'File troppo grande (limite massimo: 200 MB per manuali).' });
@@ -2514,8 +2627,13 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
     res.status(400).json({ error: `Errore upload: ${err.message}` });
     return;
   }
+  const status = Number((err as { status?: unknown } | null)?.status);
+  if (status >= 400 && status < 500) {
+    res.status(status).json({ error: 'Richiesta non valida' });
+    return;
+  }
   console.error('[HTTP Error]', err);
-  res.status(500).json({ error: err instanceof Error ? err.message : 'Errore interno del server' });
+  res.status(500).json({ error: 'Errore interno del server' });
 });
 
 // --- Static SPA fallback in production ---
@@ -2536,9 +2654,11 @@ const presenceByCampaign = new Map<number, Map<string, { displayName: string; ro
 io.on('connection', (socket) => {
   let joinedCampaignId: number | null = null;
 
-  socket.on(
+  onSocket(
+    socket,
     'room:join',
-    (payload: { campaignId: number; role: Role; characterId?: number | null; displayName: string }) => {
+    roomJoinSchema,
+    (payload) => {
       const campaignId = Number(payload.campaignId);
       const role: Role = payload.role === 'dm' ? 'dm' : payload.role === 'tv' ? 'tv' : 'player';
       joinedCampaignId = campaignId;
@@ -2582,16 +2702,11 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on(
+  onSocket(
+    socket,
     'chat:send',
-    (payload: {
-      campaignId: number;
-      senderName: string;
-      senderRole: Role;
-      characterId?: number | null;
-      content: string;
-      source?: 'chat' | 'voice';
-    }) => {
+    chatSendSchema,
+    (payload) => {
       const campaignId = Number(payload.campaignId);
       const content = String(payload.content ?? '').trim();
       if (!content) return;
@@ -2676,28 +2791,25 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on(
+  onSocket(
+    socket,
     'voice:speaking',
-    (payload: { campaignId: number; characterId: number | null; speaking: boolean; displayName: string }) => {
+    voiceSpeakingSchema,
+    (payload) => {
       io.to(`campaign:${payload.campaignId}`).emit('voice:speaking', payload);
     }
   );
 
-  socket.on(
+  onSocket(
+    socket,
     'audio:dm_override',
-    (payload: {
-      campaignId: number;
-      mode?: AudioMode;
-      music?: AudioMusic;
-      ambience?: AudioAmbience;
-      secondaryAmbience?: AudioAmbience;
-      sfx?: AudioSfx;
-    }) => {
+    audioDmOverrideSchema,
+    (payload) => {
       const updated = updateCampaignAudio(payload.campaignId, {
         mode: payload.mode,
-        music: payload.music,
-        ambience: payload.ambience,
-        secondaryAmbience: payload.secondaryAmbience,
+        music: payload.music as AudioMusic | undefined,
+        ambience: payload.ambience as AudioAmbience | undefined,
+        secondaryAmbience: payload.secondaryAmbience as AudioAmbience | undefined,
       });
       if (updated) {
         io.to(`campaign:${payload.campaignId}`).emit('audio:update', {
@@ -2714,17 +2826,20 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('audio:spatial_send', async (payload: SpatialAudioCue) => {
-    await dispatchSpatialAudioCue(payload);
+  onSocket(socket, 'audio:spatial_send', audioSpatialSendSchema, async (payload) => {
+    await dispatchSpatialAudioCue({ ...payload, id: payload.id ?? '' } as SpatialAudioCue);
   });
 
-  socket.on(
+  onSocket(
+    socket,
     'tv:overlay_set',
-    (payload: { campaignId: number; overlay: TvDisplayOverlay | null }) => {
+    tvOverlaySetSchema,
+    (payload) => {
       const cleanOverlay: TvDisplayOverlay | null =
         payload.overlay && payload.overlay.imageUrl
           ? {
               ...payload.overlay,
+              imageUrl: payload.overlay.imageUrl,
               ts: Date.now(),
             }
           : null;
@@ -2733,24 +2848,24 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('tv:overlay_clear', (payload: { campaignId: number }) => {
+  onSocket(socket, 'tv:overlay_clear', campaignOnlySchema, (payload) => {
     tvOverlayByCampaign.set(payload.campaignId, null);
     io.to(`campaign:${payload.campaignId}`).emit('tv:overlay', { overlay: null });
   });
 
-  socket.on('tension:set', (payload: { campaignId: number; tension: number }) => {
+  onSocket(socket, 'tension:set', tensionSetSchema, (payload) => {
     const next = updateTension(payload.campaignId, Number(payload.tension), false);
     io.to(`campaign:${payload.campaignId}`).emit('tension:updated', { tension: next });
   });
 
-  socket.on('stage:mode', (payload: { campaignId: number; stageMode: StageMode }) => {
+  onSocket(socket, 'stage:mode', stageModeSchema, (payload) => {
     const camp = setStageMode(payload.campaignId, payload.stageMode);
     if (camp) {
       io.to(`campaign:${payload.campaignId}`).emit('stage:mode_updated', { stageMode: camp.stageMode });
     }
   });
 
-  socket.on('map:token_move', (payload: { campaignId: number; tokenId: number; x: number; y: number }) => {
+  onSocket(socket, 'map:token_move', tokenMoveSchema, (payload) => {
     const tokenId = Number(payload.tokenId);
     const now = Date.now();
     const lastUndo = lastTokenMoveUndoAt.get(tokenId) ?? 0;
@@ -2771,9 +2886,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on(
+  onSocket(
+    socket,
     'map:fog_update',
-    (payload: { campaignId: number; locationId: number; fogEnabled: boolean; fogRevealed: string[] }) => {
+    fogUpdateSchema,
+    (payload) => {
       pushUndoSnapshot(payload.campaignId, 'Nebbia di guerra');
       const loc = updateLocationMap(Number(payload.locationId), {
         fogEnabled: Boolean(payload.fogEnabled),
@@ -2790,9 +2907,11 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on(
+  onSocket(
+    socket,
     'map:ping',
-    (payload: { campaignId: number; locationId: number; x: number; y: number; color?: string; senderName?: string }) => {
+    mapPingSchema,
+    (payload) => {
       io.to(`campaign:${payload.campaignId}`).emit('map:ping', {
         locationId: payload.locationId,
         x: payload.x,
@@ -2804,13 +2923,15 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('map:aoe_update', (payload: { campaignId: number; aoe: MapAoeTemplate | null }) => {
+  onSocket(socket, 'map:aoe_update', aoeUpdateSchema, (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('map:aoe_updated', payload.aoe);
   });
 
-  socket.on(
+  onSocket(
+    socket,
     'director:play_whisper',
-    (payload: { campaignId: number; title: string; description: string; sfx?: AudioSfx }) => {
+    playWhisperSchema,
+    (payload) => {
       const msg = addMessage({
         campaignId: payload.campaignId,
         senderName: 'AI Director',
@@ -2827,22 +2948,24 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('recap:present', (payload: { campaignId: number; recap: unknown }) => {
+  onSocket(socket, 'recap:present', recapPresentSchema, (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('recap:show', payload.recap);
   });
 
-  socket.on('recap:dismiss', (payload: { campaignId: number }) => {
+  onSocket(socket, 'recap:dismiss', campaignOnlySchema, (payload) => {
     io.to(`campaign:${payload.campaignId}`).emit('recap:hide');
   });
 
   socket.on('disconnect', () => {
-    if (joinedCampaignId !== null) {
-      const map = presenceByCampaign.get(joinedCampaignId);
-      if (map) {
-        map.delete(socket.id);
-        io.to(`campaign:${joinedCampaignId}`).emit('room:presence', Array.from(map.values()));
+    runSocketHandler(socket, 'disconnect', () => {
+      if (joinedCampaignId !== null) {
+        const map = presenceByCampaign.get(joinedCampaignId);
+        if (map) {
+          map.delete(socket.id);
+          io.to(`campaign:${joinedCampaignId}`).emit('room:presence', Array.from(map.values()));
+        }
       }
-    }
+    });
   });
 });
 

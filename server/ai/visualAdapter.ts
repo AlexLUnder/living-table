@@ -5,8 +5,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
+import { isLoopbackUrl } from '../localUrl.js';
 import type { AudioMusic } from '../types.js';
-import { getAiRuntimeSettings, resolveEffectiveKey } from './runtimeConfig.js';
+import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -432,6 +433,55 @@ function extFromImageBytes(buf: Buffer, fallbackContentType = ''): string {
   return 'png';
 }
 
+const MAX_CLOUD_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/**
+ * Scarica un'immagine restituita come URL dal provider: solo https, stesso host del base URL
+ * configurato, nessun redirect, content-type immagine e dimensione massima 15 MB.
+ */
+async function downloadCloudImageUrl(rawUrl: string, baseUrl: string): Promise<{ buf: Buffer; ctype: string }> {
+  let target: URL;
+  let base: URL;
+  try {
+    target = new URL(rawUrl);
+    base = new URL(baseUrl);
+  } catch {
+    throw new Error('URL immagine Cloud non valido');
+  }
+  if (target.protocol !== 'https:' || target.host.toLowerCase() !== base.host.toLowerCase()) {
+    throw new Error(`URL immagine Cloud rifiutato (host non consentito: ${target.host})`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60_000);
+  try {
+    const imgRes = await fetch(target, { redirect: 'error', signal: controller.signal });
+    if (!imgRes.ok) throw new Error(`Download immagine Cloud HTTP ${imgRes.status}`);
+    const ctype = imgRes.headers.get('content-type') ?? '';
+    if (!ctype.toLowerCase().startsWith('image/')) {
+      throw new Error('Download immagine Cloud: content-type non immagine');
+    }
+    const declared = Number(imgRes.headers.get('content-length') ?? 0);
+    if (declared > MAX_CLOUD_IMAGE_BYTES) throw new Error('Immagine Cloud troppo grande');
+    if (!imgRes.body) throw new Error('Download immagine Cloud vuoto');
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const reader = imgRes.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_CLOUD_IMAGE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Immagine Cloud troppo grande');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return { buf: Buffer.concat(chunks), ctype };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function generateViaOpenAiCompat(
   req: VisualGenRequest,
   id: string,
@@ -439,7 +489,7 @@ async function generateViaOpenAiCompat(
   apiKey: string,
   model: string
 ): Promise<string> {
-  if (!baseUrl || (!apiKey && !baseUrl.includes('127.0.0.1') && !baseUrl.includes('localhost'))) {
+  if (!baseUrl || (!apiKey && !isLoopbackUrl(baseUrl))) {
     console.warn('[VisualAdapter:cloud] API key Cloud Immagini mancante, uso Mock SVG');
     return generateViaMock(req, id);
   }
@@ -461,7 +511,15 @@ async function generateViaOpenAiCompat(
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, prompt, n: 1, size }),
+        // dall-e-* accetta response_format; i modelli gpt-image restituiscono già b64_json.
+        body: JSON.stringify({
+          model,
+          prompt,
+          n: 1,
+          size,
+          ...(model.toLowerCase().startsWith('dall-e') ? { response_format: 'b64_json' } : {}),
+        }),
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -471,7 +529,8 @@ async function generateViaOpenAiCompat(
       }
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
-        throw new Error(`Cloud Image HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+        logUpstreamError('Cloud Image', res.status, errBody, apiKey);
+        throw new Error(`Cloud Image HTTP ${res.status}`);
       }
 
       const payload = (await res.json()) as {
@@ -483,11 +542,9 @@ async function generateViaOpenAiCompat(
       if (first?.b64_json) {
         buf = Buffer.from(first.b64_json, 'base64');
       } else if (first?.url) {
-        const imgRes = await fetch(first.url);
-        if (imgRes.ok) {
-          ctype = imgRes.headers.get('content-type') ?? '';
-          buf = Buffer.from(await imgRes.arrayBuffer());
-        }
+        const downloaded = await downloadCloudImageUrl(first.url, baseUrl);
+        buf = downloaded.buf;
+        ctype = downloaded.ctype;
       }
 
       if (!buf || buf.length < 1000) {
@@ -515,7 +572,7 @@ export async function generateSceneImage(req: VisualGenRequest): Promise<string>
     return generateViaMock(req, id);
   }
   if (rt.imageProvider === 'cloud') {
-    const key = resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey);
+    const key = resolveEffectiveKey(rt.cloudImageApiKey, rt.cloudLlmApiKey, rt.cloudImageBaseUrl, rt.cloudLlmBaseUrl);
     return generateViaOpenAiCompat(
       req,
       id,

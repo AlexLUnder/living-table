@@ -537,7 +537,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                             placeholder={
                               hasImageKey && !clearImageKey
                                 ? imageKeyPreview
-                                : 'Key (vuoto = usa LLM key)'
+                                : 'Key (vuoto = LLM key se stesso host)'
                             }
                             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
                           />
@@ -595,7 +595,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                             type="password"
                             value={sttApiKeyInput}
                             onChange={(e) => setSttApiKeyInput(e.target.value)}
-                            placeholder={hasSttKey ? sttKeyPreview : 'STT Key (o LLM)'}
+                            placeholder={hasSttKey ? sttKeyPreview : 'STT Key (o LLM, stesso host)'}
                             className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                           />
                         )}
@@ -612,7 +612,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                               type="password"
                               value={ttsApiKeyInput}
                               onChange={(e) => setTtsApiKeyInput(e.target.value)}
-                              placeholder="TTS Key (o LLM)"
+                              placeholder="TTS Key (o LLM, stesso host)"
                               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-100"
                             />
                           </>
