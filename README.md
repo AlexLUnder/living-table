@@ -2,6 +2,11 @@
 
 > **Sito di presentazione & Demo:** [alexlunder.github.io/living-table](https://alexlunder.github.io/living-table/) *(pubblicabile via GitHub Pages da `Settings → Pages → Branch: main → /docs`)*
 
+> [!WARNING]
+> 🇮🇹 **Nessuna vera autenticazione:** usa Living Table solo su una rete privata e fidata (LAN o tailnet) e non pubblicare mai la porta su internet. Dettagli in [SECURITY.md](SECURITY.md).
+>
+> 🇬🇧 **No real authentication yet:** run Living Table only on a private, trusted network (LAN or tailnet) and never publish the port to the internet. See [SECURITY.md](SECURITY.md).
+
 Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza (con Schermo TV e Smartphone)** o **da remoto**. Supporta 3 modalità intercambiabili dalla Lobby (**Configura AI**):
 - **Locale (Ollama + FLUX):** 100% self-hosted su hardware locale (es. local server + GPU RTX con arbitraggio VRAM).
 - **Cloud BYOK (API Key):** usa **Google Gemini**, **OpenAI**, **Groq** o **OpenRouter** senza GPU locale.
@@ -35,4 +40,18 @@ cp .env.example .env
 # Imposta OLLAMA_HEAVY_URL e FLUX_HTTP_URL sull'IP Tailscale dell'GPU node
 docker compose up -d --build
 ```
-Esporre la porta `3001` in HTTPS (Tailscale Serve o Cloudflare Tunnel) per abilitare il microfono su tutti i browser.
+Il microfono richiede HTTPS. Dentro la tua tailnet usa **Tailscale Serve** (non Tailscale Funnel, che pubblica su internet). Un Cloudflare Tunnel o qualsiasi reverse proxy pubblico va usato solo con un livello di accesso davanti (es. Cloudflare Access). Mai esporre la porta `3001` in chiaro su internet.
+
+---
+
+## Sicurezza e privacy
+- **Nessuna autenticazione (per ora):** chiunque raggiunga la porta può leggere e modificare tutto, inclusa la vista del DM.
+- **Dati conservati in locale:** messaggi di chat, trascrizioni vocali e audio caricati restano nel database SQLite locale, senza scadenza.
+- **Modalità Cloud BYOK o ibrida:** testo di gioco, audio del microfono (speech-to-text) e immagini vengono inviati al provider che configuri. Avvisa i tuoi giocatori.
+- **Chiavi API in chiaro:** le chiavi cloud inserite in "Configura AI" sono salvate in chiaro nel file SQLite sotto `data/`. Proteggi quella cartella e i suoi backup.
+- **Worker FLUX senza autenticazione:** il worker opzionale in `flux-worker/` non richiede autenticazione. Rendilo raggiungibile solo dalla tua rete privata.
+
+## Licenza e crediti
+- Codice rilasciato con licenza MIT: vedi [LICENSE](LICENSE).
+- Living Table è un progetto indipendente, non affiliato, approvato o sponsorizzato da Wizards of the Coast. Dungeons & Dragons e D&D sono marchi di Wizards of the Coast LLC, citati qui solo per descrivere la compatibilità con le regole della quinta edizione.
+- La campagna demo mostrata in screenshot e video, "Le Ombre di Valdris", è una campagna originale inclusa nell'app.

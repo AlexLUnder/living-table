@@ -2,6 +2,7 @@
   "name": "living-table",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n SERVER,CLIENT -c blue,magenta \"tsx watch server/index.ts\" \"vite\"",

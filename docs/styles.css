@@ -622,8 +622,15 @@ a {
   gap: 1.2rem;
 }
 
-.footer-links a:hover {
+.footer-links a:hover,
+.footer-legal a:hover {
   color: var(--amber-soft);
+}
+
+.footer-legal {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.78rem;
 }
 
 /* Lightbox */
