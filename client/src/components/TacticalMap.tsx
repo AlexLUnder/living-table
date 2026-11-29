@@ -24,16 +24,18 @@ import type {
   Npc,
   Role,
 } from '../types';
+import { translate, useI18n, type Lang, type TKey } from '../i18n';
 
-const BESTIARY_PRESETS = [
-  { name: 'Cultista', hp: 14, ac: 12, size: 1, color: '#a855f7' },
-  { name: 'Guardia', hp: 18, ac: 16, size: 1, color: '#64748b' },
-  { name: 'Scheletro', hp: 16, ac: 13, size: 1, color: '#cbd5e1' },
-  { name: 'Lupo', hp: 15, ac: 13, size: 1, color: '#92400e' },
-  { name: 'Assassino', hp: 42, ac: 15, size: 1, color: '#e11d48' },
-  { name: 'Ogre', hp: 59, ac: 11, size: 2, color: '#ea580c' },
-  { name: 'Gargoyle', hp: 52, ac: 15, size: 1, color: '#475569' },
-  { name: 'Mago Oscuro', hp: 40, ac: 14, size: 1, color: '#7c3aed' },
+// `name` is the stable option id; the display/prefill label comes from `labelKey`.
+const BESTIARY_PRESETS: { name: string; labelKey: TKey; hp: number; ac: number; size: number; color: string }[] = [
+  { name: 'Cultista', labelKey: 'map.presetCultist', hp: 14, ac: 12, size: 1, color: '#a855f7' },
+  { name: 'Guardia', labelKey: 'map.presetGuard', hp: 18, ac: 16, size: 1, color: '#64748b' },
+  { name: 'Scheletro', labelKey: 'map.presetSkeleton', hp: 16, ac: 13, size: 1, color: '#cbd5e1' },
+  { name: 'Lupo', labelKey: 'map.presetWolf', hp: 15, ac: 13, size: 1, color: '#92400e' },
+  { name: 'Assassino', labelKey: 'map.presetAssassin', hp: 42, ac: 15, size: 1, color: '#e11d48' },
+  { name: 'Ogre', labelKey: 'map.presetOgre', hp: 59, ac: 11, size: 2, color: '#ea580c' },
+  { name: 'Gargoyle', labelKey: 'map.presetGargoyle', hp: 52, ac: 15, size: 1, color: '#475569' },
+  { name: 'Mago Oscuro', labelKey: 'map.presetDarkMage', hp: 40, ac: 14, size: 1, color: '#7c3aed' },
 ];
 
 interface TacticalMapProps {
@@ -72,6 +74,8 @@ interface TacticalMapProps {
   onStartCombat: () => void;
   onBringParty: () => void;
   onUpdateAoe: (aoe: MapAoeTemplate | null) => void;
+  /** Campaign language for labels written into game data (AoE template label). */
+  campaignLang?: Lang;
 }
 
 const CELL = 48;
@@ -101,7 +105,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   onStartCombat,
   onBringParty,
   onUpdateAoe,
+  campaignLang = 'it',
 }) => {
+  const { t } = useI18n();
   const cols = location?.gridCols ?? 22;
   const rows = location?.gridRows ?? 14;
   const fogEnabled = location?.fogEnabled ?? false;
@@ -125,7 +131,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const panOrigin = useRef({ mx: 0, my: 0, px: 0, py: 0 });
 
   const [showMonsterForm, setShowMonsterForm] = useState(false);
-  const [monsterLabel, setMonsterLabel] = useState('Cultista');
+  const [monsterLabel, setMonsterLabel] = useState(() => t('map.presetCultist'));
   const [monsterHp, setMonsterHp] = useState(14);
   const [monsterAc, setMonsterAc] = useState(12);
   const [monsterSize, setMonsterSize] = useState(1);
@@ -346,7 +352,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       ctx.lineTo(ex, ey);
       ctx.stroke();
 
-      const text = `${cellsDist} q (${meters}m / ${feet}ft)`;
+      const text = t('map.rulerLabel', { cells: cellsDist, meters, feet });
       ctx.font = 'bold 12px system-ui, sans-serif';
       const tw = ctx.measureText(text).width + 14;
       const mx = (sx + ex) / 2;
@@ -450,6 +456,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     aoeDraft,
     ping,
     redrawTick,
+    t,
   ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -483,7 +490,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         targetY: cell.y,
         radiusCells: Math.max(1, aoeMeters / 1.5),
         color: '#f97316',
-        label: `${aoeShape === 'circle' ? 'Sfera' : aoeShape === 'cone' ? 'Cono' : 'Linea'} ${aoeMeters}m`,
+        label: translate(campaignLang, 'map.aoeLabel', {
+          shape: translate(
+            campaignLang,
+            aoeShape === 'circle' ? 'map.aoeSphere' : aoeShape === 'cone' ? 'map.aoeCone' : 'map.aoeLine'
+          ),
+          meters: aoeMeters,
+        }),
       };
       setAoeDraft(draft);
       return;
@@ -564,7 +577,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               tool === 'move' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
-            Muovi
+            {t('map.toolMove')}
           </button>
           <button
             onClick={() => setTool('ruler')}
@@ -572,7 +585,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               tool === 'ruler' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
-            <Ruler className="h-3.5 w-3.5" /> Righello
+            <Ruler className="h-3.5 w-3.5" /> {t('map.toolRuler')}
           </button>
           <button
             onClick={() => setTool('ping')}
@@ -580,7 +593,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               tool === 'ping' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
-            <Crosshair className="h-3.5 w-3.5" /> Ping
+            <Crosshair className="h-3.5 w-3.5" /> {t('map.toolPing')}
           </button>
 
           <button
@@ -591,7 +604,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 : 'bg-slate-950 text-slate-300 border-slate-800'
             }`}
           >
-            AoE
+            {t('map.toolAoe')}
           </button>
           {tool === 'aoe' && (
             <>
@@ -600,9 +613,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 onChange={(e) => setAoeShape(e.target.value as 'circle' | 'cone' | 'line')}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-1.5 py-1 text-slate-200"
               >
-                <option value="circle">Sfera</option>
-                <option value="cone">Cono</option>
-                <option value="line">Linea</option>
+                <option value="circle">{t('map.aoeSphere')}</option>
+                <option value="cone">{t('map.aoeCone')}</option>
+                <option value="line">{t('map.aoeLine')}</option>
               </select>
               <select
                 value={aoeMeters}
@@ -610,7 +623,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 className="rounded-lg border border-slate-800 bg-slate-950 px-1.5 py-1 text-slate-200"
               >
                 <option value={3}>3m</option>
-                <option value={4.5}>4,5m</option>
+                <option value={4.5}>{t('map.aoeMeters45')}</option>
                 <option value={6}>6m</option>
                 <option value={9}>9m</option>
               </select>
@@ -621,7 +634,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               onClick={() => onUpdateAoe(null)}
               className="rounded-lg border border-orange-500/40 bg-orange-950/30 px-2 py-1 text-orange-200 hover:bg-orange-900/40 cursor-pointer"
             >
-              Pulisci AoE
+              {t('map.clearAoe')}
             </button>
           )}
 
@@ -635,9 +648,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                     ? 'bg-purple-500/20 text-purple-300 border-purple-500/50'
                     : 'bg-slate-950 text-slate-400 border-slate-800'
                 }`}
-                title="Attiva/Disattiva nebbia di guerra per i giocatori"
+                title={t('map.fogToggleTitle')}
               >
-                <CloudFog className="h-3.5 w-3.5" /> {fogEnabled ? 'Nebbia ON (Nascosta)' : 'Nebbia OFF (Visibile)'}
+                <CloudFog className="h-3.5 w-3.5" /> {fogEnabled ? t('map.fogOn') : t('map.fogOff')}
               </button>
               <button
                 onClick={() => setTool('fog_reveal')}
@@ -645,7 +658,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                   tool === 'fog_reveal' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-950 text-slate-300 border-slate-800'
                 }`}
               >
-                Svela {brushSize}x{brushSize}
+                {t('map.fogReveal', { size: brushSize })}
               </button>
               <button
                 onClick={() => setTool('fog_hide')}
@@ -653,28 +666,28 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                   tool === 'fog_hide' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-slate-950 text-slate-300 border-slate-800'
                 }`}
               >
-                Oscura
+                {t('map.fogHide')}
               </button>
               <button
                 onClick={() => setBrushSize(brushSize === 3 ? 1 : 3)}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-400 hover:text-slate-200 cursor-pointer"
-                title="Cambia dimensione pennello"
+                title={t('map.brushTitle')}
               >
-                Pennello {brushSize}x{brushSize}
+                {t('map.brush', { size: brushSize })}
               </button>
               <button
                 onClick={() => onUpdateFog(false, [])}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-400 hover:text-emerald-300 cursor-pointer"
-                title="Disattiva la nebbia e mostra l'intera mappa ai giocatori"
+                title={t('map.revealAllTitle')}
               >
-                Rendi tutta visibile
+                {t('map.revealAll')}
               </button>
               <button
                 onClick={() => onUpdateFog(true, [])}
                 className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-1 text-slate-400 hover:text-rose-300 cursor-pointer"
-                title="Copri tutta la mappa con la nebbia di guerra"
+                title={t('map.coverAllTitle')}
               >
-                Copri tutta
+                {t('map.coverAll')}
               </button>
             </>
           )}
@@ -687,31 +700,31 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 <button
                   onClick={onStartCombat}
                   className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
-                  title="Avvia tracker iniziativa dai token in mappa"
+                  title={t('map.initiativeTitle')}
                 >
-                  <Swords className="h-3.5 w-3.5" /> Iniziativa
+                  <Swords className="h-3.5 w-3.5" /> {t('map.initiative')}
                 </button>
               )}
               <button
                 onClick={onBringParty}
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-semibold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
-                title="Porta i token dei PG su questa mappa"
+                title={t('map.bringPartyTitle')}
               >
-                <Users className="h-3.5 w-3.5" /> Porta Party
+                <Users className="h-3.5 w-3.5" /> {t('map.bringParty')}
               </button>
               <button
                 onClick={() => setShowMonsterForm((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2.5 py-1 font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
-                title="Aggiungi singolo PG, NPC, mostro del bestiario o token personalizzato"
+                title={t('map.addTokenTitle')}
               >
-                <Plus className="h-3.5 w-3.5" /> PG / NPC / Mostro
+                <Plus className="h-3.5 w-3.5" /> {t('map.addTokenButton')}
               </button>
               <button
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200 hover:border-slate-500 cursor-pointer"
-                title="Carica immagine mappa"
+                title={t('map.uploadTitle')}
               >
-                <Upload className="h-3.5 w-3.5" /> Carica
+                <Upload className="h-3.5 w-3.5" /> {t('map.upload')}
               </button>
               <input
                 ref={fileInputRef}
@@ -730,7 +743,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer disabled:opacity-50"
               >
                 {generatingMap ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
-                Mappa FLUX
+                {t('map.fluxMap')}
               </button>
             </>
           )}
@@ -803,7 +816,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               }
               const p = BESTIARY_PRESETS.find((b) => `preset:${b.name}` === val);
               if (p) {
-                setMonsterLabel(p.name);
+                setMonsterLabel(t(p.labelKey));
                 setMonsterHp(p.hp);
                 setMonsterAc(p.ac);
                 setMonsterSize(p.size);
@@ -815,38 +828,39 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             }}
             className="rounded-lg border border-amber-500/40 bg-slate-950 px-2 py-1 text-amber-200 max-w-[230px]"
           >
-            <option value="">Scegli PG, NPC o Mostro...</option>
+            <option value="">{t('map.choosePlaceholder')}</option>
             {characters.length > 0 && (
-              <optgroup label="Giocatori (PG)">
+              <optgroup label={t('map.groupPlayers')}>
                 {characters.map((pc) => (
                   <option key={`pc-${pc.id}`} value={`pc:${pc.id}`}>
-                    PG: {pc.name} (HP {pc.hp}, CA {pc.ac})
+                    {t('map.pcOption', { name: pc.name, hp: pc.hp, ac: pc.ac })}
                   </option>
                 ))}
               </optgroup>
             )}
             {npcs.length > 0 && (
-              <optgroup label="NPC della Campagna">
+              <optgroup label={t('map.groupNpcs')}>
                 {npcs.map((npc) => (
                   <option key={`npc-${npc.id}`} value={`npc:${npc.id}`}>
-                    NPC: {npc.name}{npc.role ? ` (${npc.role})` : ''}
+                    {t('map.npcOption', { name: npc.name })}
+                    {npc.role ? ` (${npc.role})` : ''}
                   </option>
                 ))}
               </optgroup>
             )}
             {campaignMonsters.length > 0 && (
-              <optgroup label="Bestiario Campagna">
+              <optgroup label={t('map.groupCampaignBestiary')}>
                 {campaignMonsters.map((m) => (
                   <option key={`cm-${m.id}`} value={`campaign:${m.id}`}>
-                    ★ {m.name} (HP {m.hp}, CA {m.ac})
+                    ★ {t('map.statsOption', { name: m.name, hp: m.hp, ac: m.ac })}
                   </option>
                 ))}
               </optgroup>
             )}
-            <optgroup label="Preset Standard">
+            <optgroup label={t('map.groupPresets')}>
               {BESTIARY_PRESETS.map((b) => (
                 <option key={b.name} value={`preset:${b.name}`}>
-                  {b.name} (HP {b.hp}, CA {b.ac})
+                  {t('map.statsOption', { name: t(b.labelKey), hp: b.hp, ac: b.ac })}
                 </option>
               ))}
             </optgroup>
@@ -854,7 +868,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           <input
             value={monsterLabel}
             onChange={(e) => setMonsterLabel(e.target.value)}
-            placeholder="Nome token"
+            placeholder={t('map.tokenNamePlaceholder')}
             className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100"
           />
           <label className="flex items-center gap-1 text-slate-400">
@@ -867,7 +881,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             />
           </label>
           <label className="flex items-center gap-1 text-slate-400">
-            CA
+            {t('map.ac')}
             <input
               type="number"
               value={monsterAc}
@@ -880,9 +894,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             onChange={(e) => setMonsterSize(Number(e.target.value))}
             className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
           >
-            <option value={1}>Taglia 1x1</option>
-            <option value={2}>Grande 2x2</option>
-            <option value={3}>Enorme 3x3</option>
+            <option value={1}>{t('map.sizeMedium')}</option>
+            <option value={2}>{t('map.sizeLarge')}</option>
+            <option value={3}>{t('map.sizeHuge')}</option>
           </select>
           <input
             type="color"
@@ -897,7 +911,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               onChange={(e) => setMonsterHidden(e.target.checked)}
               className="accent-rose-500"
             />
-            Nascosto
+            {t('map.hidden')}
           </label>
           {combatActive && (
             <label className="flex items-center gap-1.5 text-amber-200 cursor-pointer">
@@ -907,7 +921,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 onChange={(e) => setMonsterAddCombat(e.target.checked)}
                 className="accent-amber-500"
               />
-              In Iniziativa
+              {t('map.inInitiative')}
             </label>
           )}
           <button
@@ -932,10 +946,10 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             }}
             className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1 font-semibold text-white cursor-pointer"
           >
-            Aggiungi
+            {t('map.add')}
           </button>
           <span className="ml-auto flex items-center gap-1.5 text-[11px] text-slate-400">
-            Griglia:
+            {t('map.grid')}
             <button onClick={() => onUpdateGrid(cols + 2, rows + 1)} className="rounded bg-slate-800 px-1.5 py-0.5 hover:bg-slate-700 cursor-pointer">+2</button>
             <span>{cols}x{rows}</span>
             <button onClick={() => onUpdateGrid(Math.max(10, cols - 2), Math.max(8, rows - 1))} className="rounded bg-slate-800 px-1.5 py-0.5 hover:bg-slate-700 cursor-pointer">-2</button>
@@ -996,7 +1010,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 onUpdateToken(selectedToken.id, { hiddenFromPlayers: !selectedToken.hiddenFromPlayers })
               }
               className="rounded bg-slate-800 p-1 text-slate-300 hover:text-amber-300 cursor-pointer"
-              title={selectedToken.hiddenFromPlayers ? 'Rendi visibile ai giocatori' : 'Nascondi ai giocatori'}
+              title={selectedToken.hiddenFromPlayers ? t('map.showToPlayers') : t('map.hideFromPlayers')}
             >
               {selectedToken.hiddenFromPlayers ? <EyeOff className="h-3.5 w-3.5 text-rose-400" /> : <Eye className="h-3.5 w-3.5" />}
             </button>
@@ -1006,7 +1020,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                 setSelectedTokenId(null);
               }}
               className="rounded bg-slate-800 p-1 text-rose-400 hover:bg-rose-950 cursor-pointer"
-              title="Rimuovi token dalla mappa"
+              title={t('map.removeTokenTitle')}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -1015,7 +1029,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
         {/* Nota aiuto rapida */}
         <div className="pointer-events-none absolute bottom-3 right-3 rounded-lg bg-slate-950/75 border border-slate-800 px-2.5 py-1 text-[10px] text-slate-400 flex items-center gap-1.5">
-          <Sparkles className="h-3 w-3 text-amber-400" /> Trascina i token • Tasto destro per pan • Rotella per zoom
+          <Sparkles className="h-3 w-3 text-amber-400" /> {t('map.helpHint')}
         </div>
       </div>
     </div>

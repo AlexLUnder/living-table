@@ -368,6 +368,7 @@ export const Stage: React.FC<StageProps> = ({
       <div className="relative flex-1 overflow-hidden flex flex-col bg-gradient-to-b from-slate-900 to-[#07090f]">
         {stageMode === 'map' ? (
           <TacticalMap
+            campaignLang={campaignLang}
             role={role}
             activeCharacterId={activeCharacterId}
             location={location}
