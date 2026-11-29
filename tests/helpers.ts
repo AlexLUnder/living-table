@@ -122,6 +122,24 @@ export async function startServer(extraEnv: Record<string, string> = {}): Promis
   throw new Error('Impossibile avviare il server di test (porte occupate)');
 }
 
+/** Mette in ascolto un server su una porta libera in 3920-3990. */
+async function listenInRange(srv: http.Server, host: string): Promise<void> {
+  const start = Math.floor(Math.random() * 71);
+  for (let i = 0; i < 71; i++) {
+    const port = 3920 + ((start + i) % 71);
+    const ok = await new Promise<boolean>((resolve) => {
+      const onError = () => resolve(false);
+      srv.once('error', onError);
+      srv.listen(port, host, () => {
+        srv.off('error', onError);
+        resolve(true);
+      });
+    });
+    if (ok) return;
+  }
+  throw new Error('Nessuna porta libera in 3920-3990 per il server di cattura');
+}
+
 export interface CaptureServer {
   url: string;
   requests: Array<{ method: string; url: string; authorization: string | undefined }>;
@@ -133,7 +151,8 @@ export async function startCaptureServer(
   reply: { status: number; body: string } = {
     status: 200,
     body: JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
-  }
+  },
+  host = '127.0.0.1'
 ): Promise<CaptureServer> {
   const requests: CaptureServer['requests'] = [];
   const srv = http.createServer((req, res) => {
@@ -145,10 +164,10 @@ export async function startCaptureServer(
       res.end(reply.body);
     });
   });
-  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+  await listenInRange(srv, host);
   const addr = srv.address() as net.AddressInfo;
   return {
-    url: `http://127.0.0.1:${addr.port}/v1`,
+    url: `http://${host}:${addr.port}/v1`,
     requests,
     close: () => new Promise<void>((r) => srv.close(() => r())),
   };
@@ -162,4 +181,49 @@ export async function getFirstCampaignId(baseUrl: string): Promise<number> {
   }>;
   if (!list.length) throw new Error('Nessuna campagna seed');
   return list[0].id;
+}
+
+export interface RawResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Record<string, unknown>;
+}
+
+/** Richiesta JSON al server di test con un indirizzo sorgente scelto (es. 127.0.0.2). */
+export function requestFrom(
+  baseUrl: string,
+  urlPath: string,
+  opts: { method?: string; body?: unknown; headers?: Record<string, string>; localAddress?: string } = {}
+): Promise<RawResponse> {
+  const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      new URL(urlPath, baseUrl),
+      {
+        method: opts.method ?? 'GET',
+        localAddress: opts.localAddress,
+        headers: {
+          ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(opts.headers ?? {}),
+        },
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (text += c));
+        res.on('end', () => {
+          let body: Record<string, unknown> = {};
+          try {
+            body = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            body = { raw: text };
+          }
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
 }
