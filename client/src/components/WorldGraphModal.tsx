@@ -1266,7 +1266,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               [
                 { key: 'pc', label: t('worldGraph.filterPc'), count: counts.pc, activeCls: 'border-sky-500/50 bg-sky-500/15 text-sky-200' },
                 { key: 'npc', label: t('worldGraph.filterNpc'), count: counts.npc, activeCls: 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200' },
-                { key: 'thread', label: t('worldGraph.filterThreads'), count: counts.thread, activeCls: 'border-amber-500/50 bg-amber-500/15 text-amber-200' },
+                // Le trame sono solo del DM: giocatori e TV non hanno il filtro né il contatore.
+                ...(role === 'dm'
+                  ? [{ key: 'thread' as const, label: t('worldGraph.filterThreads'), count: counts.thread, activeCls: 'border-amber-500/50 bg-amber-500/15 text-amber-200' }]
+                  : []),
                 { key: 'loc', label: t('worldGraph.filterLocations'), count: counts.loc, activeCls: 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200' },
                 { key: 'item', label: t('worldGraph.filterItems'), count: counts.item, activeCls: 'border-violet-500/50 bg-violet-500/15 text-violet-200' },
                 ...(counts.monster > 0

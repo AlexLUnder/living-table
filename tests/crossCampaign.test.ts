@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, test } from 'node:test';
 import type { Socket } from 'socket.io-client';
 import {
@@ -17,7 +19,7 @@ import {
 interface Snap {
   campaign: { id: number; joinCode?: string };
   characters: Array<{ id: number; name: string; inventory: string[] }>;
-  npcs: Array<{ id: number }>;
+  npcs: Array<{ id: number; name: string }>;
   locations: Array<{ id: number }>;
   mapTokens: Array<{ id: number }>;
   campaignMonsters: Array<{ id: number; name: string }>;
@@ -342,21 +344,73 @@ describe('B2 e B3: dati di pianificazione e «fai uscire tutti»', () => {
     await srv?.stop();
   });
 
-  test('B2: niente binari sacri per giocatori e TV; trame solo al giocatore (World Graph), non alla TV', async () => {
+  test('B2: niente binari sacri né trame per giocatori e TV; il DM le vede ancora tutte', async () => {
     const dmSnap = (await api(`/api/campaigns/${campaignId}/state?role=dm`, { cookie: dm })).body as unknown as Snap;
     assert.ok(dmSnap.sacredRails.length > 0 && dmSnap.plotThreads.length > 0, 'il seme ha binari e trame');
+    const npc = dmSnap.npcs[0];
+    const pcName = dmSnap.characters[0].name;
+
+    // Una trama con collegamenti, relazioni che la nominano, posizione nel World Graph ed evento canonico con tag.
+    const title = 'Il Patto del Corvo Pallido';
+    const description = 'Descrizione riservata della trama 7f3c';
+    const created = await api(`/api/campaigns/${campaignId}/threads`, {
+      method: 'POST',
+      cookie: dm,
+      body: { title, description, urgency: 5, linkedEntities: [npc.name, pcName] },
+    });
+    assert.equal(created.status, 200);
+    const threadId = (created.body.thread as { id: number }).id;
+    for (const body of [
+      { sourceName: title, targetName: npc.name, relationType: 'segreto', description: 'Legame con la trama' },
+      { sourceName: pcName, targetName: title.toUpperCase(), relationType: 'debito', description: 'Debito verso la trama' },
+      { sourceName: pcName, targetName: npc.name, relationType: 'alleato', description: 'Legame pubblico 51ab' },
+    ]) {
+      assert.equal((await api(`/api/campaigns/${campaignId}/prep/relations`, { method: 'POST', cookie: dm, body })).status, 200);
+    }
+    const graph = await api(`/api/campaigns/${campaignId}/world-graph`, {
+      method: 'PUT',
+      cookie: dm,
+      body: { positions: { [`thread-${threadId}`]: { x: 640, y: 200 }, [`pc-${pcA}`]: { x: 80, y: 100 } }, notes: [], groups: [] },
+    });
+    assert.equal(graph.status, 200);
+    // Nessuna route crea eventi canonici senza AI: lo scriviamo direttamente nel DB del server di test.
+    const sqlite = new DatabaseSync(path.join(srv.tmpDir, 'test.db'));
+    sqlite
+      .prepare('INSERT INTO canonical_events (campaign_id, session_number, summary, tags_json) VALUES (?, 1, ?, ?)')
+      .run(campaignId, 'Evento pubblico 9d2e', JSON.stringify(['Blind Drop', title]));
+    sqlite.close();
+
     const player = await joinTable(srv.baseUrl, { campaignId, joinCode, role: 'player', characterId: pcA });
     const tv = await joinTable(srv.baseUrl, { campaignId, joinCode, role: 'tv' });
-    const p = (await api(`/api/campaigns/${campaignId}/state`, { cookie: player })).body as unknown as Snap;
-    const t = (await api(`/api/campaigns/${campaignId}/state`, { cookie: tv })).body as unknown as Snap;
-    assert.deepEqual(p.sacredRails, []);
-    assert.deepEqual(t.sacredRails, []);
-    assert.deepEqual(t.plotThreads, []);
-    assert.deepEqual(p.plotThreads, dmSnap.plotThreads, 'il giocatore vede le trame nel World Graph');
-    // Anche l'anteprima del DM in vista TV/giocatore segue le stesse regole.
-    const dmAsTv = (await api(`/api/campaigns/${campaignId}/state?role=tv`, { cookie: dm })).body as unknown as Snap;
-    assert.deepEqual(dmAsTv.sacredRails, []);
-    assert.deepEqual(dmAsTv.plotThreads, []);
+    const views: Array<[string, string]> = [
+      ['giocatore', JSON.stringify((await api(`/api/campaigns/${campaignId}/state`, { cookie: player })).body)],
+      ['TV', JSON.stringify((await api(`/api/campaigns/${campaignId}/state`, { cookie: tv })).body)],
+      // Anche l'anteprima del DM in vista TV/giocatore segue le stesse regole.
+      ['DM come TV', JSON.stringify((await api(`/api/campaigns/${campaignId}/state?role=tv`, { cookie: dm })).body)],
+      ['DM come giocatore', JSON.stringify((await api(`/api/campaigns/${campaignId}/state?role=player`, { cookie: dm })).body)],
+    ];
+    for (const [label, raw] of views) {
+      const snap = JSON.parse(raw) as Snap;
+      assert.deepEqual(snap.sacredRails, [], label);
+      assert.deepEqual(snap.plotThreads, [], label);
+      const lower = raw.toLowerCase();
+      assert.ok(!lower.includes(title.toLowerCase()), `${label}: titolo della trama nello snapshot`);
+      assert.ok(!raw.includes(description), `${label}: descrizione della trama nello snapshot`);
+      assert.ok(!raw.includes(`thread-${threadId}`), `${label}: posizione del nodo trama nello snapshot`);
+      for (const th of dmSnap.plotThreads) {
+        assert.ok(!raw.includes(th.title), `${label}: titolo della trama del seme «${th.title}»`);
+      }
+      assert.ok(raw.includes('Legame pubblico 51ab'), `${label}: le relazioni normali restano`);
+      assert.ok(raw.includes('Evento pubblico 9d2e'), `${label}: l'evento canonico resta, senza il tag della trama`);
+    }
+
+    const dmRaw = JSON.stringify((await api(`/api/campaigns/${campaignId}/state?role=dm`, { cookie: dm })).body);
+    const dmAfter = JSON.parse(dmRaw) as Snap;
+    assert.ok(dmAfter.plotThreads.some((th) => th.id === threadId && th.title === title));
+    assert.ok(dmRaw.includes(description));
+    assert.ok(dmRaw.includes('Legame con la trama') && dmRaw.includes('Debito verso la trama'));
+    assert.ok(dmRaw.includes(`thread-${threadId}`));
+    assert.equal(dmAfter.plotThreads.length, dmSnap.plotThreads.length + 1);
   });
 
   test('B3: revoca -> cookie giocatore/TV non validi, socket chiusi, DM ancora dentro, altre campagne intatte', async () => {

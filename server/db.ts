@@ -1030,6 +1030,10 @@ export function getCharacterBrief(characterId: number): { id: number; campaignId
   return row ? { id: Number(row.id), campaignId: Number(row.campaign_id), name: String(row.name) } : null;
 }
 
+function normalizeEntityName(name: string): string {
+  return String(name ?? '').trim().toLowerCase();
+}
+
 export function getCampaignSnapshot(
   campaignId: number,
   role: Role,
@@ -1107,9 +1111,22 @@ export function getCampaignSnapshot(
     db.prepare('SELECT * FROM plot_threads WHERE campaign_id = ? ORDER BY urgency DESC, id ASC').all(campaignId) as Row[]
   ).map(mapPlotThread);
 
+  // Le trame sono pianificazione del DM: giocatori e TV non ne ricevono nulla, nemmeno indirettamente
+  // (collegamenti che le nominano, posizioni dei loro nodi nel World Graph, tag degli eventi canonici).
+  const threadTitles = new Set(plotThreads.map((th) => normalizeEntityName(th.title)).filter(Boolean));
+  if (!includeSecrets && campaign.worldGraph) {
+    campaign.worldGraph.positions = Object.fromEntries(
+      Object.entries(campaign.worldGraph.positions).filter(([nodeId]) => !nodeId.startsWith('thread-'))
+    );
+  }
+
   const canonicalEvents = (
     db.prepare('SELECT * FROM canonical_events WHERE campaign_id = ? ORDER BY id DESC LIMIT 40').all(campaignId) as Row[]
-  ).map(mapCanonicalEvent);
+  )
+    .map(mapCanonicalEvent)
+    .map((ev) =>
+      includeSecrets ? ev : { ...ev, tags: ev.tags.filter((tag) => !threadTitles.has(normalizeEntityName(tag))) }
+    );
 
   const sacredRails = (
     db.prepare('SELECT * FROM sacred_rails WHERE campaign_id = ? ORDER BY id ASC').all(campaignId) as Row[]
@@ -1168,7 +1185,21 @@ export function getCampaignSnapshot(
   const allRelations = (
     db.prepare('SELECT * FROM entity_relations WHERE campaign_id = ? ORDER BY id DESC').all(campaignId) as Row[]
   ).map(mapEntityRelation);
-  const entityRelations = includeSecrets ? allRelations : allRelations.filter((rel) => !rel.secretDm);
+  const visibleNames = new Set(
+    [...characters, ...npcs, ...locations, ...campaignItems].map((e) => normalizeEntityName(e.name)).filter(Boolean)
+  );
+  // Stessa risoluzione del World Graph: nome esatto, altrimenti corrispondenza parziale.
+  const namesPlotThread = (name: string): boolean => {
+    const q = normalizeEntityName(name);
+    if (!q || threadTitles.size === 0) return false;
+    if (threadTitles.has(q)) return true;
+    if (visibleNames.has(q)) return false;
+    for (const title of threadTitles) if (title.includes(q) || q.includes(title)) return true;
+    return false;
+  };
+  const entityRelations = includeSecrets
+    ? allRelations
+    : allRelations.filter((rel) => !rel.secretDm && !namesPlotThread(rel.sourceName) && !namesPlotThread(rel.targetName));
 
   const sessionPlanBeats = includeSecrets
     ? (
@@ -1191,9 +1222,8 @@ export function getCampaignSnapshot(
     campaignItems,
     entityRelations,
     sessionPlanBeats,
-    // Pianificazione del DM: i binari sacri solo al DM; le trame anche ai giocatori, che le vedono nel
-    // World Graph (titolo, descrizione, urgenza, stato, collegamenti); la TV non le mostra (B2).
-    plotThreads: role === 'tv' ? [] : plotThreads,
+    // Pianificazione del DM: binari sacri e trame solo al DM (B2).
+    plotThreads: includeSecrets ? plotThreads : [],
     canonicalEvents,
     sacredRails: includeSecrets ? sacredRails : [],
     pendingProposals,
