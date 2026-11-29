@@ -9,7 +9,7 @@ import { generateWhisperCards, triggerBlindDrop } from './ai/director.js';
 import { scheduleFastLoop } from './ai/fastLoop.js';
 import { checkNodesHealth, embedText } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
-import { extractPrepBundle } from './ai/prepExtractor.js';
+import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { generateSessionRecap } from './ai/recap.js';
 import { generateSceneImage } from './ai/visualAdapter.js';
 import { config } from './config.js';
@@ -75,11 +75,12 @@ import {
   updatePlotThreadStatus,
   updateSessionBeatStatus,
   updateSourceChunkEmbedding,
+  updateSourceChunkTranslation,
   updateTension,
   verifyCampaignDmPin,
 } from './db.js';
 import { parseDiceCommand } from './dice.js';
-import { extractDocumentText, splitIntoChunks } from './prep/docParser.js';
+import { extractDocumentText, extractPdfImages, splitIntoChunks } from './prep/docParser.js';
 import { transcribeAudioBuffer } from './stt/whisperClient.js';
 import { synthesizeSpeech } from './tts/ttsClient.js';
 import type {
@@ -808,12 +809,17 @@ app.post('/api/campaigns/:id/prep/documents', upload.single('file'), async (req,
     let filename = 'appunti.txt';
     let mimeType = 'text/plain';
     let rawText = '';
+    let extractedImages: Awaited<ReturnType<typeof extractPdfImages>> = [];
 
     if (req.file) {
       filename = req.file.originalname || 'manuale.pdf';
       mimeType = req.file.mimetype || 'application/octet-stream';
       if (!title) title = path.basename(filename, path.extname(filename));
       rawText = await extractDocumentText(req.file.buffer, filename, mimeType);
+      const isPdf = path.extname(filename).toLowerCase() === '.pdf' || mimeType === 'application/pdf';
+      if (isPdf) {
+        extractedImages = await extractPdfImages(req.file.buffer, config.generatedDir);
+      }
     } else {
       rawText = String(req.body?.text ?? '').trim();
       if (!title) title = 'Appunti Campagna';
@@ -827,7 +833,7 @@ app.post('/api/campaigns/:id/prep/documents', upload.single('file'), async (req,
     const parsedChunks = splitIntoChunks(rawText, title);
     const created = createSourceDocument(
       campaignId,
-      { title, filename, mimeType, charCount: rawText.length },
+      { title, filename, mimeType, charCount: rawText.length, extractedImages },
       parsedChunks
     );
 
@@ -860,6 +866,7 @@ app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
   const campaignId = Number(req.params.id);
   let title = String(req.body?.title ?? 'Estratto');
   let text = String(req.body?.text ?? '');
+  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
 
   if (req.body?.chunkId) {
     const chunk = getSourceChunkById(Number(req.body.chunkId));
@@ -868,7 +875,7 @@ app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
       return;
     }
     title = chunk.chapterTitle;
-    text = chunk.content;
+    text = chunk.translatedContent || chunk.content;
   }
 
   if (!text.trim()) {
@@ -877,11 +884,69 @@ app.post('/api/campaigns/:id/prep/extract', async (req, res) => {
   }
 
   try {
-    const bundle = await extractPrepBundle(campaignId, title, text);
+    const bundle = await extractPrepBundle(campaignId, title, text, targetLanguage);
     res.json({ bundle });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore estrazione AI' });
   }
+});
+
+app.post('/api/prep/chunks/:chunkId/translate', async (req, res) => {
+  const chunkId = Number(req.params.chunkId);
+  const chunk = getSourceChunkById(chunkId);
+  if (!chunk) {
+    res.status(404).json({ error: 'Capitolo non trovato' });
+    return;
+  }
+  const targetLanguage = String(req.body?.targetLanguage ?? 'Italiano').trim() || 'Italiano';
+
+  try {
+    const result = await translateSourceChunk(chunk.chapterTitle, chunk.content, targetLanguage);
+    let updated = chunk;
+    if (!result.usedFallback) {
+      updated = updateSourceChunkTranslation(chunkId, result.translatedText, targetLanguage) ?? chunk;
+      void (async () => {
+        const emb = await embedText(`${result.translatedTitle}\n${result.translatedText.slice(0, 1200)}`);
+        if (emb) updateSourceChunkEmbedding(chunkId, emb);
+      })();
+      io.to(`campaign:${chunk.campaignId}:dm`).emit('state:invalidate', { campaignId: chunk.campaignId });
+    }
+    res.json({ chunk: updated, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore traduzione capitolo' });
+  }
+});
+
+app.post('/api/locations/:id/assign-image', (req, res) => {
+  const locId = Number(req.params.id);
+  const imageUrl = String(req.body?.imageUrl ?? '').trim();
+  const target = req.body?.target === 'scene' ? 'scene' : 'map';
+  if (!imageUrl.startsWith('/generated/') && !imageUrl.startsWith('/uploads/')) {
+    res.status(400).json({ error: 'imageUrl non valido' });
+    return;
+  }
+
+  const existing = updateLocationMap(locId, {});
+  if (!existing) {
+    res.status(404).json({ error: 'Luogo non trovato' });
+    return;
+  }
+
+  let updated = existing;
+  if (target === 'scene') {
+    setLocationImage(locId, imageUrl);
+    updated = updateLocationMap(locId, {}) ?? existing;
+    io.to(`campaign:${existing.campaignId}`).emit('stage:image_updated', {
+      locationId: locId,
+      imageUrl,
+      title: existing.name,
+    });
+  } else {
+    updated = updateLocationMap(locId, { mapImageUrl: imageUrl }) ?? existing;
+  }
+
+  io.to(`campaign:${existing.campaignId}`).emit('state:invalidate', { campaignId: existing.campaignId });
+  res.json({ location: updated });
 });
 
 app.post('/api/campaigns/:id/prep/commit', (req, res) => {

@@ -288,6 +288,13 @@ export interface TtsPlayEvent {
   mode: 'audio' | 'browser_speech';
 }
 
+export interface ExtractedDocImage {
+  url: string;
+  page: number;
+  width: number;
+  height: number;
+}
+
 export interface SourceDocument {
   id: number;
   campaignId: number;
@@ -296,6 +303,7 @@ export interface SourceDocument {
   mimeType: string;
   charCount: number;
   chunkCount: number;
+  extractedImages: ExtractedDocImage[];
   createdAt: string;
 }
 
@@ -306,6 +314,8 @@ export interface SourceChunk {
   chunkIndex: number;
   chapterTitle: string;
   content: string;
+  translatedContent?: string | null;
+  translatedLanguage?: string | null;
 }
 
 export interface CampaignMonster {

@@ -17,6 +17,7 @@ import type {
   ChatMessage,
   CombatEntry,
   EntityRelation,
+  ExtractedDocImage,
   Location,
   MapToken,
   Npc,
@@ -301,6 +302,9 @@ ensureColumn('locations', 'grid_rows', 'INTEGER NOT NULL DEFAULT 14');
 ensureColumn('locations', 'fog_enabled', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('locations', 'fog_revealed_json', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('map_tokens', 'ac', 'INTEGER NOT NULL DEFAULT 13');
+ensureColumn('source_documents', 'extracted_images_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('source_chunks', 'translated_content', 'TEXT');
+ensureColumn('source_chunks', 'translated_language', 'TEXT');
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -466,6 +470,7 @@ function mapSourceDocument(r: Row): SourceDocument {
     mimeType: String(r.mime_type),
     charCount: Number(r.char_count ?? 0),
     chunkCount: Number(r.chunk_count ?? 0),
+    extractedImages: parseJson<ExtractedDocImage[]>(r.extracted_images_json, []),
     createdAt: String(r.created_at),
   };
 }
@@ -478,6 +483,8 @@ function mapSourceChunk(r: Row): SourceChunk {
     chunkIndex: Number(r.chunk_index ?? 0),
     chapterTitle: String(r.chapter_title),
     content: String(r.content),
+    translatedContent: r.translated_content ? String(r.translated_content) : null,
+    translatedLanguage: r.translated_language ? String(r.translated_language) : null,
   };
 }
 
@@ -2098,15 +2105,29 @@ export function seedStarterPrepIfEmpty(campaignId: number): void {
 
 export function createSourceDocument(
   campaignId: number,
-  meta: { title: string; filename: string; mimeType: string; charCount: number },
+  meta: {
+    title: string;
+    filename: string;
+    mimeType: string;
+    charCount: number;
+    extractedImages?: ExtractedDocImage[];
+  },
   chunks: Array<{ chapterTitle: string; content: string; embedding?: number[] | null }>
 ): { document: SourceDocument; chunks: SourceChunk[] } {
   const res = db
     .prepare(
-      `INSERT INTO source_documents (campaign_id, title, filename, mime_type, char_count, chunk_count)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO source_documents (campaign_id, title, filename, mime_type, char_count, chunk_count, extracted_images_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(campaignId, meta.title.trim(), meta.filename, meta.mimeType, meta.charCount, chunks.length);
+    .run(
+      campaignId,
+      meta.title.trim(),
+      meta.filename,
+      meta.mimeType,
+      meta.charCount,
+      chunks.length,
+      JSON.stringify(meta.extractedImages ?? [])
+    );
   const docId = Number(res.lastInsertRowid);
 
   const ins = db.prepare(
@@ -2160,6 +2181,17 @@ export function updateSourceChunkEmbedding(chunkId: number, embedding: number[])
     JSON.stringify(embedding),
     chunkId
   );
+}
+
+export function updateSourceChunkTranslation(
+  chunkId: number,
+  translatedContent: string,
+  translatedLanguage: string
+): SourceChunk | null {
+  db.prepare(
+    'UPDATE source_chunks SET translated_content = ?, translated_language = ? WHERE id = ?'
+  ).run(translatedContent, translatedLanguage, chunkId);
+  return getSourceChunkById(chunkId);
 }
 
 export function deleteSourceDocument(docId: number): boolean {

@@ -6,8 +6,11 @@ import {
   FileText,
   Flame,
   Gift,
+  Image as ImageIcon,
+  Languages,
   Layers,
   Loader2,
+  Map as MapIcon,
   Play,
   Plus,
   Skull,
@@ -50,6 +53,10 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [targetLanguage, setTargetLanguage] = useState('Italiano');
+  const [showTranslated, setShowTranslated] = useState(true);
+  const [assignLocByImg, setAssignLocByImg] = useState<Record<number, number>>({});
   const [bundle, setBundle] = useState<PrepExtractionBundle | null>(null);
   const [committing, setCommitting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -114,9 +121,13 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
         body: form,
       });
       if (res.ok) {
-        const data = (await res.json()) as { document: { id: number; title: string; chunkCount: number } };
+        const data = (await res.json()) as {
+          document: { id: number; title: string; chunkCount: number; extractedImages?: unknown[] };
+        };
         setSelectedDocId(data.document.id);
-        setStatusMsg(`Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni).`);
+        const imgCount = data.document.extractedImages?.length ?? 0;
+        const imgNote = imgCount > 0 ? ` e ${imgCount} immagini/mappe dal PDF` : '';
+        setStatusMsg(`Caricato "${data.document.title}" (${data.document.chunkCount} capitoli/sezioni${imgNote}).`);
         onRefreshState();
       } else {
         setStatusMsg('Errore nel caricamento del file.');
@@ -160,7 +171,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
       const res = await fetch(`/api/campaigns/${campaignId}/prep/extract`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chunkId: selectedChunkId }),
+        body: JSON.stringify({ chunkId: selectedChunkId, targetLanguage }),
       });
       if (res.ok) {
         const data = (await res.json()) as { bundle: PrepExtractionBundle };
@@ -172,6 +183,60 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
       setExtracting(false);
     }
   };
+
+  const handleTranslateChunk = async () => {
+    if (!selectedChunkId) return;
+    setTranslating(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/prep/chunks/${selectedChunkId}/translate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLanguage }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          chunk: SourceChunk;
+          usedFallback: boolean;
+        };
+        setChunks((prev) => prev.map((c) => (c.id === data.chunk.id ? data.chunk : c)));
+        setShowTranslated(true);
+        setStatusMsg(
+          data.usedFallback
+            ? `Ollama offline: traduzione completa in ${targetLanguage} non eseguita (testo originale mantenuto).`
+            : `Capitolo tradotto in ${targetLanguage} e indicizzato per il Co-DM.`
+        );
+      } else {
+        setStatusMsg('Errore durante la traduzione del capitolo.');
+      }
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleAssignExtractedImage = async (
+    imageUrl: string,
+    locId: number,
+    target: 'map' | 'scene'
+  ) => {
+    const res = await fetch(`/api/locations/${locId}/assign-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageUrl, target }),
+    });
+    if (res.ok) {
+      const locName = snapshot.locations.find((l) => l.id === locId)?.name ?? `Luogo #${locId}`;
+      setStatusMsg(
+        `Immagine PDF assegnata come ${target === 'map' ? 'Mappa Tattica' : 'Scena'} per "${locName}".`
+      );
+      onRefreshState();
+    } else {
+      setStatusMsg('Errore assegnazione immagine al luogo.');
+    }
+  };
+
+  const selectedDoc = snapshot.sourceDocuments.find((d) => d.id === selectedDocId) ?? null;
+  const selectedChunk = chunks.find((c) => c.id === selectedChunkId) ?? null;
 
   const handleCommitBundle = async () => {
     if (!bundle) return;
@@ -351,7 +416,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   </div>
 
                   {chunks.length > 0 && (
-                    <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
                       <select
                         value={selectedChunkId ?? ''}
                         onChange={(e) => setSelectedChunkId(Number(e.target.value))}
@@ -359,18 +424,69 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                       >
                         {chunks.map((ch) => (
                           <option key={ch.id} value={ch.id}>
-                            {ch.chapterTitle} ({ch.content.length} car.)
+                            {ch.chapterTitle} ({ch.content.length} car.){ch.translatedContent ? ` [${ch.translatedLanguage ?? 'Trad.'}]` : ''}
                           </option>
                         ))}
                       </select>
-                      <button
-                        onClick={() => void handleExtract()}
-                        disabled={extracting || !selectedChunkId}
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 py-2.5 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
-                      >
-                        {extracting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                        Analizza Capitolo con Qwen 27B
-                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] text-slate-400 shrink-0">Lingua output:</label>
+                        <select
+                          value={targetLanguage}
+                          onChange={(e) => setTargetLanguage(e.target.value)}
+                          className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5 text-slate-100"
+                        >
+                          <option value="Italiano">Italiano</option>
+                          <option value="English">English</option>
+                          <option value="Español">Español</option>
+                          <option value="Français">Français</option>
+                          <option value="Deutsch">Deutsch</option>
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          onClick={() => void handleTranslateChunk()}
+                          disabled={translating || extracting || !selectedChunkId}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 py-2.5 px-3 font-semibold text-sky-200 cursor-pointer disabled:opacity-50"
+                        >
+                          {translating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Languages className="h-3.5 w-3.5" />}
+                          Traduci Capitolo
+                        </button>
+                        <button
+                          onClick={() => void handleExtract()}
+                          disabled={extracting || translating || !selectedChunkId}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 py-2.5 px-3 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+                        >
+                          {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                          Analizza ({targetLanguage})
+                        </button>
+                      </div>
+
+                      {selectedChunk && (
+                        <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-slate-300">
+                              Anteprima Capitolo
+                              {selectedChunk.translatedContent ? ` (${showTranslated ? `Tradotto: ${selectedChunk.translatedLanguage}` : 'Originale'})` : ''}
+                            </span>
+                            {selectedChunk.translatedContent && (
+                              <button
+                                type="button"
+                                onClick={() => setShowTranslated((v) => !v)}
+                                className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-500/50 cursor-pointer"
+                              >
+                                {showTranslated ? 'Mostra Originale' : 'Mostra Tradotto'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-300 pr-1">
+                            {showTranslated && selectedChunk.translatedContent
+                              ? selectedChunk.translatedContent
+                              : selectedChunk.content}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -478,7 +594,83 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   <div className="grimoire-card rounded-xl p-10 text-center text-xs text-slate-400 space-y-2">
                     <BookOpen className="h-8 w-8 text-amber-400/70 mx-auto" />
                     <div className="font-semibold text-slate-200">Nessuna estrazione attiva</div>
-                    <p>Carica un PDF o testo Markdown a sinistra, seleziona un capitolo e clicca "Analizza Capitolo con Qwen 27B".</p>
+                    <p>Carica un PDF o testo Markdown a sinistra, seleziona un capitolo e clicca "Traduci Capitolo" o "Analizza".</p>
+                  </div>
+                )}
+
+                {selectedDoc && selectedDoc.extractedImages && selectedDoc.extractedImages.length > 0 && (
+                  <div className="grimoire-card rounded-xl p-4 space-y-3 mt-4 text-xs">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
+                        <MapIcon className="h-4 w-4" />
+                        Mappe &amp; Immagini dal PDF ({selectedDoc.extractedImages.length})
+                      </h3>
+                      <span className="text-[11px] text-slate-400">Assegna direttamente a un luogo</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {selectedDoc.extractedImages.map((img, idx) => {
+                        const chosenLocId =
+                          assignLocByImg[idx] ?? snapshot.locations[0]?.id ?? 0;
+                        return (
+                          <div
+                            key={`${img.url}-${idx}`}
+                            className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-2"
+                          >
+                            <img
+                              src={img.url}
+                              alt={`PDF p.${img.page}`}
+                              className="w-full h-36 object-contain rounded bg-black/50 border border-slate-800"
+                            />
+                            <div className="flex items-center justify-between text-[10px] text-slate-400">
+                              <span>Pagina {img.page}</span>
+                              <span>{img.width}×{img.height}</span>
+                            </div>
+                            {snapshot.locations.length > 0 && (
+                              <div className="space-y-1.5">
+                                <select
+                                  value={chosenLocId}
+                                  onChange={(e) =>
+                                    setAssignLocByImg((prev) => ({
+                                      ...prev,
+                                      [idx]: Number(e.target.value),
+                                    }))
+                                  }
+                                  className="w-full rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-slate-200"
+                                >
+                                  {snapshot.locations.map((loc) => (
+                                    <option key={loc.id} value={loc.id}>
+                                      {loc.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleAssignExtractedImage(img.url, chosenLocId, 'map')
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 px-2 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
+                                  >
+                                    <MapIcon className="h-3 w-3" />
+                                    Usa come Mappa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleAssignExtractedImage(img.url, chosenLocId, 'scene')
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded bg-sky-500/20 border border-sky-500/40 hover:bg-sky-500/30 px-2 py-1 text-[11px] font-semibold text-sky-200 cursor-pointer"
+                                  >
+                                    <ImageIcon className="h-3 w-3" />
+                                    Usa come Scena
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

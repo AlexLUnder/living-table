@@ -57,7 +57,9 @@ export async function buildCampaignContext(campaignId: number, queryHint = ''): 
       const score = (txt: string) =>
         terms.reduce((acc, t) => acc + (txt.toLowerCase().includes(t) ? 1 : 0), 0);
       topEvents = [...allEvents].sort((a, b) => score(b.summary) - score(a.summary)).slice(0, 5);
-      topChunks = [...allChunks].sort((a, b) => score(b.content) - score(a.content)).slice(0, 2);
+      topChunks = [...allChunks]
+        .sort((a, b) => score(b.translatedContent || b.content) - score(a.translatedContent || a.content))
+        .slice(0, 2);
     }
   }
 
@@ -107,7 +109,9 @@ export async function buildCampaignContext(campaignId: number, queryHint = ''): 
     sacredRails: snap.sacredRails.filter((r) => r.enabled).map((r) => r.ruleText),
     correlazioniChiave: snap.entityRelations.slice(0, 8).map((r) => `${r.sourceName} <-> ${r.targetName} (${r.relationType}): ${r.description}`),
     bestiarioCampagna: snap.campaignMonsters.slice(0, 6).map((m) => `${m.name} (HP ${m.hp}, CA ${m.ac}, ${m.attacks})`),
-    estrattiManualeRilevanti: topChunks.map((c) => `[${c.chapterTitle}] ${c.content.slice(0, 550)}`),
+    estrattiManualeRilevanti: topChunks.map(
+      (c) => `[${c.chapterTitle}] ${(c.translatedContent || c.content).slice(0, 550)}`
+    ),
     memoriaCanonicaRilevante: topEvents.map((e) => e.summary),
     ultimiMessaggi: snap.messages.slice(-8).map((m) => `${m.senderName} (${m.source}): ${m.content}`),
   };

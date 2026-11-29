@@ -117,15 +117,24 @@ async function generateViaMock(req: VisualGenRequest, id: string): Promise<strin
   return `/generated/${filename}`;
 }
 
+function buildVisualPrompt(req: VisualGenRequest): string {
+  if (req.kind === 'map') {
+    return `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion. ${req.prompt}`;
+  }
+  return req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ${req.prompt}` : req.prompt;
+}
+
+function getVisualDimensions(req: VisualGenRequest): { width: number; height: number } {
+  if (req.kind === 'portrait') return { width: 768, height: 768 };
+  if (req.kind === 'map') return { width: 1280, height: 768 };
+  return { width: 1280, height: 720 };
+}
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
-  const fullPrompt =
-    req.kind === 'map'
-      ? `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion. ${req.prompt}`
-      : req.stylePrompt.trim()
-        ? `${req.stylePrompt.trim()}. ${req.prompt}`
-        : req.prompt;
+  const fullPrompt = buildVisualPrompt(req);
+  const { width, height } = getVisualDimensions(req);
   try {
     const res = await fetch(`${config.gpuNodeFluxHttpUrl}/generate`, {
       method: 'POST',
@@ -134,8 +143,8 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
         prompt: fullPrompt,
         lora_name: req.loraName.trim() ? req.loraName.trim() : null,
         reference_images: req.referencePaths ?? [],
-        width: req.kind === 'portrait' ? 768 : 1280,
-        height: req.kind === 'portrait' ? 768 : req.kind === 'map' ? 768 : 720,
+        width,
+        height,
       }),
       signal: controller.signal,
     });
@@ -161,12 +170,13 @@ async function generateViaSsh(req: VisualGenRequest, id: string): Promise<string
   const reqFile = path.join(tmpDir, 'richieste.json');
   const remoteTarget = `${config.gpuNodeSshUser}@${config.gpuNodeSshHost}`;
 
+  const { width, height } = getVisualDimensions(req);
   const payload = {
     job_id: id,
-    prompt: `${req.stylePrompt}. ${req.prompt}`,
+    prompt: buildVisualPrompt(req),
     lora_name: req.loraName,
-    width: req.kind === 'portrait' ? 768 : 1280,
-    height: req.kind === 'portrait' ? 768 : 720,
+    width,
+    height,
     references: req.referencePaths ?? [],
   };
   fs.writeFileSync(reqFile, JSON.stringify(payload, null, 2), 'utf-8');

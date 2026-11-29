@@ -65,39 +65,42 @@ function fallbackExtraction(chapterTitle: string, text: string): PrepExtractionB
 export async function extractPrepBundle(
   campaignId: number,
   chapterTitle: string,
-  text: string
+  text: string,
+  targetLanguage = 'Italiano'
 ): Promise<PrepExtractionBundle> {
   const snap = getCampaignSnapshot(campaignId, 'dm');
   const existingChars = snap?.characters.map((c) => c.name).join(', ') ?? '';
   const existingNpcs = snap?.npcs.map((n) => n.name).join(', ') ?? '';
 
   const systemPrompt = `Sei l'Assistente di Preparazione Campagna per un Dungeon Master di D&D 5e.
-Analizza l'estratto di libro/avventura/appunti fornito e trasforma il materiale in entità strutturate pronte per il gioco in italiano.
+Il testo sorgente del manuale/avventura può essere in QUALSIASI lingua (inglese, francese, spagnolo, tedesco, italiano, ecc.).
+Analizza l'estratto fornito, TRADUCI e ADATTA integralmente TUTTI i contenuti estratti nella lingua di destinazione: "${targetLanguage}" (descrizioni, ruoli, obiettivi, segreti, capacità speciali, note tattiche, titoli e riassunti di scaletta).
+Mantieni accurate le meccaniche e le formule di dado D&D 5e (HP, CA/AC, CR, 1d8+3, ecc.).
 PG già in campagna: ${existingChars || 'nessuno'}
 NPC già in campagna: ${existingNpcs || 'nessuno'}
 
 Rispondi SOLO in JSON valido con esattamente queste chiavi:
 {
   "locations": [
-    { "name": "Nome luogo", "description": "Descrizione evocativa (2 frasi)", "mood": "calm|tavern|mystery|tension|combat|boss|sad", "ambience": "none|rain|fireplace|forest_night|dungeon_drips|crowd|wind" }
+    { "name": "Nome luogo in ${targetLanguage}", "description": "Descrizione evocativa (2 frasi) in ${targetLanguage}", "mood": "calm|tavern|mystery|tension|combat|boss|sad", "ambience": "none|rain|fireplace|forest_night|dungeon_drips|crowd|wind" }
   ],
   "npcs": [
-    { "name": "Nome NPC", "role": "Ruolo", "personality": "Tratti", "goals": "Obiettivo", "secrets": "Segreto solo DM" }
+    { "name": "Nome NPC", "role": "Ruolo in ${targetLanguage}", "personality": "Tratti in ${targetLanguage}", "goals": "Obiettivo in ${targetLanguage}", "secrets": "Segreto solo DM in ${targetLanguage}" }
   ],
   "relations": [
-    { "sourceName": "Nome A", "targetName": "Nome B", "relationType": "alleato|rivale|segreto|famiglia|debito|nemico|fazione", "description": "Legame", "secretDm": true }
+    { "sourceName": "Nome A", "targetName": "Nome B", "relationType": "alleato|rivale|segreto|famiglia|debito|nemico|fazione", "description": "Legame in ${targetLanguage}", "secretDm": true }
   ],
   "monsters": [
-    { "name": "Nome Creatura", "cr": "1|2|...", "hp": 26, "ac": 14, "sizeCells": 1, "attacks": "Attacco +5 (1d8+3)", "abilities": "Capacità speciali", "notes": "Tattica" }
+    { "name": "Nome Creatura in ${targetLanguage}", "cr": "1|2|...", "hp": 26, "ac": 14, "sizeCells": 1, "attacks": "Attacco +5 (1d8+3)", "abilities": "Capacità speciali in ${targetLanguage}", "notes": "Tattica in ${targetLanguage}" }
   ],
   "items": [
-    { "name": "Nome Oggetto/Indizio", "itemType": "arma|armatura|pozione|oggetto_magico|indizio|tesoro", "rarity": "Comune|Non Comune|Raro|Unico", "description": "Descrizione pubblica", "dmSecret": "Nota segreta DM" }
+    { "name": "Nome Oggetto/Indizio in ${targetLanguage}", "itemType": "arma|armatura|pozione|oggetto_magico|indizio|tesoro", "rarity": "Comune|Non Comune|Raro|Unico", "description": "Descrizione pubblica in ${targetLanguage}", "dmSecret": "Nota segreta DM in ${targetLanguage}" }
   ],
   "plotThreads": [
-    { "title": "Titolo filo narrativo", "description": "Cosa può accadere", "urgency": 3 }
+    { "title": "Titolo filo narrativo in ${targetLanguage}", "description": "Cosa può accadere in ${targetLanguage}", "urgency": 3 }
   ],
   "sessionBeats": [
-    { "title": "Titolo scena scaletta", "summary": "Cosa succede in questa scena", "locationName": "Nome luogo collegato", "monsterNames": ["Nome Creatura"], "itemNames": ["Nome Oggetto/Indizio"], "dmNotes": "Consigli per il DM" }
+    { "title": "Titolo scena scaletta in ${targetLanguage}", "summary": "Cosa succede in questa scena in ${targetLanguage}", "locationName": "Nome luogo collegato", "monsterNames": ["Nome Creatura"], "itemNames": ["Nome Oggetto/Indizio"], "dmNotes": "Consigli per il DM in ${targetLanguage}" }
   ]
 }
 Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (max 4 elementi per lista).`;
@@ -107,7 +110,7 @@ Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (m
       chatJson<PrepExtractionBundle>(
         'heavy',
         systemPrompt,
-        `TITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`
+        `LINGUA TARGET: ${targetLanguage}\nTITOLO CAPITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`
       )
     );
     const d = res.data;
@@ -125,5 +128,41 @@ Estrai solo ciò che è realmente presente o chiaramente deducibile dal testo (m
       console.warn('[PrepExtractor] Fallback locale:', err);
     }
     return fallbackExtraction(chapterTitle, text);
+  }
+}
+
+export async function translateSourceChunk(
+  chapterTitle: string,
+  text: string,
+  targetLanguage = 'Italiano'
+): Promise<{ translatedTitle: string; translatedText: string; usedFallback: boolean }> {
+  const systemPrompt = `Sei un traduttore esperto di manuali e avventure di Giochi di Ruolo (D&D 5e).
+Traduci integralmente e fedelmente il titolo e il testo del capitolo fornito nella lingua: "${targetLanguage}".
+Preserva la struttura in paragrafi/elenchi, i box descrittivi e lascia accurate tutte le statistiche di gioco (CA/AC, HP, tiri salvezza, formule 1d8+3, CD/DC).
+Rispondi SOLO in JSON valido con esattamente queste chiavi:
+{
+  "translatedTitle": "Titolo tradotto",
+  "translatedText": "Testo completo tradotto con eventuali a capo"
+}`;
+
+  try {
+    const res = await gpuArbiter.runHeavyLlm(() =>
+      chatJson<{ translatedTitle?: string; translatedText?: string }>(
+        'heavy',
+        systemPrompt,
+        `LINGUA DI DESTINAZIONE: ${targetLanguage}\nTITOLO: ${chapterTitle}\n\nTESTO:\n${text.slice(0, 6500)}`
+      )
+    );
+    const translatedTitle = String(res.data.translatedTitle ?? '').trim() || chapterTitle;
+    const translatedText = String(res.data.translatedText ?? '').trim();
+    if (!translatedText) {
+      return { translatedTitle: chapterTitle, translatedText: text, usedFallback: true };
+    }
+    return { translatedTitle, translatedText, usedFallback: false };
+  } catch (err) {
+    if (!(err instanceof OllamaOfflineError)) {
+      console.warn('[PrepTranslator] Fallback locale:', err);
+    }
+    return { translatedTitle: chapterTitle, translatedText: text, usedFallback: true };
   }
 }

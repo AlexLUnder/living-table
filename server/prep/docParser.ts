@@ -1,5 +1,52 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import { extractText } from 'unpdf';
+import { extractImages, extractText, getDocumentProxy } from 'unpdf';
+import type { ExtractedDocImage } from '../types.js';
+
+export async function extractPdfImages(
+  buffer: Buffer,
+  generatedDir: string
+): Promise<ExtractedDocImage[]> {
+  const results: ExtractedDocImage[] = [];
+  let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | null = null;
+  try {
+    fs.mkdirSync(generatedDir, { recursive: true });
+    pdf = await getDocumentProxy(new Uint8Array(buffer));
+    const maxPages = Math.min(pdf.numPages, 30);
+    const seen = new Set<string>();
+
+    for (let page = 1; page <= maxPages && results.length < 16; page++) {
+      const imgs = await extractImages(pdf, page, { format: 'png' });
+      for (const img of imgs) {
+        if (results.length >= 16) break;
+        if (img.width < 260 || img.height < 200 || img.data.byteLength <= 2000) continue;
+        const dedupKey = img.key ?? `${img.width}x${img.height}:${img.data.byteLength}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        const filename = `pdf_${Date.now()}_${page}_${crypto.randomBytes(2).toString('hex')}.png`;
+        const outPath = path.join(generatedDir, filename);
+        fs.writeFileSync(outPath, Buffer.from(img.data));
+        results.push({
+          url: `/generated/${filename}`,
+          page,
+          width: img.width,
+          height: img.height,
+        });
+      }
+    }
+    return results;
+  } catch (err) {
+    console.warn('[DocParser] Estrazione immagini PDF saltata:', err);
+    return results;
+  } finally {
+    const maybeDestroyable = pdf as unknown as { destroy?: () => Promise<void> } | null;
+    if (maybeDestroyable && typeof maybeDestroyable.destroy === 'function') {
+      await maybeDestroyable.destroy().catch(() => undefined);
+    }
+  }
+}
 
 export async function extractDocumentText(
   buffer: Buffer,
