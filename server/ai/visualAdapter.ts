@@ -19,14 +19,6 @@ export interface VisualGenRequest {
   kind: 'scene' | 'blind_drop' | 'portrait' | 'map';
 }
 
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 function moodPalette(mood: AudioMusic, kind: VisualGenRequest['kind']): [string, string, string] {
   if (kind === 'blind_drop') return ['#2a080c', '#7f1d1d', '#f59e0b'];
   switch (mood) {
@@ -48,9 +40,6 @@ function moodPalette(mood: AudioMusic, kind: VisualGenRequest['kind']): [string,
 
 function createAtmosphericSvg(req: VisualGenRequest): string {
   const [c1, c2, accent] = moodPalette(req.mood, req.kind);
-  const title = escapeXml(req.locationName || req.campaignTitle);
-  const subtitle = escapeXml(req.prompt.slice(0, 115) + (req.prompt.length > 115 ? '...' : ''));
-  const badge = req.kind === 'blind_drop' ? 'EVENTO IMPREVISTO' : req.kind.toUpperCase();
 
   if (req.kind === 'map') {
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 768" width="1280" height="768">
@@ -61,7 +50,6 @@ function createAtmosphericSvg(req: VisualGenRequest): string {
   <rect x="790" y="360" width="360" height="300" fill="#24201b" stroke="#57483a" stroke-width="6" />
   <circle cx="640" cy="490" r="56" fill="#3a2f26" stroke="${accent}" stroke-opacity="0.45" stroke-width="3" />
   <rect x="520" y="130" width="240" height="65" rx="8" fill="#4b3624" />
-  <text x="640" y="42" text-anchor="middle" font-family="Georgia, serif" font-size="18" fill="${accent}">${title} (Mappa Tattica)</text>
 </svg>`;
   }
 
@@ -76,7 +64,6 @@ function createAtmosphericSvg(req: VisualGenRequest): string {
   <rect width="768" height="768" fill="url(#pglow)" />
   <circle cx="384" cy="295" r="115" fill="#1e293b" stroke="${accent}" stroke-width="4" />
   <path d="M185,768 C195,510 573,510 583,768 Z" fill="#0f172a" stroke="${accent}" stroke-width="3" />
-  <text x="384" y="705" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="bold" fill="#f8fafc">${title}</text>
 </svg>`;
   }
 
@@ -103,10 +90,6 @@ function createAtmosphericSvg(req: VisualGenRequest): string {
     <circle cx="640" cy="240" r="115" stroke-dasharray="6 10" />
     <circle cx="640" cy="240" r="165" stroke-dasharray="2 14" />
   </g>
-  <rect x="44" y="40" rx="6" width="190" height="28" fill="#090b10" fill-opacity="0.75" stroke="${accent}" stroke-opacity="0.45" />
-  <text x="139" y="59" text-anchor="middle" font-family="Georgia, serif" font-size="12" letter-spacing="2" fill="${accent}">${escapeXml(badge)}</text>
-  <text x="640" y="625" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="bold" fill="#f8fafc">${title}</text>
-  <text x="640" y="662" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15" fill="#cbd5e1" opacity="0.85">${subtitle}</text>
 </svg>`;
 }
 
@@ -117,11 +100,12 @@ async function generateViaMock(req: VisualGenRequest, id: string): Promise<strin
   return `/generated/${filename}`;
 }
 
-function buildVisualPrompt(req: VisualGenRequest): string {
+export function buildVisualPrompt(req: VisualGenRequest): string {
   if (req.kind === 'map') {
-    return `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion. ${req.prompt}`;
+    return `top-down 2D RPG battlemap, orthographic overhead view, clear walkable stone and wood floor plan, no perspective distortion, clean environmental art, strictly no text, no labels, no titles, no room numbers, no letters, no compass rose text, no grid numbers, no captions, no watermark, no UI. ${req.prompt}`;
   }
-  return req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ${req.prompt}` : req.prompt;
+  const base = req.stylePrompt.trim() ? `${req.stylePrompt.trim()}. ${req.prompt}` : req.prompt;
+  return `${base}. Pure visual artwork, strictly no text, no letters, no words, no titles, no captions, no signs, no logos, no watermark, no UI.`;
 }
 
 function getVisualDimensions(req: VisualGenRequest): { width: number; height: number } {

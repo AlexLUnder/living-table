@@ -376,7 +376,7 @@ app.post('/api/campaigns/:id/visuals/map', async (req, res) => {
     return;
   }
   const customPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-  const prompt = customPrompt || `${loc.name}. ${loc.description}`;
+  const prompt = customPrompt || loc.description?.trim() || loc.name;
 
   try {
     const mapImageUrl = await gpuArbiter.runFluxJob(() =>
@@ -493,7 +493,7 @@ app.post('/api/campaigns/:id/visuals/generate', async (req, res) => {
   const customPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const prompt =
     customPrompt ||
-    (activeLoc ? `${activeLoc.name}. ${activeLoc.description}` : `${camp.title}. ${camp.setting}`);
+    (activeLoc ? activeLoc.description?.trim() || activeLoc.name : camp.setting?.trim() || camp.title);
 
   try {
     const imageUrl = await gpuArbiter.runFluxJob(() =>
@@ -1109,22 +1109,6 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
         io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
       }
 
-      if (doc.extractedImages.length > 0 && allCreatedLocIds.length > 0) {
-        const snapNow = getCampaignSnapshot(campaignId, 'dm');
-        const createdSet = new Set(allCreatedLocIds);
-        const targetLocs =
-          snapNow?.locations.filter((l) => createdSet.has(l.id) && !l.mapImageUrl) ?? [];
-        const pairCount = Math.min(targetLocs.length, doc.extractedImages.length);
-        for (let k = 0; k < pairCount; k++) {
-          updateLocationMap(targetLocs[k].id, { mapImageUrl: doc.extractedImages[k].url });
-          state.totals.pdfMapsAssigned += 1;
-        }
-        if (pairCount > 0) {
-          emitAutoProgress(campaignId, state);
-          io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
-        }
-      }
-
       if (autoGenerateVisuals) {
         const snapVis = getCampaignSnapshot(campaignId, 'dm');
         if (snapVis) {
@@ -1147,7 +1131,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
                       campaignTitle: snapVis.campaign.title,
                       stylePrompt: snapVis.campaign.stylePrompt,
                       loraName: '',
-                      prompt: `${loc.name}. ${loc.description}`,
+                      prompt: loc.description?.trim() || loc.name,
                       locationName: loc.name,
                       mood: loc.mood,
                       kind: 'map',
@@ -1166,7 +1150,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
                       campaignTitle: snapVis.campaign.title,
                       stylePrompt: snapVis.campaign.stylePrompt,
                       loraName: snapVis.campaign.loraName,
-                      prompt: `${loc.name}. ${loc.description}`,
+                      prompt: loc.description?.trim() || loc.name,
                       locationName: loc.name,
                       mood: loc.mood,
                       kind: 'scene',
@@ -1402,7 +1386,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               campaignTitle: snap.campaign.title,
               stylePrompt: snap.campaign.stylePrompt,
               loraName: snap.campaign.loraName,
-              prompt: `${loc.name}. ${loc.description}`,
+              prompt: loc.description?.trim() || loc.name,
               locationName: loc.name,
               mood: loc.mood,
               kind: 'scene',
@@ -1424,7 +1408,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', async (req, res) => {
               campaignTitle: snap.campaign.title,
               stylePrompt: snap.campaign.stylePrompt,
               loraName: '',
-              prompt: `${loc.name}. ${loc.description}`,
+              prompt: loc.description?.trim() || loc.name,
               locationName: loc.name,
               mood: loc.mood,
               kind: 'map',

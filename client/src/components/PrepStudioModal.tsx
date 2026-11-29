@@ -625,7 +625,7 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                   </div>
 
                   {activeProgress && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
                       {[
                         { label: 'Luoghi', val: activeProgress.totals.locations },
                         { label: 'PNG', val: activeProgress.totals.npcs },
@@ -633,7 +633,6 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                         { label: 'Mostri', val: activeProgress.totals.monsters },
                         { label: 'Oggetti', val: activeProgress.totals.items },
                         { label: 'Scene', val: activeProgress.totals.sessionBeats },
-                        { label: 'Mappe PDF', val: activeProgress.totals.pdfMapsAssigned },
                         { label: 'FLUX', val: activeProgress.totals.visualsGenerated },
                       ].map((stat) => (
                         <div
@@ -1031,9 +1030,9 @@ export const PrepStudioModal: React.FC<PrepStudioModalProps> = ({
                     <div className="flex items-center justify-between">
                       <h3 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
                         <MapIcon className="h-4 w-4" />
-                        Mappe &amp; Immagini dal PDF ({selectedDoc.extractedImages.length})
+                        Immagini estratte dal PDF (assegnazione manuale) ({selectedDoc.extractedImages.length})
                       </h3>
-                      <span className="text-[11px] text-slate-400">Assegna direttamente a un luogo</span>
+                      <span className="text-[11px] text-slate-400">Usa solo se desideri applicarla a un luogo</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {selectedDoc.extractedImages.map((img, idx) => {

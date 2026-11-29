@@ -9,6 +9,7 @@ type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
 async function extractPdfImagesFromProxy(
   pdf: PdfProxy,
   generatedDir: string,
+  pageTexts?: string[],
   maxPagesLimit = 25,
   maxImages = 16,
   timeBudgetMs = 15000
@@ -22,10 +23,32 @@ async function extractPdfImagesFromProxy(
   for (let page = 1; page <= maxPages && results.length < maxImages; page++) {
     if (Date.now() - startedAt > timeBudgetMs) break;
     try {
+      let pageArea = 612 * 792;
+      try {
+        const pdfPage = await pdf.getPage(page);
+        if (typeof (pdfPage as unknown as { getViewport?: (opts: { scale: number }) => { width: number; height: number } }).getViewport === 'function') {
+          const vp = (pdfPage as unknown as { getViewport: (opts: { scale: number }) => { width: number; height: number } }).getViewport({ scale: 1 });
+          pageArea = Math.max(1, vp.width * vp.height);
+        } else if (Array.isArray(pdfPage.view) && pdfPage.view.length === 4) {
+          pageArea = Math.max(1, Math.abs((pdfPage.view[2] - pdfPage.view[0]) * (pdfPage.view[3] - pdfPage.view[1])));
+        }
+      } catch {
+        // Fallback standard Letter area
+      }
+      const pageTextLen = (pageTexts?.[page - 1] ?? '').trim().length;
+
       const imgs = await extractImages(pdf, page, { format: 'png' });
       for (const img of imgs) {
         if (results.length >= maxImages) break;
         if (img.width < 260 || img.height < 200 || img.data.byteLength <= 2000) continue;
+        const ratio = img.width / Math.max(1, img.height);
+        if (ratio > 3.2 || ratio < 0.31) continue;
+
+        const imgArea = (img.bounds?.width ?? 0) * (img.bounds?.height ?? 0);
+        const coverage = pageArea > 0 ? imgArea / pageArea : 0;
+        // Scarta sfondi/pagine full-page di testo del libro (pergamene, pagine scansionate con OCR)
+        if (pageTextLen > 80 && coverage >= 0.72) continue;
+
         const dedupKey = img.key ?? `${img.width}x${img.height}:${img.data.byteLength}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
@@ -96,7 +119,7 @@ export async function parseDocumentFile(
       const text = pages.join('\n\n').replace(/\r\n/g, '\n').trim();
       let extractedImages: ExtractedDocImage[] = [];
       try {
-        extractedImages = await extractPdfImagesFromProxy(pdf, generatedDir);
+        extractedImages = await extractPdfImagesFromProxy(pdf, generatedDir, pages);
       } catch (imgErr) {
         console.warn('[DocParser] Estrazione immagini PDF saltata:', imgErr);
       }
