@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronRight, Eye, EyeOff, Flag, Plus, Shield, Swords } from 'lucide-react';
 import type { CombatEntry, Role } from '../types';
+import { useI18n } from '../i18n';
 
 interface CombatRibbonProps {
   role: Role;
@@ -22,6 +23,7 @@ interface CombatRibbonProps {
   ) => void;
 }
 
+// Stored values (sent to the server): keep in Italian; display via combat.condition.<lowercased>.
 const CONDITIONS = ['Prono', 'Avvelenato', 'Concentrazione', 'Stordito', 'Accecato', 'Spaventato'];
 
 export const CombatRibbon: React.FC<CombatRibbonProps> = ({
@@ -34,9 +36,10 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
   onAddReinforcement,
   onUpdateEntry,
 }) => {
+  const { t, tOr } = useI18n();
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [reinfName, setReinfName] = useState('Rinforzo');
+  const [reinfName, setReinfName] = useState(() => t('combat.reinforcement'));
   const [reinfHp, setReinfHp] = useState(22);
   const [reinfAc, setReinfAc] = useState(14);
   const [reinfInit, setReinfInit] = useState('');
@@ -51,8 +54,8 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
         <div className="shrink-0 flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-1.5">
           <Swords className="h-4 w-4 text-rose-400" />
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-rose-300 font-semibold">Combattimento</div>
-            <div className="font-display text-xs font-bold text-slate-100">Round {round}</div>
+            <div className="text-[10px] uppercase tracking-wider text-rose-300 font-semibold">{t('combat.combat')}</div>
+            <div className="font-display text-xs font-bold text-slate-100">{t('combat.round', { round })}</div>
           </div>
         </div>
 
@@ -89,16 +92,16 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
 
                 <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
                   <span className="inline-flex items-center gap-1">
-                    <Shield className="h-2.5 w-2.5 text-sky-400" /> CA {entry.ac}
+                    <Shield className="h-2.5 w-2.5 text-sky-400" /> {t('combat.acValue', { ac: entry.ac })}
                   </span>
                   <span className="font-mono-num text-emerald-400">
                     {role === 'dm' || entry.isPlayer
                       ? `${entry.hp}/${entry.maxHp}`
                       : hpPct > 50
-                        ? 'Illeso'
+                        ? t('combat.statusUnhurt')
                         : hpPct > 20
-                          ? 'Ferito'
-                          : 'Critico'}
+                          ? t('combat.statusWounded')
+                          : t('combat.statusCritical')}
                   </span>
                 </div>
 
@@ -118,7 +121,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
                         key={c}
                         className="rounded bg-purple-500/20 border border-purple-500/35 px-1 text-[9px] text-purple-200"
                       >
-                        {c}
+                        {tOr(`combat.condition.${c.toLowerCase()}`, c)}
                       </span>
                     ))}
                   </div>
@@ -127,7 +130,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
                 {role === 'dm' && isOpen && (
                   <div className="mt-2 pt-2 border-t border-slate-800 space-y-1.5 text-[10px]">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-slate-400">Iniz:</span>
+                      <span className="text-slate-400">{t('combat.initiativeShort')}</span>
                       <input
                         type="number"
                         defaultValue={entry.initiative}
@@ -142,13 +145,13 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
                       <button
                         onClick={() => onUpdateEntry(entry.id, { hiddenFromPlayers: !entry.hiddenFromPlayers })}
                         className="rounded bg-slate-800 p-1 text-slate-300 cursor-pointer"
-                        title="Mostra/Nascondi"
+                        title={t('combat.toggleHidden')}
                       >
                         {entry.hiddenFromPlayers ? <EyeOff className="h-3 w-3 text-rose-400" /> : <Eye className="h-3 w-3" />}
                       </button>
                     </div>
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-slate-400">HP:</span>
+                      <span className="text-slate-400">{t('combat.hpShort')}</span>
                       <div className="flex gap-1">
                         {[-5, -1, 1, 5].map((d) => (
                           <button
@@ -181,7 +184,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
                                 : 'border-slate-800 bg-slate-900 text-slate-400'
                             }`}
                           >
-                            {cond}
+                            {tOr(`combat.condition.${cond.toLowerCase()}`, cond)}
                           </button>
                         );
                       })}
@@ -199,22 +202,22 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
             <button
               onClick={() => setShowAddForm((v) => !v)}
               className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-950/35 hover:bg-rose-900/40 px-2.5 py-2 text-xs font-semibold text-rose-200 cursor-pointer"
-              title="Aggiungi rinforzo a scontro in corso"
+              title={t('combat.addReinforcementTitle')}
             >
-              <Plus className="h-3.5 w-3.5" /> Rinforzo
+              <Plus className="h-3.5 w-3.5" /> {t('combat.reinforcement')}
             </button>
             <button
               onClick={onNextTurn}
               className="inline-flex items-center gap-1 rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 shadow cursor-pointer"
             >
-              Turno <ChevronRight className="h-3.5 w-3.5" />
+              {t('combat.nextTurn')} <ChevronRight className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={onEndCombat}
               className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 hover:border-rose-500/60 hover:text-rose-300 px-2.5 py-2 text-xs text-slate-300 cursor-pointer"
-              title="Termina combattimento"
+              title={t('combat.endCombatTitle')}
             >
-              <Flag className="h-3.5 w-3.5" /> Fine
+              <Flag className="h-3.5 w-3.5" /> {t('combat.endCombat')}
             </button>
           </div>
         )}
@@ -225,11 +228,11 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
           <input
             value={reinfName}
             onChange={(e) => setReinfName(e.target.value)}
-            placeholder="Nome rinforzo..."
+            placeholder={t('combat.reinforcementNamePlaceholder')}
             className="w-36 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
           />
           <label className="flex items-center gap-1 text-slate-400">
-            HP
+            {t('combat.hpLabel')}
             <input
               type="number"
               value={reinfHp}
@@ -238,7 +241,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
             />
           </label>
           <label className="flex items-center gap-1 text-slate-400">
-            CA
+            {t('combat.acLabel')}
             <input
               type="number"
               value={reinfAc}
@@ -249,7 +252,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
           <input
             value={reinfInit}
             onChange={(e) => setReinfInit(e.target.value)}
-            placeholder="Iniz (auto)"
+            placeholder={t('combat.initiativeAutoPlaceholder')}
             className="w-24 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
           />
           <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
@@ -259,7 +262,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
               onChange={(e) => setReinfHidden(e.target.checked)}
               className="accent-rose-500"
             />
-            Nascosto
+            {t('combat.hidden')}
           </label>
           <button
             onClick={() => {
@@ -275,7 +278,7 @@ export const CombatRibbon: React.FC<CombatRibbonProps> = ({
             }}
             className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1 font-semibold text-white cursor-pointer"
           >
-            Inserisci in Iniziativa
+            {t('combat.addToInitiative')}
           </button>
         </div>
       )}

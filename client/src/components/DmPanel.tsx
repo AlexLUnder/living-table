@@ -19,6 +19,7 @@ import type {
   SacredRail,
   WhisperCard,
 } from '../types';
+import { useI18n } from '../i18n';
 
 interface DmPanelProps {
   tension: number;
@@ -59,6 +60,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
   onResolveProposal,
   onDismissAlert,
 }) => {
+  const { t, tOr } = useI18n();
   const [newRail, setNewRail] = useState('');
 
   const handleAddRail = (e: React.FormEvent) => {
@@ -70,22 +72,22 @@ export const DmPanel: React.FC<DmPanelProps> = ({
 
   const gpuNodeBadge =
     gpuNodeStatus === 'llm_busy'
-      ? { text: 'GPU node: Qwen 27B attivo', cls: 'text-amber-300 border-amber-500/40 bg-amber-500/10' }
+      ? { text: t('dmPanel.gpuNodeLlmBusy'), cls: 'text-amber-300 border-amber-500/40 bg-amber-500/10' }
       : gpuNodeStatus === 'flux_busy'
-        ? { text: 'GPU node: FLUX rendering', cls: 'text-purple-300 border-purple-500/40 bg-purple-500/10' }
+        ? { text: t('dmPanel.gpuNodeFluxBusy'), cls: 'text-purple-300 border-purple-500/40 bg-purple-500/10' }
         : gpuNodeStatus === 'queued'
-          ? { text: 'GPU node: In coda...', cls: 'text-sky-300 border-sky-500/40 bg-sky-500/10' }
+          ? { text: t('dmPanel.gpuNodeQueued'), cls: 'text-sky-300 border-sky-500/40 bg-sky-500/10' }
           : gpuNodeStatus === 'external_busy'
-            ? { text: 'GPU node: GPU occupata (altro processo)', cls: 'text-orange-300 border-orange-500/40 bg-orange-500/10' }
+            ? { text: t('dmPanel.gpuNodeExternalBusy'), cls: 'text-orange-300 border-orange-500/40 bg-orange-500/10' }
             : gpuNodeStatus === 'offline'
-              ? { text: 'GPU node: Offline (Fallback)', cls: 'text-slate-400 border-slate-700 bg-slate-800/60' }
-              : { text: 'GPU node 4090: Pronto', cls: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' };
+              ? { text: t('dmPanel.gpuNodeOffline'), cls: 'text-slate-400 border-slate-700 bg-slate-800/60' }
+              : { text: t('dmPanel.gpuNodeReady'), cls: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' };
 
   return (
     <aside className="grimoire-panel w-80 xl:w-96 shrink-0 flex flex-col border-l border-slate-800 overflow-y-auto">
       <div className="p-4 border-b border-slate-800/80 flex items-center justify-between">
         <div className="font-display flex items-center gap-2 font-bold text-sm text-amber-300">
-          <Sparkles className="h-4 w-4" /> AI Director
+          <Sparkles className="h-4 w-4" /> {t('dmPanel.aiDirector')}
         </div>
         <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${gpuNodeBadge.cls}`}>
           {gpuNodeBadge.text}
@@ -96,7 +98,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         {/* Tension & Blind Drop */}
         <section className="grimoire-card rounded-xl p-3.5 space-y-3">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-300 uppercase tracking-wider">Tension Meter</span>
+            <span className="font-semibold text-slate-300 uppercase tracking-wider">{t('dmPanel.tensionMeter')}</span>
             <span
               className={`font-mono-num font-bold ${
                 tension >= 75 ? 'text-rose-400' : tension >= 45 ? 'text-amber-400' : 'text-emerald-400'
@@ -126,16 +128,16 @@ export const DmPanel: React.FC<DmPanelProps> = ({
           >
             {loadingBlindDrop ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" /> Generazione imprevisto...
+                <Loader2 className="h-4 w-4 animate-spin" /> {t('dmPanel.generatingTwist')}
               </>
             ) : (
               <>
-                <Flame className="h-4 w-4" /> LANCIA BLIND DROP
+                <Flame className="h-4 w-4" /> {t('dmPanel.launchBlindDrop')}
               </>
             )}
           </button>
           <p className="text-[11px] text-slate-400 leading-snug">
-            Sorprende anche te! Genera un imprevisto ancorato ai fili aperti, nel rispetto dei Sacred Rails.
+            {t('dmPanel.blindDropHint')}
           </p>
         </section>
 
@@ -143,7 +145,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Whisper Cards (Privato DM)
+              {t('dmPanel.whisperCardsTitle')}
             </h3>
             <button
               onClick={onRefreshWhispers}
@@ -151,13 +153,13 @@ export const DmPanel: React.FC<DmPanelProps> = ({
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${loadingWhispers ? 'animate-spin' : ''}`} />
-              Rigenera
+              {t('dmPanel.regenerate')}
             </button>
           </div>
 
           {whispers.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-800 p-3 text-center text-xs text-slate-500">
-              Premi "Rigenera" per ottenere 3 spunti contestuali pronti.
+              {t('dmPanel.whispersEmpty')}
             </div>
           ) : (
             <div className="space-y-2">
@@ -174,12 +176,12 @@ export const DmPanel: React.FC<DmPanelProps> = ({
                       onClick={() => onPlayWhisper(w)}
                       className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
                     >
-                      <Zap className="h-3 w-3" /> Lancia
+                      <Zap className="h-3 w-3" /> {t('dmPanel.playWhisper')}
                     </button>
                   </div>
                   <div className="text-xs font-bold text-slate-100">{w.title}</div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">{w.description}</p>
-                  <p className="text-[10px] text-amber-300/85 italic">Nota DM: {w.dmNote}</p>
+                  <p className="text-[10px] text-amber-300/85 italic">{t('dmPanel.dmNote', { note: w.dmNote })}</p>
                 </div>
               ))}
             </div>
@@ -190,12 +192,12 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Proposte di Stato ({proposals.length})
+              {t('dmPanel.proposalsTitle', { count: proposals.length })}
             </h3>
           </div>
           {proposals.length === 0 ? (
             <p className="text-[11px] text-slate-500">
-              I fatti estratti da Gemma 4 appariranno qui per conferma 1-click.
+              {t('dmPanel.proposalsEmpty')}
             </p>
           ) : (
             <div className="space-y-2">
@@ -205,7 +207,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
                   className="rounded-xl border border-emerald-500/30 bg-emerald-950/15 p-2.5 space-y-2"
                 >
                   <div className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                    {p.type.replace('_', ' ')}
+                    {tOr(`dmPanel.proposalType.${p.type}`, p.type.replace('_', ' '))}
                   </div>
                   <div className="text-xs text-slate-100 font-medium">{p.title}</div>
                   <div className="flex gap-2">
@@ -219,13 +221,13 @@ export const DmPanel: React.FC<DmPanelProps> = ({
                       }
                       className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 py-1 text-[11px] font-semibold text-white cursor-pointer"
                     >
-                      <Check className="h-3 w-3" /> Conferma
+                      <Check className="h-3 w-3" /> {t('dmPanel.confirm')}
                     </button>
                     <button
                       onClick={() => onResolveProposal(p.id, 'reject')}
                       className="flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-300 cursor-pointer"
                     >
-                      <X className="h-3 w-3" /> Scarta
+                      <X className="h-3 w-3" /> {t('dmPanel.discard')}
                     </button>
                   </div>
                 </div>
@@ -238,7 +240,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         {coherenceAlerts.length > 0 && (
           <section className="space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5" /> Watchdog Coerenza PG
+              <AlertTriangle className="h-3.5 w-3.5" /> {t('dmPanel.coherenceWatchdog')}
             </h3>
             <div className="space-y-2">
               {coherenceAlerts.map((a) => (
@@ -266,7 +268,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         {/* Sacred Rails */}
         <section className="space-y-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-            <ShieldAlert className="h-3.5 w-3.5 text-sky-400" /> Sacred Rails (Vincoli)
+            <ShieldAlert className="h-3.5 w-3.5 text-sky-400" /> {t('dmPanel.sacredRailsTitle')}
           </h3>
           <div className="space-y-1.5">
             {sacredRails.map((r) => (
@@ -296,13 +298,13 @@ export const DmPanel: React.FC<DmPanelProps> = ({
             <input
               value={newRail}
               onChange={(e) => setNewRail(e.target.value)}
-              placeholder="Nuovo vincolo DM..."
+              placeholder={t('dmPanel.newRailPlaceholder')}
               className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
             <button
               type="submit"
               className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 text-slate-200 cursor-pointer"
-              title="Aggiungi Sacred Rail"
+              title={t('dmPanel.addRailTitle')}
             >
               <Plus className="h-4 w-4" />
             </button>
