@@ -58,8 +58,12 @@ import {
 import { withRandomSuffix } from './fileNames.js';
 import {
   EXIT_CONFIG,
+  LOCAL_HOSTNAMES,
   TEST_LAN_PEER_ENV,
   cidrOverlapsDockerRange,
+  hostnameOf,
+  inviteUrlKind,
+  isLoopbackAddress,
   isTrustedLanPeer,
   lanHostAllowed,
   lanHostnameAllowlist,
@@ -1050,14 +1054,16 @@ async function buildEntityVisualGenRequest(params: {
 // --- Limiti di frequenza per giocatori e TV (costi dei provider cloud) ---
 const portraitLimiter = new TokenBucketLimiter(config.ratePortraitsPerHour, 60 * 60 * 1000);
 const sttLimiter = new TokenBucketLimiter(config.rateSttChunksPer10Min, 10 * 60 * 1000);
+const characterLimiter = new TokenBucketLimiter(config.playerCharactersPerDay, 24 * 60 * 60 * 1000);
 
 /**
- * Chiavi del limite per una sessione non DM: il posto al tavolo (campagna, ruolo, personaggio), così
- * rientrare non azzera il conto; per le sessioni `lan` anche l'indirizzo del dispositivo, che sulla
- * rete di casa è quello reale (senza proxy), così cambiare personaggio non lo azzera.
+ * Chiavi del limite per una sessione non DM: campagna e ruolo (un conto condiviso da tutti i giocatori
+ * della campagna, uno per la TV), così né rientrare né cambiare o creare personaggi azzera il conto; per
+ * le sessioni `lan` anche l'indirizzo del dispositivo, che sulla rete di casa è quello reale (senza proxy).
+ * Con `allRoles` il conto della campagna è unico per giocatori e TV.
  */
-function rateLimitKeys(req: express.Request, session: SessionPayload): string[] {
-  const keys = [`seat:${session.campaignId ?? 0}:${session.role}:${session.characterId ?? 0}`];
+function rateLimitKeys(req: express.Request, session: SessionPayload, allRoles = false): string[] {
+  const keys = [allRoles ? `table:${session.campaignId ?? 0}` : `table:${session.campaignId ?? 0}:${session.role}`];
   if (session.kind === 'lan') keys.push(`lan-peer:${normalizePeerAddress(req.socket.remoteAddress)}`);
   return keys;
 }
@@ -1065,20 +1071,20 @@ function rateLimitKeys(req: express.Request, session: SessionPayload): string[] 
 /** Consuma un gettone per una sessione non DM; se finiti risponde 429 localizzato. Ritorna false se ha risposto. */
 function passRateLimit(
   limiter: TokenBucketLimiter,
-  kind: 'portrait' | 'stt',
+  kind: 'portrait' | 'stt' | 'character',
   req: express.Request,
   res: express.Response,
   session: SessionPayload | null
 ): boolean {
   if (!session || session.role === 'dm') return true;
-  const out = limiter.take(rateLimitKeys(req, session).map((k) => `${kind}:${k}`));
+  // Personaggi: un solo tetto per campagna, condiviso da giocatori e TV.
+  const out = limiter.take(rateLimitKeys(req, session, kind === 'character').map((k) => `${kind}:${k}`));
   if (out.ok) return true;
   res.setHeader('Retry-After', String(out.retryAfterSec));
+  const key = kind === 'portrait' ? 'err.portraitRateLimited' : kind === 'stt' ? 'err.sttRateLimited' : 'err.characterLimit';
   res.status(429).json({
-    error: ht(req, kind === 'portrait' ? 'err.portraitRateLimited' : 'err.sttRateLimited', {
-      minutes: Math.max(1, Math.ceil(out.retryAfterSec / 60)),
-    }),
-    code: 'rate_limited',
+    error: ht(req, key, { minutes: Math.max(1, Math.ceil(out.retryAfterSec / 60)) }),
+    code: kind === 'character' ? 'character_limit' : 'rate_limited',
     retryAfter: out.retryAfterSec,
   });
   return false;
@@ -1592,15 +1598,17 @@ app.post('/api/campaigns/:id/join-code/regenerate', (req, res) => {
   }
   // Le sessioni già aperte restano valide: cambia solo il codice per i nuovi ingressi.
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
-  // QR d'invito sulla TV: mostra subito il link con il codice nuovo.
-  const shown = tvInviteByCampaign.get(campaignId);
-  if (shown) {
-    const invite = { ...shown, url: buildInviteUrl(shown.baseUrl, campaignId, joinCode) };
-    tvInviteByCampaign.set(campaignId, invite);
-    emitTvInvite(campaignId);
-  }
+  refreshTvInviteCode(campaignId, joinCode);
   res.json({ joinCode });
 });
+
+/** QR d'invito sulla TV: dopo un codice nuovo mostra subito il link aggiornato. */
+function refreshTvInviteCode(campaignId: number, joinCode: string): void {
+  const shown = tvInviteByCampaign.get(campaignId);
+  if (!shown) return;
+  tvInviteByCampaign.set(campaignId, { ...shown, url: buildInviteUrl(shown.baseUrl, campaignId, joinCode) });
+  emitTvInvite(campaignId);
+}
 
 // --- Inviti: QR code del link d'invito, proiezione sulla TV, ingresso senza codice dalla rete di casa ---
 
@@ -1617,12 +1625,48 @@ function buildInviteUrl(baseUrl: string, campaignId: number, joinCode: string): 
   return `${baseUrl}/?campaign=${campaignId}&code=${encodeURIComponent(joinCode)}`;
 }
 
-/** Il QR d'invito va solo alla stanza TV della campagna (non ai giocatori). */
-function emitTvInvite(campaignId: number): void {
+/**
+ * Indirizzo di casa per il QR di una TV `lan`: quello scelto dal DM se è di casa, altrimenti il primo
+ * di INVITE_BASE_URLS di casa, altrimenti l'indirizzo con cui la TV stessa raggiunge il server dalla
+ * rete di casa (Host già controllato all'apertura del socket). Mai l'indirizzo Tailscale o pubblico.
+ */
+function homeInviteBase(chosenBase: string, tvHost: string | string[] | undefined): string | null {
+  try {
+    if (inviteUrlKind(new URL(chosenBase).hostname) === 'home') return chosenBase;
+  } catch {
+    // indirizzo non valido: si passa alle alternative
+  }
+  const home = inviteBaseUrls.find((u) => u.kind === 'home');
+  if (home) return home.url;
+  // Host della TV: solo un nome ammesso e non loopback (un link a localhost non serve ai giocatori).
+  const hostname = typeof tvHost === 'string' ? hostnameOf(tvHost) : null;
+  const usable = hostname !== null && !LOCAL_HOSTNAMES.includes(hostname) && !isLoopbackAddress(hostname);
+  if (typeof tvHost === 'string' && usable && lanHostAllowed(tvHost, undefined, lanHostnames)) {
+    return `http://${tvHost.trim().toLowerCase().replace(/\.(:\d+)?$/, '$1')}`;
+  }
+  return null;
+}
+
+/**
+ * QR per una TV. Una TV entrata dalla rete di casa senza codice (sessione `lan`) non riceve mai il codice
+ * d'accesso: le arriva il link semplice della campagna su un indirizzo di casa, valido solo finché la
+ * campagna è aperta in casa. Le TV entrate con il codice ricevono il link con il codice, come prima.
+ */
+function tvInvitePayload(campaignId: number, socket: { data: { session?: SessionPayload }; request: http.IncomingMessage }) {
   const invite = tvInviteByCampaign.get(campaignId);
-  io.to(`campaign:${campaignId}:tv`).emit('tv:invite_qr', {
-    invite: invite ? { url: invite.url, title: invite.title } : null,
-  });
+  if (!invite) return { invite: null };
+  if (socket.data.session?.kind !== 'lan') return { invite: { url: invite.url, title: invite.title } };
+  const base = homeInviteBase(invite.baseUrl, socket.request.headers.host);
+  if (!base) return { invite: null };
+  return { invite: { url: `${base}/?campaign=${campaignId}`, title: invite.title, homeNetwork: true } };
+}
+
+/** Il QR d'invito va solo ai socket nella stanza TV della campagna (non ai giocatori), uno per uno. */
+function emitTvInvite(campaignId: number): void {
+  const room = `campaign:${campaignId}:tv`;
+  for (const s of io.of('/').sockets.values()) {
+    if (s.rooms.has(room)) s.emit('tv:invite_qr', tvInvitePayload(campaignId, s));
+  }
 }
 
 /**
@@ -1704,11 +1748,17 @@ function disconnectLanSockets(campaignId: number): number {
 }
 
 // «Aperta in casa»: ingresso senza codice dalla rete di casa (spento di default). Spegnerla chiude subito
-// le sessioni `lan` della campagna (vengono controllate a ogni richiesta).
+// le sessioni `lan` della campagna (vengono controllate a ogni richiesta). Con `resetAccess: true`
+// (proposto dal pannello del DM) genera anche un codice nuovo e fa uscire tutti i giocatori e le TV.
 app.put('/api/campaigns/:id/lan-join', (req, res) => {
   const campaignId = Number(req.params.id);
   const enabled = req.body?.enabled;
-  if (typeof enabled !== 'boolean') {
+  const resetAccess = req.body?.resetAccess;
+  if (typeof enabled !== 'boolean' || (resetAccess !== undefined && typeof resetAccess !== 'boolean')) {
+    res.status(400).json({ error: ht(req, 'err.badRequest') });
+    return;
+  }
+  if (enabled && resetAccess) {
     res.status(400).json({ error: ht(req, 'err.badRequest') });
     return;
   }
@@ -1718,6 +1768,19 @@ app.put('/api/campaigns/:id/lan-join', (req, res) => {
   }
   if (!setCampaignLanJoin(campaignId, enabled)) {
     res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  if (!enabled && resetAccess) {
+    const joinCode = regenerateCampaignJoinCode(campaignId);
+    const sessionEpoch = bumpCampaignSessionEpoch(campaignId);
+    if (!joinCode || sessionEpoch === null) {
+      res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+      return;
+    }
+    const disconnected = disconnectTableSockets(campaignId);
+    refreshTvInviteCode(campaignId, joinCode);
+    io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
+    res.json({ ok: true, enabled, disconnected, joinCode, sessionEpoch });
     return;
   }
   const disconnected = enabled ? 0 : disconnectLanSockets(campaignId);
@@ -2258,6 +2321,8 @@ app.post('/api/campaigns/:id/characters', (req, res) => {
     res.status(400).json({ error: ht(req, 'err.nameMissing') });
     return;
   }
+  // Tetto ai personaggi creati da giocatori e TV (conto per campagna, non per posto): il DM non ha limiti.
+  if (!passRateLimit(characterLimiter, 'character', req, res, session)) return;
   const body = session?.role === 'dm' ? req.body : { ...req.body, secrets: undefined };
   pushUndoSnapshot(campaignId, ct(campaignId, 'undo.newPc', { name }));
   const character = createCharacter(campaignId, body);
@@ -4176,8 +4241,9 @@ io.on('connection', (socket) => {
       if (activeOverlay) {
         socket.emit('tv:overlay', { overlay: activeOverlay });
       }
-      const invite = role === 'tv' ? tvInviteByCampaign.get(campaignId) : undefined;
-      if (invite) socket.emit('tv:invite_qr', { invite: { url: invite.url, title: invite.title } });
+      if (role === 'tv' && tvInviteByCampaign.has(campaignId)) {
+        socket.emit('tv:invite_qr', tvInvitePayload(campaignId, socket));
+      }
     }
   );
 

@@ -32,9 +32,12 @@ export const config = {
   lanExcludeIps: (process.env.LAN_EXCLUDE_IPS ?? '').trim(),
   // Indirizzi da proporre nei QR code d'invito (es. URL Tailscale e URL della rete di casa). Validati all'avvio.
   inviteBaseUrls: (process.env.INVITE_BASE_URLS ?? '').trim(),
-  // Limiti per sessione (giocatori e TV) su ritratti e trascrizione vocale.
-  ratePortraitsPerHour: envPositiveInt(process.env.RATE_PORTRAITS_PER_HOUR, 6),
-  rateSttChunksPer10Min: envPositiveInt(process.env.RATE_STT_CHUNKS_PER_10MIN, 60),
+  // Limiti per campagna su ritratti e trascrizione vocale: un conto condiviso da tutti i giocatori,
+  // uno separato per la TV (più uno per dispositivo per le sessioni `lan`). Il DM non ha limiti.
+  ratePortraitsPerHour: envPositiveInt(process.env.RATE_PORTRAITS_PER_HOUR, 12),
+  rateSttChunksPer10Min: envPositiveInt(process.env.RATE_STT_CHUNKS_PER_10MIN, 240),
+  // Personaggi che giocatori e TV possono creare in una campagna nell'arco di 24 ore (il DM non ha limiti).
+  playerCharactersPerDay: envPositiveInt(process.env.MAX_PLAYER_CHARACTERS_PER_DAY, 12),
   // PIN DM globale effettivo: vuoto se assente o più corto di DM_PIN_MIN_LENGTH.
   dmPin: rawDmPin.length >= DM_PIN_MIN_LENGTH ? rawDmPin : '',
   /** True se DM_PIN è impostato ma troppo corto (e quindi ignorato). */
