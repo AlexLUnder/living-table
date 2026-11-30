@@ -97,7 +97,7 @@ interface WorldSidebarProps {
   onSendSpatialCue: (cue: Omit<SpatialAudioCue, 'id' | 'campaignId'>) => Promise<void>;
 }
 
-const MUSICS: AudioMusic[] = [
+export const MUSICS: AudioMusic[] = [
   'calm',
   'tavern',
   'village',
@@ -110,7 +110,7 @@ const MUSICS: AudioMusic[] = [
   'victory',
   'sad',
 ];
-const AMBIENCES: AudioAmbience[] = [
+export const AMBIENCES: AudioAmbience[] = [
   'none',
   'rain',
   'storm',
