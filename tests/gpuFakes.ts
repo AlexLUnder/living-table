@@ -29,16 +29,31 @@ export interface FakeImageWorker extends FakeHttpServer {
   /** 'idle' | 'busy' = risposta di /health; 'hang' = non risponde; 'error' = 500. */
   mode: 'idle' | 'busy' | 'hang' | 'error';
   calls: string[];
+  /** Con `token`: ogni chiamata con l'esito del controllo, es. 'POST /unload authorized' o '... refused'. */
+  auth: string[];
 }
 
-/** Worker immagini finto: GET /health (busy controllabile), POST /unload e POST /generate registrati. */
-export async function startFakeImageWorker(log?: CallLog, host = '127.0.0.1'): Promise<FakeImageWorker> {
-  const state = { mode: 'idle' as FakeImageWorker['mode'], calls: [] as string[] };
+/**
+ * Worker immagini finto: GET /health (busy controllabile), POST /unload e POST /generate registrati.
+ * Con `token` si comporta come flux-worker/server.py con FLUX_WORKER_TOKEN: senza
+ * `Authorization: Bearer <token>` rifiuta tutto con 401 tranne GET /health.
+ */
+export async function startFakeImageWorker(
+  log?: CallLog,
+  host = '127.0.0.1',
+  token?: string
+): Promise<FakeImageWorker> {
+  const state = { mode: 'idle' as FakeImageWorker['mode'], calls: [] as string[], auth: [] as string[] };
   const srv = await startFakeHttp(async (req, res) => {
     const call = `${req.method} ${req.url}`;
     state.calls.push(call);
     log?.entries.push(`worker ${call}`);
     await readBody(req);
+    if (token) {
+      const ok = req.headers.authorization === `Bearer ${token}`;
+      state.auth.push(`${call} ${ok ? 'authorized' : 'refused'}`);
+      if (!ok && !(req.method === 'GET' && req.url === '/health')) return sendJson(res, 401, { detail: 'unauthorized' });
+    }
     if (req.method === 'GET' && req.url === '/health') {
       if (state.mode === 'hang') return; // nessuna risposta: la sonda va in timeout
       if (state.mode === 'error') return sendJson(res, 500, { error: 'boom' });

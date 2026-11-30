@@ -146,6 +146,17 @@ function getEffectiveFluxUrl(): string {
 }
 
 /**
+ * Intestazioni per ogni chiamata al worker immagini (/health, /generate, /unload): con
+ * FLUX_WORKER_TOKEN impostato aggiungono `Authorization: Bearer <token>`, altrimenti il worker
+ * rifiuta /generate e /unload con 401.
+ */
+export function fluxWorkerHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  if (config.fluxWorkerToken) headers.Authorization = `Bearer ${config.fluxWorkerToken}`;
+  return headers;
+}
+
+/**
  * Esito di una sonda verso un servizio del nodo GPU:
  * - 'idle': risponde e non è occupato;
  * - 'busy': risponde "occupato", oppure è raggiungibile ma non risponde in tempo / risponde 5xx;
@@ -181,7 +192,7 @@ export async function probeFluxState(timeoutMs = 1800, baseUrl?: string): Promis
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}/health`, { signal: controller.signal });
+    const res = await fetch(`${url}/health`, { headers: fluxWorkerHeaders(), signal: controller.signal });
     if (res.status >= 500) return 'busy';
     if (!res.ok) return 'idle';
     try {
@@ -287,6 +298,7 @@ export async function safeUnloadFlux(timeoutMs = 3500): Promise<void> {
   try {
     await fetch(`${getEffectiveFluxUrl()}/unload`, {
       method: 'POST',
+      headers: fluxWorkerHeaders(),
       signal: controller.signal,
     });
   } catch {

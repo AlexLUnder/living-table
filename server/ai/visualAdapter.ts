@@ -9,7 +9,7 @@ import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { tr } from '../i18n.js';
 import type { AudioMusic } from '../types.js';
-import { getGpuFallback } from './gpuArbiter.js';
+import { fluxWorkerHeaders, getGpuFallback } from './gpuArbiter.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
 const execFileAsync = promisify(execFile);
@@ -286,7 +286,7 @@ export function readLocalGeneratedImageBase64(url: string | null | undefined): s
 }
 
 /** Numero massimo di immagini di riferimento inviate al worker FLUX (lo stesso limite del worker). */
-const FLUX_MAX_REFERENCE_IMAGES = 4;
+const FLUX_MAX_REFERENCE_IMAGES = 3;
 
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
   const fullPrompt = buildVisualPrompt(req);
@@ -299,8 +299,7 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
     .map((u) => readLocalGeneratedImageBase64(u))
     .filter((b): b is string => Boolean(b))
     .slice(0, FLUX_MAX_REFERENCE_IMAGES);
-  const fluxHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (config.fluxWorkerToken) fluxHeaders.Authorization = `Bearer ${config.fluxWorkerToken}`;
+  const fluxHeaders = fluxWorkerHeaders({ 'Content-Type': 'application/json' });
   let skipLoraAfterBlack = false;
   let timeoutRetried = false;
 
