@@ -24,6 +24,7 @@ A standalone multiplayer platform for playing D&D 5e **in person at the table (w
 - **2D Tactical Map & Combat:** configurable grid, `Map Focus` (collapsible sidebars), drag & drop tokens with portraits, **Fog of War**, ruler, ping, **AoE templates** (sphere/cone/line), **Initiative Tracker** with live reinforcements and 5e conditions.
 - **Table Audio & TTS:** 3-layer Web Audio + MP3/OGG upload from the browser; local TTS voices (Piper/Speaches, with browser speech as a fallback) for NPCs, Blind Drops and Recaps.
 - **Chat, Whispers & Playable Character Sheet:** `/r 1d20+5`, `/gm` (secret DM rolls), `/w Name` (private whispers), 1-click ability checks, Inspiration, Spell Slots and Short/Long Rests.
+- **Phones and tablets:** players get a one-thumb phone layout (sheet, table, chat & dice, journal tabs); on the tactical map, drag with one finger to pan, pinch to zoom and drag your own token.
 
 ---
 
