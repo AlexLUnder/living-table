@@ -1,14 +1,53 @@
+"""Worker HTTP FLUX.2-klein per Living Table (nodo GPU).
+
+Variabili d'ambiente:
+  FLUX_BIND           indirizzo di ascolto (predefinito 0.0.0.0; meglio l'IP della rete privata, es. Tailscale)
+  FLUX_PORT           porta (predefinita 11436)
+  FLUX_WORKER_TOKEN   token condiviso facoltativo: se impostato, ogni richiesta tranne GET /health deve avere
+                      `Authorization: Bearer <token>`; imposta lo stesso valore nel .env del server Living Table.
+                      Senza token, /health risponde solo {ok, busy} (niente percorsi né nomi di modello).
+  FLUX_MODEL_PATH     modello (cartella locale o id Hugging Face)
+  LORA_DIR            cartella dei LoRA; `lora_name` ammette solo [A-Za-z0-9_.-] e resta dentro questa cartella
+  DEFAULT_LORA        LoRA caricato all'avvio (nome senza estensione)
+  FLUX_REFERENCE_DIR  cartella da cui si possono leggere le immagini di riferimento indicate per percorso
+                      (`reference_images`); vuota = percorsi rifiutati. Living Table invia i riferimenti come
+                      byte (`reference_images_base64`) e non usa i percorsi.
+
+Limiti: width e height multipli di 16 tra 256 e 1536, steps tra 1 e 50, una sola immagine per richiesta,
+al massimo 4 immagini di riferimento. Richieste fuori limite -> 400. Gli errori restituiti sono generici:
+i dettagli finiscono solo nel log del worker.
+"""
+
 import base64
 import inspect
 import io
+import logging
 import os
 import threading
 import time
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import BaseModel
+
+from validation import (
+    ValidationError,
+    resolve_lora_path,
+    resolve_reference_path,
+    token_matches,
+    validate_batch,
+    validate_guidance,
+    validate_prompt,
+    validate_reference_counts,
+    validate_side,
+    validate_steps,
+)
+
+logger = logging.getLogger("flux-worker")
+logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="FLUX.2-klein Worker", version="0.1.0")
 _gpu_lock = threading.Lock()
@@ -17,6 +56,10 @@ _gpu_lock = threading.Lock()
 FLUX_MODEL_PATH = os.environ.get("FLUX_MODEL_PATH", "black-forest-labs/FLUX.2-klein-base-4B")
 LORA_DIR = os.environ.get("LORA_DIR", "./loras")
 DEFAULT_LORA = os.environ.get("DEFAULT_LORA", "")
+FLUX_REFERENCE_DIR = os.environ.get("FLUX_REFERENCE_DIR", "")
+FLUX_WORKER_TOKEN = os.environ.get("FLUX_WORKER_TOKEN", "").strip()
+FLUX_BIND = os.environ.get("FLUX_BIND", "0.0.0.0")
+FLUX_PORT = int(os.environ.get("FLUX_PORT", "11436"))
 
 _pipeline = None
 
@@ -31,6 +74,37 @@ class GenerateRequest(BaseModel):
     height: int = 720
     steps: int = 18
     guidance_scale: float = 3.5
+    batch_size: int = 1
+    num_images_per_prompt: int = 1
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    # Con FLUX_WORKER_TOKEN impostato: token obbligatorio su tutto tranne GET /health.
+    if FLUX_WORKER_TOKEN and not (request.method == "GET" and request.url.path == "/health"):
+        if not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
+            return JSONResponse(status_code=401, content={"detail": "unauthorized"})
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, _exc: RequestValidationError):
+    return JSONResponse(status_code=400, content={"detail": "invalid request"})
+
+
+def _validate_request(req: "GenerateRequest") -> None:
+    validate_prompt(req.prompt)
+    validate_side(req.width, "width")
+    validate_side(req.height, "height")
+    validate_steps(req.steps)
+    validate_guidance(req.guidance_scale)
+    validate_batch(req.batch_size)
+    validate_batch(req.num_images_per_prompt)
+    validate_reference_counts(req.reference_images_base64 or [], req.reference_images or [])
+    if req.lora_name:
+        resolve_lora_path(req.lora_name, LORA_DIR)
+    for path_item in req.reference_images or []:
+        resolve_reference_path(path_item, FLUX_REFERENCE_DIR)
 
 
 def get_pipeline():
@@ -53,7 +127,7 @@ def get_pipeline():
     pipe = SelectedFluxPipeline.from_pretrained(FLUX_MODEL_PATH, torch_dtype=torch.bfloat16)
     pipe.to("cuda")
     if DEFAULT_LORA:
-        lora_file = os.path.join(LORA_DIR, f"{DEFAULT_LORA}.safetensors")
+        lora_file = resolve_lora_path(DEFAULT_LORA, LORA_DIR)
         if os.path.exists(lora_file):
             pipe.load_lora_weights(lora_file)
     _pipeline = pipe
@@ -72,27 +146,33 @@ def _decode_reference_images(req: GenerateRequest) -> List[Image.Image]:
         except Exception:
             continue
     for path_item in req.reference_images or []:
-        if not path_item or not os.path.exists(path_item):
+        # Solo dentro FLUX_REFERENCE_DIR (già verificato in _validate_request).
+        resolved = resolve_reference_path(path_item, FLUX_REFERENCE_DIR)
+        if not os.path.exists(resolved):
             continue
         try:
-            pil_refs.append(Image.open(path_item).convert("RGB"))
+            pil_refs.append(Image.open(resolved).convert("RGB"))
         except Exception:
             continue
     return pil_refs
 
 
 @app.get("/health")
-def health():
-    return {
-        "ok": True,
-        "busy": _gpu_lock.locked(),
-        "model": FLUX_MODEL_PATH,
-        "default_lora": DEFAULT_LORA,
-    }
+def health(request: Request):
+    status = {"ok": True, "busy": _gpu_lock.locked()}
+    # Con un token configurato, modello e LoRA solo a chi presenta il token.
+    if FLUX_WORKER_TOKEN and not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
+        return status
+    return {**status, "model": FLUX_MODEL_PATH, "default_lora": DEFAULT_LORA}
 
 
 @app.post("/generate")
 def generate(req: GenerateRequest):
+    try:
+        _validate_request(req)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
     if not _gpu_lock.acquire(timeout=60):
         raise HTTPException(status_code=503, detail="GPU FLUX occupata")
 
@@ -100,7 +180,7 @@ def generate(req: GenerateRequest):
     try:
         pipe = get_pipeline()
         if req.lora_name:
-            lora_file = os.path.join(LORA_DIR, f"{req.lora_name}.safetensors")
+            lora_file = resolve_lora_path(req.lora_name, LORA_DIR)
             if os.path.exists(lora_file):
                 pipe.load_lora_weights(lora_file)
 
@@ -135,8 +215,10 @@ def generate(req: GenerateRequest):
             "elapsed_sec": round(time.time() - started, 2),
             "image_base64": encoded,
         }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception:
+        # Dettagli solo nel log del worker, mai nella risposta.
+        logger.exception("FLUX generation failed")
+        raise HTTPException(status_code=500, detail="generation failed") from None
     finally:
         _gpu_lock.release()
 
@@ -144,5 +226,5 @@ def generate(req: GenerateRequest):
 if __name__ == "__main__":
     import uvicorn
 
-    # Ascolta sull'IP Tailscale (o 0.0.0.0 limitato dal firewall Tailscale) porta 11436
-    uvicorn.run(app, host="0.0.0.0", port=11436)
+    # FLUX_BIND: meglio l'IP della rete privata (es. Tailscale) che 0.0.0.0. Vedi l'intestazione del file.
+    uvicorn.run(app, host=FLUX_BIND, port=FLUX_PORT)

@@ -284,14 +284,22 @@ export function readLocalGeneratedImageBase64(url: string | null | undefined): s
   }
 }
 
+/** Numero massimo di immagini di riferimento inviate al worker FLUX (lo stesso limite del worker). */
+const FLUX_MAX_REFERENCE_IMAGES = 4;
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
   const fullPrompt = buildVisualPrompt(req);
   const { width, height } = getVisualDimensions(req);
   const retryDelays = getFluxRetryDelaysMs();
   const fluxUrl = getFluxHttpUrl();
-  const referenceImagesBase64 = (req.referenceImageUrls ?? [])
+  // Riferimenti inviati come byte (immagini di /generated), mai come percorsi di file: il worker non
+  // apre file indicati dal client (A12). Al massimo FLUX_MAX_REFERENCE_IMAGES immagini.
+  const referenceImagesBase64 = [...new Set([...(req.referenceImageUrls ?? []), ...(req.referencePaths ?? [])])]
     .map((u) => readLocalGeneratedImageBase64(u))
-    .filter((b): b is string => Boolean(b));
+    .filter((b): b is string => Boolean(b))
+    .slice(0, FLUX_MAX_REFERENCE_IMAGES);
+  const fluxHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.fluxWorkerToken) fluxHeaders.Authorization = `Bearer ${config.fluxWorkerToken}`;
   let skipLoraAfterBlack = false;
   let timeoutRetried = false;
 
@@ -302,11 +310,10 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
       const effectiveLora = !skipLoraAfterBlack && req.loraName.trim() ? req.loraName.trim() : null;
       const res = await fetch(`${fluxUrl}/generate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: fluxHeaders,
         body: JSON.stringify({
           prompt: fullPrompt,
           lora_name: effectiveLora,
-          reference_images: req.referencePaths ?? [],
           reference_images_base64: referenceImagesBase64,
           ...(req.seed ? { seed: req.seed } : {}),
           width,
