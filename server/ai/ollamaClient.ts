@@ -230,6 +230,69 @@ function stripMarkdownFences(raw: string): string {
   return trimmed;
 }
 
+/**
+ * Toglie il ragionamento del modello dal testo: blocchi `<think>...</think>`, un `</think>` senza apertura
+ * (tutto ciò che lo precede) e un `<think>` mai chiuso (tutto ciò che lo segue).
+ */
+export function stripThinkBlocks(raw: string): string {
+  let out = raw.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const close = out.toLowerCase().lastIndexOf('</think>');
+  if (close !== -1) out = out.slice(close + '</think>'.length);
+  const open = out.toLowerCase().indexOf('<think>');
+  if (open !== -1) out = out.slice(0, open);
+  return out.trim();
+}
+
+/** Modelli Ollama (per URL) che hanno rifiutato il campo `think`: per tutta la vita del processo non lo ricevono più. */
+const ollamaNoThinkModels = new Set<string>();
+
+/** Campo `think` e opzioni di campionamento comuni a tutte le richieste di generazione verso Ollama. */
+function ollamaGenFields(baseUrl: string, model: string): { think?: boolean; options: { top_k: number; top_p: number } } {
+  const s = config.ollamaSampling;
+  const sendThink = s.think !== 'omit' && !ollamaNoThinkModels.has(`${baseUrl} ${model}`);
+  return {
+    ...(sendThink ? { think: s.think === 'true' } : {}),
+    options: { top_k: s.topK, top_p: s.topP },
+  };
+}
+
+/**
+ * POST verso Ollama con i campi comuni. Se Ollama risponde 400 perché il modello non supporta il ragionamento,
+ * riprova una sola volta senza `think` e se lo ricorda per quel modello.
+ */
+async function postOllamaGen(
+  baseUrl: string,
+  path: '/api/chat' | '/api/generate',
+  model: string,
+  body: Record<string, unknown> & { options?: Record<string, unknown> },
+  signal: AbortSignal
+): Promise<Response> {
+  const send = () => {
+    const gen = ollamaGenFields(baseUrl, model);
+    return fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        ...body,
+        ...(gen.think !== undefined ? { think: gen.think } : {}),
+        options: { ...gen.options, ...body.options },
+      }),
+      signal,
+    });
+  };
+  const sentThink = ollamaGenFields(baseUrl, model).think !== undefined;
+  const res = await send();
+  if (res.status !== 400 || !sentThink) return res;
+  const errBody = await res.text().catch(() => '');
+  if (!/does not support thinking/i.test(errBody)) {
+    return new Response(errBody, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+  ollamaNoThinkModels.add(`${baseUrl} ${model}`);
+  console.warn(`[Ollama] ${model} does not support the think option: sending requests without it from now on.`);
+  return send();
+}
+
 async function callOllamaChat(
   baseUrl: string,
   model: string,
@@ -246,11 +309,11 @@ async function callOllamaChat(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
+      const res = await postOllamaGen(
+        baseUrl,
+        '/api/chat',
+        model,
+        {
           format: 'json',
           stream: false,
           options: {
@@ -261,9 +324,9 @@ async function callOllamaChat(
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
           ],
-        }),
-        signal: controller.signal,
-      });
+        },
+        controller.signal
+      );
       clearTimeout(timer);
       if (res.status === 429 || res.status === 503) {
         const bodyText = await res.text().catch(() => '');
@@ -285,8 +348,9 @@ async function callOllamaChat(
         logUpstreamError('Ollama', res.status, errBody);
         throw new Error(`Ollama ${model} HTTP ${res.status}`);
       }
+      // Solo `content`: un eventuale campo `thinking` separato viene ignorato.
       const payload = (await res.json()) as { message?: { content?: string } };
-      return payload.message?.content ?? '';
+      return stripThinkBlocks(payload.message?.content ?? '');
     } catch (err) {
       clearTimeout(timer);
       lastError = err;
@@ -653,11 +717,11 @@ export async function describeImageWithFastVision(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${config.ollamaFastUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: config.ollamaFastModel,
+      const res = await postOllamaGen(
+        config.ollamaFastUrl,
+        '/api/chat',
+        config.ollamaFastModel,
+        {
           stream: false,
           options: { temperature: 0.25 },
           messages: [
@@ -667,13 +731,13 @@ export async function describeImageWithFastVision(
               images: [imageBase64],
             },
           ],
-        }),
-        signal: controller.signal,
-      });
+        },
+        controller.signal
+      );
       clearTimeout(timer);
       if (!res.ok) return null;
       const data = (await res.json()) as { message?: { content?: string } };
-      const cleaned = (data.message?.content ?? '')
+      const cleaned = stripThinkBlocks(data.message?.content ?? '')
         .replace(/[\r\n]+/g, ' ')
         .replace(/^["'`]+|["'`]+$/g, '')
         .replace(/\s+/g, ' ')
