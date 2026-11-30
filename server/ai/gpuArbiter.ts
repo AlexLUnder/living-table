@@ -214,9 +214,17 @@ export async function probeFluxBusy(timeoutMs = 1800): Promise<boolean> {
   return (await probeFluxState(timeoutMs)) === 'busy';
 }
 
+/** Un modello in VRAM secondo /api/ps (`digest` e `expiresAt` vuoti/null se mancanti). */
+export interface OllamaPsEntry {
+  name: string;
+  digest: string;
+  expiresAt: string | null;
+}
+
 export interface OllamaProbe {
   state: 'ok' | 'busy' | 'offline';
   models: string[];
+  entries: OllamaPsEntry[];
 }
 
 /** Sonda GET /api/ps di Ollama, distinguendo "occupato/non risponde" da "spento". */
@@ -225,15 +233,23 @@ export async function probeOllamaState(baseUrl: string, timeoutMs = 1800): Promi
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/ps`, { signal: controller.signal });
-    if (res.status >= 500) return { state: 'busy', models: [] };
-    if (!res.ok) return { state: 'ok', models: [] };
-    const data = (await res.json().catch(() => ({}))) as { models?: Array<{ name?: string; model?: string }> };
-    const models = Array.isArray(data.models)
-      ? data.models.map((m) => String(m.name ?? m.model ?? '').trim()).filter(Boolean)
+    if (res.status >= 500) return { state: 'busy', models: [], entries: [] };
+    if (!res.ok) return { state: 'ok', models: [], entries: [] };
+    const data = (await res.json().catch(() => ({}))) as {
+      models?: Array<{ name?: string; model?: string; digest?: unknown; expires_at?: unknown }>;
+    };
+    const entries: OllamaPsEntry[] = Array.isArray(data.models)
+      ? data.models
+          .map((m) => ({
+            name: String(m?.name ?? m?.model ?? '').trim(),
+            digest: typeof m?.digest === 'string' ? m.digest : '',
+            expiresAt: typeof m?.expires_at === 'string' ? m.expires_at : null,
+          }))
+          .filter((e) => e.name)
       : [];
-    return { state: 'ok', models };
+    return { state: 'ok', models: entries.map((e) => e.name), entries };
   } catch (err) {
-    return { state: classifyProbeError(err), models: [] };
+    return { state: classifyProbeError(err), models: [], entries: [] };
   } finally {
     clearTimeout(timer);
   }
@@ -267,21 +283,184 @@ export function isForeignModel(name: string, heavyModel: string): boolean {
   return !sameOllamaModel(name, heavyModel);
 }
 
-/**
- * Scarica il modello pesante sul nodo GPU solo se effettivamente in VRAM e se
- * non ci sono altri modelli esterni in esecuzione. `knownModels` evita una seconda
- * sonda quando l'elenco è appena stato letto.
- */
-export async function safeUnloadHeavyOllama(knownModels?: string[]): Promise<void> {
-  if (!config.fluxUnloadOllama) return;
-  const runningModels = knownModels ?? (await probeOllamaPs(config.ollamaHeavyUrl));
-  if (runningModels.length === 0) return;
+/** Digest Ollama confrontabile: minuscolo, senza prefisso `sha256:`. */
+function normalizeDigest(digest: string | null | undefined): string {
+  return String(digest ?? '').trim().toLowerCase().replace(/^sha256:/, '');
+}
 
-  const hasOurModel = runningModels.some((m) => !isForeignModel(m, config.ollamaHeavyModel));
-  const hasOtherExternal = runningModels.some((m) => isForeignModel(m, config.ollamaHeavyModel));
-  if (!hasOurModel || hasOtherExternal) {
+export interface HeavyModelIdentity {
+  model: string;
+  /** OLLAMA_HEAVY_MODEL_ALIASES: altri nomi esatti dello stesso modello. */
+  aliases: string[];
+  /** Digest di OLLAMA_HEAVY_MODEL secondo /api/tags (null se non noto). */
+  digest: string | null;
+}
+
+/**
+ * Il modello caricato è il nostro modello pesante (stesso nome, un alias configurato o lo stesso digest)?
+ * Vale solo per il controllo "occupato da un altro programma": lo scaricamento segue decideHeavyUnload.
+ */
+export function isOurHeavyModel(entry: Pick<OllamaPsEntry, 'name' | 'digest'>, id: HeavyModelIdentity): boolean {
+  if (sameOllamaModel(entry.name, id.model)) return true;
+  if (id.aliases.some((alias) => sameOllamaModel(entry.name, alias))) return true;
+  const ours = normalizeDigest(id.digest);
+  return ours !== '' && normalizeDigest(entry.digest) === ours;
+}
+
+/** Margine (ms) tra la scadenza attesa della nostra sessione e `expires_at` di /api/ps (rete, orologi). */
+export const HEAVY_EXPIRY_TOLERANCE_MS = 10_000;
+
+export type HeavyUnloadDecision =
+  | { unload: true; reason: 'last-used-by-us' }
+  | { unload: false; reason: 'never-used-by-us' | 'no-expiry' | 'used-by-another-program' };
+
+/**
+ * Si può scaricare il modello pesante prima di FLUX? Solo se l'istanza in VRAM è stata usata per ultima
+ * da Living Table: `expires_at` deve coincidere (± tolleranza) con la fine della nostra ultima richiesta
+ * più il nostro keep_alive, e la nostra sessione non deve essere già scaduta. Altrimenti un altro
+ * programma l'ha usata dopo di noi (o non lo possiamo dimostrare) e non la si tocca.
+ */
+export function decideHeavyUnload(input: {
+  entry: Pick<OllamaPsEntry, 'expiresAt'>;
+  /** Ora (ms, orologio di sistema) in cui è finita la nostra ultima richiesta a questo modello; null = mai. */
+  lastFinishedAt: number | null;
+  keepAliveMs: number;
+  now: number;
+  toleranceMs?: number;
+}): HeavyUnloadDecision {
+  const tolerance = input.toleranceMs ?? HEAVY_EXPIRY_TOLERANCE_MS;
+  if (input.lastFinishedAt === null) return { unload: false, reason: 'never-used-by-us' };
+  const expiresAt = parseOllamaTime(input.entry.expiresAt);
+  if (expiresAt === null) return { unload: false, reason: 'no-expiry' };
+  const ourExpiry = input.lastFinishedAt + input.keepAliveMs;
+  if (Math.abs(expiresAt - ourExpiry) > tolerance || input.now > ourExpiry + tolerance) {
+    return { unload: false, reason: 'used-by-another-program' };
+  }
+  return { unload: true, reason: 'last-used-by-us' };
+}
+
+/** Data RFC 3339 di Ollama (anche con frazioni di secondo oltre i millisecondi) in ms; null se non valida. */
+function parseOllamaTime(raw: string | null): number | null {
+  if (!raw) return null;
+  // Date.parse non accetta sempre più di 3 cifre decimali: si tronca ai millisecondi.
+  const ms = Date.parse(raw.trim().replace(/(\.\d{3})\d+/, '$1'));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// --- Ultimo uso del modello pesante da parte di questo processo ---
+
+/** Nome richiesto -> ora (orologio di sistema) in cui è finita la nostra ultima richiesta a quel modello. */
+const heavyLastUse = new Map<string, { model: string; at: number }>();
+
+/** Da chiamare alla fine di ogni richiesta al modello pesante (anche se fallita: Ollama può averla eseguita). */
+export function noteHeavyOllamaUse(model: string, at = Date.now()): void {
+  heavyLastUse.set(model.trim().toLowerCase(), { model, at });
+}
+
+/** Fine della nostra ultima richiesta al modello caricato con questo nome; null = mai da quando il processo è partito. */
+export function getHeavyOllamaLastUse(name: string): number | null {
+  for (const rec of heavyLastUse.values()) {
+    if (sameOllamaModel(rec.model, name)) return rec.at;
+  }
+  return null;
+}
+
+/** Dimentica l'ultimo uso (dopo uno scaricamento, o senza argomenti per tutti i modelli). */
+export function clearHeavyOllamaUse(model?: string): void {
+  if (model === undefined) {
+    heavyLastUse.clear();
     return;
   }
+  for (const [key, rec] of heavyLastUse) {
+    if (sameOllamaModel(rec.model, model)) heavyLastUse.delete(key);
+  }
+}
+
+/** Decisione di scaricamento per una voce di /api/ps con la configurazione corrente e l'orologio di sistema. */
+export function decideHeavyUnloadNow(entry: OllamaPsEntry): HeavyUnloadDecision {
+  return decideHeavyUnload({
+    entry,
+    lastFinishedAt: getHeavyOllamaLastUse(entry.name),
+    keepAliveMs: config.ollamaHeavyKeepAlive.ms,
+    now: Date.now(),
+  });
+}
+
+// --- Digest del modello pesante (da /api/tags, in cache per 10 minuti) ---
+
+const DIGEST_CACHE_MS = 10 * 60_000;
+const digestCache = new Map<string, { digest: string | null; at: number }>();
+
+export function clearHeavyDigestCache(): void {
+  digestCache.clear();
+}
+
+/** Digest di `model` secondo GET /api/tags; null se il modello non c'è o Ollama non risponde (errori non in cache). */
+export async function getOllamaModelDigest(baseUrl: string, model: string, timeoutMs = 1800): Promise<string | null> {
+  const key = `${baseUrl} ${model}`;
+  const cached = digestCache.get(key);
+  if (cached && Date.now() - cached.at < DIGEST_CACHE_MS) return cached.digest;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/tags`, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { models?: Array<{ name?: unknown; model?: unknown; digest?: unknown }> };
+    const found = (Array.isArray(data.models) ? data.models : []).find((m) =>
+      sameOllamaModel(String(m?.name ?? m?.model ?? ''), model)
+    );
+    const digest = typeof found?.digest === 'string' && normalizeDigest(found.digest) ? found.digest : null;
+    digestCache.set(key, { digest, at: Date.now() });
+    return digest;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Divide i modelli caricati in nostri (nome, alias o digest del modello pesante) e di altri programmi.
+ * Il digest si chiede a /api/tags solo se un nome non basta a riconoscerlo.
+ */
+export async function splitHeavyOllamaEntries(
+  entries: OllamaPsEntry[],
+  model: string,
+  aliases: string[],
+  heavyDigest: () => Promise<string | null>
+): Promise<{ ours: OllamaPsEntry[]; foreign: OllamaPsEntry[] }> {
+  const byName: HeavyModelIdentity = { model, aliases, digest: null };
+  const needsDigest = entries.some((e) => !isOurHeavyModel(e, byName) && normalizeDigest(e.digest) !== '');
+  const id: HeavyModelIdentity = needsDigest ? { ...byName, digest: await heavyDigest() } : byName;
+  const ours: OllamaPsEntry[] = [];
+  const foreign: OllamaPsEntry[] = [];
+  for (const e of entries) (isOurHeavyModel(e, id) ? ours : foreign).push(e);
+  return { ours, foreign };
+}
+
+function defaultHeavyDigest(): Promise<string | null> {
+  return getOllamaModelDigest(config.ollamaHeavyUrl, config.ollamaHeavyModel);
+}
+
+/**
+ * Prima di FLUX scarica il modello pesante, solo se FLUX_UNLOAD_OLLAMA è attivo, non c'è in VRAM il
+ * modello di un altro programma e ogni istanza nostra è stata usata per ultima da Living Table
+ * (decideHeavyUnload). Un modello condiviso usato da un altro programma dopo di noi non si tocca.
+ * `knownEntries` evita una seconda sonda quando /api/ps è appena stato letto.
+ */
+export async function safeUnloadHeavyOllama(knownEntries?: OllamaPsEntry[]): Promise<void> {
+  if (!config.fluxUnloadOllama) return;
+  const entries = knownEntries ?? (await probeOllamaState(config.ollamaHeavyUrl)).entries;
+  if (entries.length === 0) return;
+
+  const { ours, foreign } = await splitHeavyOllamaEntries(
+    entries,
+    config.ollamaHeavyModel,
+    config.ollamaHeavyModelAliases,
+    defaultHeavyDigest
+  );
+  if (ours.length === 0 || foreign.length > 0) return;
+  if (!ours.every((e) => decideHeavyUnloadNow(e).unload)) return;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
@@ -295,6 +474,7 @@ export async function safeUnloadHeavyOllama(knownModels?: string[]): Promise<voi
       }),
       signal: controller.signal,
     });
+    clearHeavyOllamaUse(config.ollamaHeavyModel);
   } catch {
     // L'Ollama del nodo GPU potrebbe essere già spento o in scaricamento
   } finally {
@@ -400,7 +580,15 @@ export interface GpuArbiterDeps {
   probeHeavyOllama: () => Promise<OllamaProbe>;
   heavyModel: () => string;
   unloadFlux: () => Promise<void>;
-  unloadHeavyOllama: (knownModels?: string[]) => Promise<void>;
+  unloadHeavyOllama: (knownEntries?: OllamaPsEntry[]) => Promise<void>;
+  /** OLLAMA_HEAVY_MODEL_ALIASES. */
+  heavyAliases: () => string[];
+  /** Digest di OLLAMA_HEAVY_MODEL (da /api/tags, in cache). */
+  heavyDigest: () => Promise<string | null>;
+  /** FLUX_UNLOAD_OLLAMA: false = il modello pesante non si scarica mai prima di FLUX. */
+  unloadHeavyEnabled: () => boolean;
+  /** Si può scaricare questa istanza del modello pesante? (decideHeavyUnload con l'orologio di sistema) */
+  decideHeavyUnload: (entry: OllamaPsEntry) => HeavyUnloadDecision;
   /** Il modello pesante gira sull'Ollama del nodo GPU (provider LLM locale). */
   llmOnGpuNode: () => boolean;
   /** Le immagini passano dal worker del nodo GPU (provider immagini locale, adapter non mock). */
@@ -423,6 +611,10 @@ function defaultDeps(): GpuArbiterDeps {
     heavyModel: () => config.ollamaHeavyModel,
     unloadFlux: () => safeUnloadFlux(),
     unloadHeavyOllama: (known) => safeUnloadHeavyOllama(known),
+    heavyAliases: () => config.ollamaHeavyModelAliases,
+    heavyDigest: defaultHeavyDigest,
+    unloadHeavyEnabled: () => config.fluxUnloadOllama,
+    decideHeavyUnload: decideHeavyUnloadNow,
     llmOnGpuNode: () => getAiRuntimeSettings().llmProvider === 'local',
     fluxOnGpuNode: () => getAiRuntimeSettings().imageProvider === 'local' && getEffectiveVisualAdapter() !== 'mock',
     maxBatchWaitMs: readMaxBatchWaitMs,
@@ -443,7 +635,7 @@ interface ExternalCheck {
   busy: boolean;
   reason: GpuExternalReason | null;
   /** Modelli in VRAM sull'Ollama pesante (null se non noti). */
-  ollamaModels: string[] | null;
+  ollamaModels: OllamaPsEntry[] | null;
 }
 
 export class GpuNodeArbiter extends EventEmitter {
@@ -528,17 +720,37 @@ export class GpuNodeArbiter extends EventEmitter {
     this.fallbackActive = false;
   }
 
-  /** Il nodo GPU è occupato da un altro programma? (worker immagini o Ollama pesante) */
-  private async checkExternal(): Promise<ExternalCheck> {
+  /**
+   * Il nodo GPU è occupato da un altro programma? (worker immagini o Ollama pesante)
+   * Per un'immagine conta anche il nostro modello pesante (stesso nome, alias o digest) se non si può
+   * scaricare perché un altro programma l'ha usato dopo di noi (o non l'abbiamo mai usato noi).
+   */
+  private async checkExternal(kind: 'llm' | 'flux'): Promise<ExternalCheck> {
     const [flux, ollama] = await Promise.all([this.deps.probeFlux(), this.deps.probeHeavyOllama()]);
-    const heavyModel = this.deps.heavyModel();
     if (flux === 'busy' && this.ownFluxJobs === 0) {
       return { busy: true, reason: 'flux', ollamaModels: null };
     }
-    if (ollama.state === 'busy' || ollama.models.some((m) => isForeignModel(m, heavyModel))) {
+    if (ollama.state === 'busy') {
       return { busy: true, reason: 'ollama', ollamaModels: null };
     }
-    return { busy: false, reason: null, ollamaModels: ollama.state === 'ok' ? ollama.models : [] };
+    const entries = ollama.state === 'ok' ? ollama.entries : [];
+    const { ours, foreign } = await splitHeavyOllamaEntries(
+      entries,
+      this.deps.heavyModel(),
+      this.deps.heavyAliases(),
+      this.deps.heavyDigest
+    );
+    if (foreign.length > 0) {
+      return { busy: true, reason: 'ollama', ollamaModels: null };
+    }
+    if (
+      kind === 'flux' &&
+      this.deps.unloadHeavyEnabled() &&
+      ours.some((e) => !this.deps.decideHeavyUnload(e).unload)
+    ) {
+      return { busy: true, reason: 'ollama', ollamaModels: null };
+    }
+    return { busy: false, reason: null, ollamaModels: entries };
   }
 
   /** Esegue il lavoro sul nodo GPU, già verificato libero da altri programmi. */
@@ -604,7 +816,7 @@ export class GpuNodeArbiter extends EventEmitter {
     let reason: GpuExternalReason = 'flux';
     const out = await this.queue.enqueue<T | typeof FALLBACK>(
       async () => {
-        const check = await this.checkExternal();
+        const check = await this.checkExternal(kind);
         if (check.busy) {
           reason = check.reason ?? 'flux';
           return FALLBACK;
@@ -646,7 +858,7 @@ export class GpuNodeArbiter extends EventEmitter {
         const out = await this.queue.enqueue<T | typeof RETRY>(
           async () => {
             if (signal?.aborted) throw new GpuWaitCancelledError();
-            const check = await this.checkExternal();
+            const check = await this.checkExternal(kind);
             if (check.busy) {
               reason = check.reason;
               return RETRY;
@@ -677,7 +889,7 @@ export class GpuNodeArbiter extends EventEmitter {
           await this.deps.sleep(maxWait > 0 ? Math.min(delay, Math.max(1, maxWait - elapsed)) : delay, signal);
           delay = Math.min(BATCH_POLL_MAX_MS, Math.round(delay * 1.5));
           if (signal?.aborted) throw new GpuWaitCancelledError();
-          const check = await this.checkExternal();
+          const check = await this.checkExternal(kind);
           if (!check.busy) break;
           reason = check.reason;
         }
