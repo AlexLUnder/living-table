@@ -71,7 +71,7 @@ HTTP API
   POST /generate  {prompt, lora_name?, reference_images_base64? (max 3), seed?, width?, height?, steps?,
                   guidance_scale?} -> {ok, elapsed_sec, image_base64 (PNG)}.
                   Limits: width/height multiples of 16 between 256 and 1280, at most 1280x768 pixels,
-                  steps 1-32, guidance 0-8, prompt up to 4000 characters, one image per request,
+                  steps 1-32, guidance 0-8, prompt up to 12000 characters, one image per request,
                   reference images as base64 only (up to 40 megapixels each; decompression bombs are
                   refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active or
                   output not verifiable -> 503; timeout -> 504; other failures -> 500. Error details go
