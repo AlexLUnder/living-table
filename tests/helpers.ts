@@ -71,10 +71,18 @@ function serverEnv(port: number, tmpDir: string, extraEnv: Record<string, string
   };
 }
 
-async function startOnce(extraEnv: Record<string, string>): Promise<TestServer | null> {
+export interface StartOptions {
+  /** Prepara la cartella temporanea prima dell'avvio (es. dist-client, cartelle per TMPDIR). */
+  beforeStart?: (tmpDir: string) => void;
+  /** Variabili d'ambiente che dipendono dalla cartella temporanea. */
+  envFor?: (tmpDir: string) => Record<string, string>;
+}
+
+async function startOnce(extraEnv: Record<string, string>, opts: StartOptions = {}): Promise<TestServer | null> {
   const port = await pickPort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living-table-test-'));
-  const env = serverEnv(port, tmpDir, extraEnv);
+  opts.beforeStart?.(tmpDir);
+  const env = serverEnv(port, tmpDir, { ...extraEnv, ...(opts.envFor?.(tmpDir) ?? {}) });
   // cwd = cartella temporanea: nessun .env del repo viene caricato da dotenv.
   const child = spawn(process.execPath, ['--import', tsxLoader, serverEntry], {
     cwd: tmpDir,
@@ -120,9 +128,9 @@ async function startOnce(extraEnv: Record<string, string>): Promise<TestServer |
   throw new Error(`Timeout avvio server di test:\n${out}`);
 }
 
-export async function startServer(extraEnv: Record<string, string> = {}): Promise<TestServer> {
+export async function startServer(extraEnv: Record<string, string> = {}, opts: StartOptions = {}): Promise<TestServer> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const srv = await startOnce(extraEnv);
+    const srv = await startOnce(extraEnv, opts);
     if (srv) return srv;
   }
   throw new Error('Impossibile avviare il server di test (porte occupate)');
