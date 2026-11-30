@@ -167,6 +167,10 @@ export default {
   lanJoinWarning:
     'Chiunque sia sul Wi-Fi di casa può entrare in questa campagna senza codice, leggere la chat e le trascrizioni vocali e giocare con qualsiasi personaggio.',
   lanJoinGuestHint: 'Metti gli ospiti su una rete Wi-Fi separata. Il DM ha sempre bisogno del PIN.',
+  lanJoinTvNote:
+    'Una TV entrata dal Wi-Fi di casa non riceve mai il codice di accesso: il suo QR mostra un link della rete di casa senza codice, anche se hai scelto un altro indirizzo.',
+  lanJoinOffResetConfirm:
+    'Vuoi anche generare un nuovo codice di accesso e far uscire tutti?\n\nOK (consigliato): chi ha preso il codice mentre il tavolo era aperto in casa resta fuori. Giocatori e TV dovranno usare il nuovo codice.\nAnnulla: chiudi solo l\'ingresso dalla rete di casa.',
   lanJoinNotConfigured:
     'L\'ingresso senza codice dalla rete di casa è spento su questo server (TRUSTED_LAN_CIDRS non è impostata).',
 } as const;

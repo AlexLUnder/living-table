@@ -10,4 +10,5 @@ export default {
   fullscreen: 'Schermo intero',
   scanToJoin: 'Inquadra per entrare',
   closeQr: 'Chiudi',
+  homeNetworkOnly: 'Rete di casa: prima collegati al Wi-Fi di casa',
 } as const;

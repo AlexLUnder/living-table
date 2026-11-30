@@ -33,8 +33,8 @@ interface TvDisplayViewProps {
   blindDrop: BlindDropPublic | null;
   mapPing: { locationId: number; x: number; y: number; color: string; senderName: string; ts: number } | null;
   tvOverlay: TvDisplayOverlay | null;
-  /** Player invite projected by the DM (QR code drawn locally). */
-  tvInvite: { url: string; title: string } | null;
+  /** Player invite projected by the DM (QR code drawn locally). `homeNetwork`: link without the join code, home Wi-Fi only. */
+  tvInvite: { url: string; title: string; homeNetwork?: boolean } | null;
   onDismissInvite: () => void;
   volume: number;
   muted: boolean;
@@ -283,6 +283,9 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
                 className="h-[min(68vh,80vw)] w-[min(68vh,80vw)] rounded-2xl"
               />
               <div className="text-3xl font-semibold text-slate-50">{t('tv.scanToJoin')}</div>
+              {tvInvite.homeNetwork && (
+                <div className="text-xl text-amber-100/90">{t('tv.homeNetworkOnly')}</div>
+              )}
               <div className="text-xs text-slate-500">{t('tv.closeQr')}</div>
             </div>
           </div>

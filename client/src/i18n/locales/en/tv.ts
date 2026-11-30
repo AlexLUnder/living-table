@@ -10,4 +10,5 @@ export default {
   fullscreen: 'Full screen',
   scanToJoin: 'Scan to join',
   closeQr: 'Close',
+  homeNetworkOnly: 'Home network: connect to the home Wi-Fi first',
 } as const;
