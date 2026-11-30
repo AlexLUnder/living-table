@@ -4,8 +4,12 @@ services:
     container_name: living-table
     restart: unless-stopped
     ports:
-      # LT_PUBLISH=127.0.0.1 pubblica solo in locale (es. dietro un reverse proxy); predefinito: tutte le interfacce.
-      - "${LT_PUBLISH:-0.0.0.0}:3001:3001"
+      # Predefinito: solo in locale (127.0.0.1), es. dietro Tailscale Serve o un reverse proxy.
+      # Per la rete di casa: LT_PUBLISH=<IP di questa macchina in casa>. Mai port forwarding o UPnP verso internet.
+      # Con `network_mode: host` questa sezione viene ignorata: l'ascolto lo decide HOST (es. HOST=127.0.0.1,192.168.1.20).
+      # L'ingresso senza codice dalla rete di casa (TRUSTED_LAN_CIDRS) funziona solo con `network_mode: host`:
+      # con la rete bridge i client arrivano dall'IP del gateway Docker, non dal proprio.
+      - "${LT_PUBLISH:-127.0.0.1}:3001:3001"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     env_file:
@@ -23,6 +27,17 @@ services:
       - ./audio:/app/public/audio
     depends_on:
       - faster-whisper
+    # Irrobustimento facoltativo (non provato qui: nessun Docker nell'ambiente di sviluppo). Prima di
+    # attivarlo, provalo sulla tua installazione. L'entrypoint parte da root solo per sistemare i
+    # proprietari dei dati vecchi e poi passa all'utente node con setpriv: gli servono CHOWN (chown),
+    # DAC_OVERRIDE/FOWNER (leggere e cambiare file di root con permessi stretti, es. session-secret 0600),
+    # SETUID e SETGID (setpriv). L'app non usa altre capability (porta 3001 > 1024).
+    # cap_drop: [ALL]
+    # cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # security_opt:
+    #   - no-new-privileges:true
+    # tmpfs:
+    #   - /tmp:size=1g,mode=1777   # caricamenti dei documenti (fino a MAX_DOCUMENT_MB) e analisi dei PDF
 
   faster-whisper:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
