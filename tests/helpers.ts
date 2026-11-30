@@ -346,3 +346,23 @@ export function connectSocket(baseUrl: string, cookie?: string): Promise<Socket>
     });
   });
 }
+
+export interface FakeHttpServer {
+  url: string;
+  close: () => Promise<void>;
+}
+
+/** Server HTTP finto su 127.0.0.x, porta libera in 3920-3990 (chiude anche le connessioni appese). */
+export async function startFakeHttp(handler: http.RequestListener, host = '127.0.0.1'): Promise<FakeHttpServer> {
+  const srv = http.createServer(handler);
+  await listenInRange(srv, host);
+  const addr = srv.address() as net.AddressInfo;
+  return {
+    url: `http://${host}:${addr.port}`,
+    close: () =>
+      new Promise<void>((r) => {
+        srv.closeAllConnections();
+        srv.close(() => r());
+      }),
+  };
+}

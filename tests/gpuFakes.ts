@@ -1,0 +1,108 @@
+import type http from 'node:http';
+import { startFakeHttp, type FakeHttpServer } from './helpers.ts';
+
+/** Registro condiviso delle chiamate ricevute dai servizi finti del nodo GPU. */
+export interface CallLog {
+  entries: string[];
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => (body += c));
+    req.on('end', () => resolve(body));
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(body));
+}
+
+// PNG 1x1 non nero (per il worker immagini finto).
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+
+export interface FakeImageWorker extends FakeHttpServer {
+  /** 'idle' | 'busy' = risposta di /health; 'hang' = non risponde; 'error' = 500. */
+  mode: 'idle' | 'busy' | 'hang' | 'error';
+  calls: string[];
+}
+
+/** Worker immagini finto: GET /health (busy controllabile), POST /unload e POST /generate registrati. */
+export async function startFakeImageWorker(log?: CallLog, host = '127.0.0.1'): Promise<FakeImageWorker> {
+  const state = { mode: 'idle' as FakeImageWorker['mode'], calls: [] as string[] };
+  const srv = await startFakeHttp(async (req, res) => {
+    const call = `${req.method} ${req.url}`;
+    state.calls.push(call);
+    log?.entries.push(`worker ${call}`);
+    await readBody(req);
+    if (req.method === 'GET' && req.url === '/health') {
+      if (state.mode === 'hang') return; // nessuna risposta: la sonda va in timeout
+      if (state.mode === 'error') return sendJson(res, 500, { error: 'boom' });
+      return sendJson(res, 200, { status: 'ok', busy: state.mode === 'busy' });
+    }
+    if (req.method === 'POST' && req.url === '/unload') return sendJson(res, 200, { unloaded: true });
+    if (req.method === 'POST' && req.url === '/generate') return sendJson(res, 200, { image_base64: TINY_PNG_BASE64 });
+    return sendJson(res, 404, { error: 'not found' });
+  }, host);
+  return Object.assign(state, srv);
+}
+
+export interface FakeOllama extends FakeHttpServer {
+  /** Modelli in VRAM restituiti da /api/ps. */
+  loaded: string[];
+  /** 'ok' = risponde; 'hang' = /api/ps non risponde; 'error' = /api/ps risponde 500. */
+  psMode: 'ok' | 'hang' | 'error';
+  calls: string[];
+  /** Corpi JSON delle richieste POST ricevute. */
+  bodies: Array<{ url: string; body: Record<string, unknown> }>;
+  /** Contenuto JSON (stringa) restituito da /api/chat. */
+  chatReply: string;
+}
+
+/** Ollama finto: GET /api/ps, POST /api/chat e /api/generate (anche keep_alive: 0) registrati. */
+export async function startFakeOllama(name: string, log?: CallLog, host = '127.0.0.1'): Promise<FakeOllama> {
+  const state = {
+    loaded: [] as string[],
+    psMode: 'ok' as FakeOllama['psMode'],
+    calls: [] as string[],
+    bodies: [] as FakeOllama['bodies'],
+    chatReply: '{}',
+  };
+  const srv = await startFakeHttp(async (req, res) => {
+    const raw = await readBody(req);
+    let body: Record<string, unknown> = {};
+    try {
+      body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    } catch {
+      body = {};
+    }
+    const call =
+      req.url === '/api/generate' && body.keep_alive === 0 ? `${req.method} ${req.url} keep_alive=0` : `${req.method} ${req.url}`;
+    state.calls.push(call);
+    log?.entries.push(`${name} ${call}`);
+    if (req.method === 'POST') state.bodies.push({ url: req.url ?? '', body });
+
+    if (req.method === 'GET' && req.url === '/api/ps') {
+      if (state.psMode === 'hang') return;
+      if (state.psMode === 'error') return sendJson(res, 500, { error: 'boom' });
+      return sendJson(res, 200, { models: state.loaded.map((m) => ({ name: m, model: m })) });
+    }
+    if (req.method === 'GET' && req.url === '/api/tags') return sendJson(res, 200, { models: [] });
+    if (req.method === 'POST' && req.url === '/api/chat') {
+      const model = String(body.model ?? '');
+      if (model && !state.loaded.includes(model)) state.loaded.push(model);
+      return sendJson(res, 200, { message: { role: 'assistant', content: state.chatReply } });
+    }
+    if (req.method === 'POST' && req.url === '/api/generate') {
+      const model = String(body.model ?? '');
+      if (body.keep_alive === 0) state.loaded = state.loaded.filter((m) => m !== model);
+      return sendJson(res, 200, { done: true });
+    }
+    return sendJson(res, 404, { error: 'not found' });
+  }, host);
+  return Object.assign(state, srv);
+}
