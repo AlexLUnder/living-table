@@ -122,6 +122,7 @@ export const ROUTE_POLICIES: RoutePolicy[] = [
   { method: 'POST', path: '/api/campaigns/:id/sessions/recap', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/sessions/advance', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/sessions/revoke', access: 'dm', campaign: C },
+  { method: 'POST', path: '/api/campaigns/:id/sessions/clear-history', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/tts/speak', access: 'dm', campaign: { from: 'body' } },
   { method: 'POST', path: '/api/campaigns/:id/prep/documents', access: 'dm', campaign: C },
   { method: 'GET', path: '/api/prep/documents/:docId/chunks', access: 'dm', campaign: row('source_documents') },

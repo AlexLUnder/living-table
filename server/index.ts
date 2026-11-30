@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -16,7 +17,7 @@ import {
   testDraftNeedsOwnKey,
 } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
-import { getPublicAiSettings, saveAiRuntimeSettings } from './ai/runtimeConfig.js';
+import { getAiCloudHosts, getPublicAiSettings, saveAiRuntimeSettings } from './ai/runtimeConfig.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { inPersonMicArbiter } from './ai/micArbiter.js';
 import { generateSessionRecap } from './ai/recap.js';
@@ -83,6 +84,7 @@ import {
   db,
   deleteCampaign,
   deleteCampaignItem,
+  deleteCampaignMessages,
   deleteCampaignMonster,
   deleteCharacter,
   deleteEntityRelation,
@@ -99,6 +101,7 @@ import {
   getCampaign,
   getCampaignLanguage,
   getCampaignMonster,
+  getCampaignDocumentBytes,
   getCampaignJoinCode,
   getCampaignSessionEpoch,
   getCampaignSnapshot,
@@ -178,9 +181,19 @@ import {
   tvOverlaySetSchema,
   voiceSpeakingSchema,
 } from './socketSchemas.js';
-import { parseDocumentFile, splitIntoChunks } from './prep/docParser.js';
+import { DocumentError, parseDocumentFromDisk, splitIntoChunks } from './prep/docParser.js';
 import { transcribeAudioBuffer } from './stt/whisperClient.js';
 import { synthesizeSpeech } from './tts/ttsClient.js';
+import {
+  detectAudioType,
+  detectImageType,
+  isAudioCategory,
+  isBlockedStaticPath,
+  isSafeSlotName,
+  mediaGuard,
+  setAppHeaders,
+  setMediaHeaders,
+} from './uploads.js';
 import type {
   AiSettingsUpdatePayload,
   AudioAmbience,
@@ -313,6 +326,12 @@ const io = new SocketIOServer(server, {
   allowRequest: (req, callback) => {
     callback(null, isOriginAllowed(req.headers.origin, req.headers, req.socket.remoteAddress));
   },
+});
+
+// Intestazioni di sicurezza su ogni risposta; /generated, /audio e i ritratti hanno una CSP propria.
+app.use((req, res, next) => {
+  setAppHeaders(res, requestHosts(req.headers, req.socket.remoteAddress));
+  next();
 });
 
 if (config.allowedOrigins.length) {
@@ -520,8 +539,13 @@ function requireAnySession(req: express.Request, res: express.Response, next: ex
   next();
 }
 
-app.use('/generated', requireAnySession, express.static(config.generatedDir));
-app.use('/audio', requireAnySession, express.static(config.audioDir));
+// File generati e caricati: intestazioni proprie (nosniff, CSP in sandbox), mai pagine o script (A5).
+const MEDIA_STATIC_OPTIONS = { index: false, redirect: false, dotfiles: 'ignore' } as const;
+const mediaNotFound: express.RequestHandler = (_req, res) => {
+  res.status(404).end();
+};
+app.use('/generated', mediaGuard, requireAnySession, express.static(config.generatedDir, MEDIA_STATIC_OPTIONS), mediaNotFound);
+app.use('/audio', mediaGuard, requireAnySession, express.static(config.audioDir, MEDIA_STATIC_OPTIONS), mediaNotFound);
 
 function scanAudioLibrary(): AudioLibrary {
   const lib: AudioLibrary = { music: {}, ambience: {}, sfx: {} };
@@ -539,22 +563,78 @@ function scanAudioLibrary(): AudioLibrary {
   return lib;
 }
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 30 * 1024 * 1024 },
-});
+/** Limiti comuni dei moduli multipart: un solo file, pochi campi brevi. */
+function multipartLimits(fileSize: number) {
+  return { fileSize, files: 1, fields: 20, fieldSize: 64 * 1024, parts: 24 };
+}
 
-const docUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
-    filename: (_req, file, cb) =>
-      cb(
-        null,
-        `lt-doc-${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(file.originalname || '')}`
-      ),
-  }),
-  limits: { fileSize: 200 * 1024 * 1024 },
-});
+/** Multer con il limite di dimensione annotato, per il messaggio 413 localizzato. */
+function withUploadLimit(maxBytes: number, mw: express.RequestHandler): express.RequestHandler {
+  return (req, res, next) => {
+    res.locals.uploadLimitBytes = maxBytes;
+    mw(req, res, next);
+  };
+}
+
+function limitMb(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return Number.isInteger(mb) ? String(mb) : mb.toFixed(2).replace(/\.?0+$/, '');
+}
+
+const imageUpload = withUploadLimit(
+  config.maxImageBytes,
+  multer({ storage: multer.memoryStorage(), limits: multipartLimits(config.maxImageBytes) }).single('image')
+);
+const audioUpload = withUploadLimit(
+  config.maxAudioBytes,
+  multer({ storage: multer.memoryStorage(), limits: multipartLimits(config.maxAudioBytes) }).single('file')
+);
+const sttUpload = withUploadLimit(
+  config.maxSttBytes,
+  multer({ storage: multer.memoryStorage(), limits: multipartLimits(config.maxSttBytes) }).single('audio')
+);
+
+// Documenti: su disco (file temporaneo senza l'estensione inviata), letti e cancellati dal gestore.
+const docUpload = withUploadLimit(
+  config.maxDocumentBytes,
+  multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+      filename: (_req, _file, cb) => cb(null, `lt-doc-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`),
+    }),
+    limits: multipartLimits(config.maxDocumentBytes),
+  }).single('file')
+);
+
+/** Campagne con un caricamento documento in corso: al massimo uno per campagna (A4). */
+const documentIngestInProgress = new Set<number>();
+
+function documentIngestLock(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  const campaignId = Number(req.params.id);
+  if (documentIngestInProgress.has(campaignId)) {
+    res.status(409).json({ error: ht(req, 'err.documentBusy'), code: 'document_busy' });
+    return;
+  }
+  documentIngestInProgress.add(campaignId);
+  res.on('close', () => documentIngestInProgress.delete(campaignId));
+  next();
+}
+
+/**
+ * Campi del corpo multipart (letti dopo il middleware di autorizzazione): stessa forma canonica degli
+ * id e stessi controlli di campagna delle richieste JSON. Ritorna false se la risposta è già inviata.
+ */
+function checkMultipartIds(req: express.Request, res: express.Response): boolean {
+  const match = matchRoutePolicy(req.method, req.path.toLowerCase());
+  if (!checkIdFormat(req, res, match)) return false;
+  const session = getSession(req);
+  if (!session) {
+    sendAuthError(req, res, 401, 'err.authRequired', 'auth_required');
+    return false;
+  }
+  const campaignId = match ? resolvePolicyCampaignId(match, req) : null;
+  return checkEntityRefs(req, res, match, session, campaignId);
+}
 
 gpuArbiter.on('status', (status) => {
   io.emit('gpu:status', { status });
@@ -702,17 +782,19 @@ app.get('/api/health', asyncRoute(async (req, res) => {
 
 app.get('/api/ai/settings', (req, res) => {
   const full = getPublicAiSettings();
+  const cloudHosts = getAiCloudHosts();
   if (getSession(req)?.role === 'dm') {
-    res.json(full);
+    res.json({ ...full, cloudHosts });
     return;
   }
-  // Giocatori e TV: solo modalità e provider, niente base URL né anteprime delle chiavi (A10).
+  // Giocatori e TV: solo modalità, provider e nomi host cloud, niente base URL né anteprime delle chiavi (A10).
   res.json({
     aiMode: full.aiMode,
     llmProvider: full.llmProvider,
     imageProvider: full.imageProvider,
     sttProvider: full.sttProvider,
     ttsProvider: full.ttsProvider,
+    cloudHosts,
   });
 });
 
@@ -849,9 +931,10 @@ app.post('/api/auth/logout', (req, res) => {
 
 /** Ritratti per la Lobby (prima di entrare): solo i file /generated/ referenziati da un personaggio. */
 app.get('/api/lobby/portraits/:characterId', (req, res) => {
+  setMediaHeaders(res);
   const rel = getCharacterPortraitPath(Number(req.params.characterId));
   const file = rel ? path.resolve(config.generatedDir, rel.slice('/generated/'.length)) : null;
-  if (!file || !file.startsWith(config.generatedDir + path.sep) || !fs.existsSync(file)) {
+  if (!file || !file.startsWith(config.generatedDir + path.sep) || isBlockedStaticPath(file) || !fs.existsSync(file)) {
     res.status(404).end();
     return;
   }
@@ -883,8 +966,9 @@ app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/campaigns', (_req, res) => {
-  // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso.
-  res.json({ campaigns: listLobbyCampaigns() });
+  // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso. cloudHosts: gli stessi nomi
+  // host della parte non riservata di /api/ai/settings, per l'avviso ai giocatori prima di entrare (A8).
+  res.json({ campaigns: listLobbyCampaigns(), aiCloudHosts: getAiCloudHosts() });
 });
 
 app.post('/api/campaigns', (req, res) => {
@@ -957,16 +1041,24 @@ app.get('/api/audio/library', (_req, res) => {
   res.json(scanAudioLibrary());
 });
 
-app.post('/api/audio/upload', upload.single('file'), (req, res) => {
-  const category = String(req.body?.category ?? '');
-  const slot = String(req.body?.slot ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!['music', 'ambience', 'sfx'].includes(category) || !slot || !req.file) {
+app.post('/api/audio/upload', audioUpload, (req, res) => {
+  if (!checkMultipartIds(req, res)) return;
+  const category = req.body?.category;
+  const slot = req.body?.slot;
+  // Categoria da un elenco fisso, slot con un modello rigido: niente punti né separatori di percorso.
+  if (!isAudioCategory(category) || !isSafeSlotName(slot) || !req.file) {
     res.status(400).json({ error: ht(req, 'err.invalidAudioUpload') });
+    return;
+  }
+  // Tipo ed estensione dal contenuto, non dal nome del file inviato (A5).
+  const detected = detectAudioType(req.file.buffer);
+  if (!detected) {
+    res.status(415).json({ error: ht(req, 'err.audioUnsupported'), code: 'unsupported_type' });
     return;
   }
   const dir = path.join(config.audioDir, category);
   fs.mkdirSync(dir, { recursive: true });
-  const ext = path.extname(req.file.originalname).toLowerCase() || '.mp3';
+  const ext = detected.ext;
   // Rimuove eventuali vecchi file per lo stesso slot
   for (const existing of fs.readdirSync(dir)) {
     if (path.basename(existing, path.extname(existing)) === slot) {
@@ -980,9 +1072,9 @@ app.post('/api/audio/upload', upload.single('file'), (req, res) => {
 });
 
 app.delete('/api/audio/:category/:slot', (req, res) => {
-  const category = String(req.params.category ?? '');
-  const slot = String(req.params.slot ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!['music', 'ambience', 'sfx'].includes(category) || !slot) {
+  const category = req.params.category;
+  const slot = req.params.slot;
+  if (!isAudioCategory(category) || !isSafeSlotName(slot)) {
     res.status(400).json({ error: ht(req, 'err.invalidParams') });
     return;
   }
@@ -1338,10 +1430,17 @@ app.patch('/api/locations/:id/scene-cast', (req, res) => {
   res.json({ location: loc });
 });
 
-app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => {
+app.post('/api/locations/:id/map-upload', imageUpload, (req, res) => {
+  if (!checkMultipartIds(req, res)) return;
   const locationId = Number(req.params.id);
   if (!req.file) {
     res.status(400).json({ error: ht(req, 'err.imageMissing') });
+    return;
+  }
+  // Solo PNG, JPEG e WebP, riconosciuti dai primi byte; l'estensione la decide il server (A5).
+  const detected = detectImageType(req.file.buffer);
+  if (!detected) {
+    res.status(415).json({ error: ht(req, 'err.imageUnsupported'), code: 'unsupported_type' });
     return;
   }
   const existingCampId = getRowCampaignId('locations', locationId);
@@ -1350,8 +1449,7 @@ app.post('/api/locations/:id/map-upload', upload.single('image'), (req, res) => 
     return;
   }
   pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.mapUpload'));
-  const rawExt = path.extname(req.file.originalname).toLowerCase();
-  const ext = /^\.[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : '.png';
+  const ext = detected.ext;
   // Suffisso casuale: il nome non si ricava dal luogo e dall'ora (B4).
   const filename = `${withRandomSuffix(`map_upload_${locationId}_${Date.now()}`)}${ext}`;
   fs.writeFileSync(path.join(config.generatedDir, filename), req.file.buffer);
@@ -2054,6 +2152,21 @@ app.post('/api/campaigns/:id/sessions/revoke', (req, res) => {
   res.json({ ok: true, sessionEpoch, disconnected });
 });
 
+// Privacy (A8): cancella chat e trascrizioni vocali della campagna. L'audio del microfono non viene
+// mai salvato dal server (resta in memoria solo per la trascrizione).
+app.post('/api/campaigns/:id/sessions/clear-history', (req, res) => {
+  const campaignId = Number(req.params.id);
+  if (!getCampaign(campaignId)) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  const deleted = deleteCampaignMessages(campaignId);
+  inPersonMicArbiter.clearCampaign(campaignId);
+  // Ogni client connesso (DM, giocatori, TV) ricarica lo stato senza i messaggi cancellati.
+  io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+  res.json({ ok: true, deleted });
+});
+
 // --- Local TTS ---
 app.post('/api/tts/speak', asyncRoute(async (req, res) => {
   const campaignId = Number(req.body?.campaignId ?? 1);
@@ -2075,31 +2188,62 @@ app.post('/api/tts/speak', asyncRoute(async (req, res) => {
 }));
 
 // --- DM Prep Studio: Sourcebooks, AI Extraction, Bestiary, Items, Relations, Beats & Batch Visuals ---
-app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRoute(async (req, res) => {
+app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const uploadedPath = req.file?.path;
   try {
+    if (!checkMultipartIds(req, res)) return;
     let title = String(req.body?.title ?? '').trim();
     const language = getCampaignLanguage(campaignId);
     let filename = tr(language, 'prep.notesFilename');
     let mimeType = 'text/plain';
     let rawText = '';
-    let extractedImages: Awaited<ReturnType<typeof parseDocumentFile>>['extractedImages'] = [];
+    let extractedImages: Awaited<ReturnType<typeof parseDocumentFromDisk>>['extractedImages'] = [];
+    const textTooLarge = () =>
+      res.status(413).json({
+        error: ht(req, 'err.documentTextTooLarge', { limit: limitMb(config.maxDocumentTextBytes) }),
+        code: 'document_text_too_large',
+      });
 
     if (req.file) {
+      if (!uploadedPath) {
+        res.status(400).json({ error: ht(req, 'err.documentUnsupported'), code: 'unsupported_type' });
+        return;
+      }
       filename = req.file.originalname || tr(language, 'prep.manualFilename');
-      mimeType = req.file.mimetype || 'application/octet-stream';
       if (!title) title = path.basename(filename, path.extname(filename));
-      const fileBuffer = uploadedPath ? fs.readFileSync(uploadedPath) : req.file.buffer;
-      const parsed = await parseDocumentFile(fileBuffer, filename, mimeType, config.generatedDir);
-      rawText = parsed.text;
-      extractedImages = parsed.extractedImages;
+      // Il tipo lo decide il contenuto (A4); .md resta Markdown solo per l'etichetta salvata.
+      const textMimeType = /\.(md|markdown)$/i.test(filename) ? 'text/markdown' : 'text/plain';
+      try {
+        const parsed = await parseDocumentFromDisk(uploadedPath, {
+          maxTextBytes: config.maxDocumentTextBytes,
+          generatedDir: config.generatedDir,
+          textMimeType,
+        });
+        rawText = parsed.text;
+        mimeType = parsed.mimeType;
+        extractedImages = parsed.extractedImages;
+      } catch (err) {
+        if (!(err instanceof DocumentError)) throw err;
+        if (err.code === 'textTooLarge') {
+          textTooLarge();
+        } else if (err.code === 'unreadable') {
+          res.status(422).json({ error: ht(req, 'err.documentUnreadable'), code: 'document_unreadable' });
+        } else {
+          res.status(415).json({ error: ht(req, 'err.documentUnsupported'), code: 'unsupported_type' });
+        }
+        return;
+      }
       if (!rawText && extractedImages.length > 0) {
         rawText = tr(language, 'prep.scannedPdf');
       }
     } else {
       rawText = String(req.body?.text ?? '').trim();
       if (!title) title = tr(language, 'prep.notesTitle');
+      if (Buffer.byteLength(rawText, 'utf8') > config.maxDocumentTextBytes) {
+        textTooLarge();
+        return;
+      }
     }
 
     if (!rawText) {
@@ -2110,6 +2254,15 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRou
     }
 
     const parsedChunks = splitIntoChunks(rawText, title);
+    // Quota per campagna sul testo salvato (A4).
+    const newBytes = parsedChunks.reduce((sum, c) => sum + Buffer.byteLength(c.content, 'utf8'), 0);
+    if (getCampaignDocumentBytes(campaignId) + newBytes > config.maxCampaignDocumentsBytes) {
+      res.status(413).json({
+        error: ht(req, 'err.documentQuota', { limit: limitMb(config.maxCampaignDocumentsBytes) }),
+        code: 'document_quota',
+      });
+      return;
+    }
     const created = createSourceDocument(
       campaignId,
       { title, filename, mimeType, charCount: rawText.length, extractedImages },
@@ -2125,16 +2278,25 @@ app.post('/api/campaigns/:id/prep/documents', docUpload.single('file'), asyncRou
     })();
 
     io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
-    res.json(created);
+    // Nessun testo del documento nella risposta: solo id, titoli, dimensioni e conteggi (A4).
+    res.json({
+      document: created.document,
+      chunks: created.chunks.map((c) => ({
+        id: c.id,
+        chunkIndex: c.chunkIndex,
+        chapterTitle: c.chapterTitle,
+        charCount: c.content.length,
+      })),
+    });
   } catch (err) {
     console.error('[PrepUpload] Errore caricamento documento:', err);
-    res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.documentIngest') });
+    if (!res.headersSent) res.status(500).json({ error: ht(req, 'err.documentIngest') });
   } finally {
     if (uploadedPath) {
       try {
-        if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
-      } catch {
-        // Ignora cleanup temp
+        fs.rmSync(uploadedPath, { force: true });
+      } catch (rmErr) {
+        console.warn('[PrepUpload] File temporaneo non rimosso:', rmErr);
       }
     }
   }
@@ -3108,7 +3270,7 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
 }));
 
 // --- Speech-to-Text ---
-app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, res) => {
+app.post('/api/stt/transcribe', sttUpload, asyncRoute(async (req, res) => {
   const session = getSession(req);
   const isDm = session?.role === 'dm';
   // Giocatore: campagna, ruolo, personaggio e nome dalla sessione. DM: dal modulo, con lo sblocco della campagna.
@@ -3152,6 +3314,12 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
     res.status(400).json({ error: ht(req, 'err.audioFileMissing') });
     return;
   }
+  // Registrazione del browser (MediaRecorder: webm/ogg/mp4) o WAV: tipo dai primi byte, non dal nome.
+  const sttAudio = detectAudioType(req.file.buffer);
+  if (!sttAudio) {
+    res.status(415).json({ error: ht(req, 'err.sttAudioUnsupported'), code: 'unsupported_type' });
+    return;
+  }
 
   const camp = getCampaign(campaignId);
   if (camp?.sessionMode === 'in_person') {
@@ -3191,8 +3359,8 @@ app.post('/api/stt/transcribe', upload.single('audio'), asyncRoute(async (req, r
 
   const stt = await transcribeAudioBuffer(
     req.file.buffer,
-    req.file.originalname,
-    req.file.mimetype,
+    `speech${sttAudio.ext}`,
+    sttAudio.mime,
     language,
     reqLang(req)
   );
@@ -3244,7 +3412,8 @@ app.use((err: unknown, req: express.Request, res: express.Response, next: expres
   }
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: ht(req, 'err.fileTooLarge') });
+      const limit = Number(res.locals.uploadLimitBytes) || 0;
+      res.status(413).json({ error: ht(req, 'err.fileTooLarge', { limit: limitMb(limit) }), code: 'file_too_large' });
       return;
     }
     res.status(400).json({ error: ht(req, 'err.upload', { message: err.message }) });
@@ -3263,7 +3432,7 @@ app.use((err: unknown, req: express.Request, res: express.Response, next: expres
 if (fs.existsSync(config.clientDistDir)) {
   app.use(express.static(config.clientDistDir));
   app.get('/{*splat}', (req, res, next) => {
-    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io') || req.path.startsWith('/generated')) {
+    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io') || req.path.startsWith('/generated') || req.path.startsWith('/audio/')) {
       next();
       return;
     }

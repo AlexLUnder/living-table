@@ -113,9 +113,18 @@ function shouldPlayGlobalAudio(
   return tableAudioOutput === 'dm' || tableAudioOutput === 'all';
 }
 
+/** Shows the server's (localized) error for a rejected upload or action. */
+async function alertUploadError(res: Response): Promise<void> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  const message = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`;
+  window.alert(message);
+}
+
 export function App() {
   const { t } = useI18n();
   const [campaigns, setCampaigns] = useState<LobbyCampaign[]>([]);
+  /** Cloud AI hosts that receive game data (empty = everything stays on local machines). */
+  const [aiCloudHosts, setAiCloudHosts] = useState<string[]>([]);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
   // Join code from an invite link (?code=...): read once, then removed from the address bar.
@@ -252,8 +261,9 @@ export function App() {
   const refreshCampaigns = useCallback(async (): Promise<LobbyCampaign[]> => {
     const res = await fetch('/api/campaigns');
     if (!res.ok) return [];
-    const data = (await res.json()) as { campaigns: LobbyCampaign[] };
+    const data = (await res.json()) as { campaigns: LobbyCampaign[]; aiCloudHosts?: string[] };
     setCampaigns(data.campaigns);
+    setAiCloudHosts(Array.isArray(data.aiCloudHosts) ? data.aiCloudHosts : []);
     return data.campaigns;
   }, []);
 
@@ -1030,6 +1040,7 @@ export function App() {
           characters={campaigns.find((c) => c.id === selectedCampaignId)?.characters ?? []}
           health={health}
           auth={auth}
+          aiCloudHosts={aiCloudHosts}
           notice={lobbyNotice}
           initialJoinCode={initialJoinCode}
           describeAuthError={describeAuthError}
@@ -2243,6 +2254,13 @@ export function App() {
                     onSignEveryoneOut={async () => {
                       await fetch(`/api/campaigns/${session.campaignId}/sessions/revoke`, { method: 'POST' });
                     }}
+                    onClearHistory={async () => {
+                      const res = await fetch(`/api/campaigns/${session.campaignId}/sessions/clear-history`, {
+                        method: 'POST',
+                      });
+                      if (res.ok) await fetchSnapshot(session.campaignId, session.role, session.characterId);
+                      else await alertUploadError(res);
+                    }}
                   />
                 </div>
               )}
@@ -2423,7 +2441,8 @@ export function App() {
               form.append('category', category);
               form.append('slot', slot);
               form.append('file', file);
-              await fetch('/api/audio/upload', { method: 'POST', body: form });
+              const res = await fetch('/api/audio/upload', { method: 'POST', body: form });
+              if (!res.ok) await alertUploadError(res);
             }}
             onDeleteAudio={async (category, slot) => {
               await fetch(`/api/audio/${category}/${encodeURIComponent(slot)}`, { method: 'DELETE' });
@@ -2578,10 +2597,11 @@ export function App() {
             if (!displayedLocation) return;
             const form = new FormData();
             form.append('image', file);
-            await fetch(`/api/locations/${displayedLocation.id}/map-upload`, {
+            const res = await fetch(`/api/locations/${displayedLocation.id}/map-upload`, {
               method: 'POST',
               body: form,
             });
+            if (!res.ok) await alertUploadError(res);
           }}
           onPingMap={(x, y) => {
             if (!displayedLocation) return;

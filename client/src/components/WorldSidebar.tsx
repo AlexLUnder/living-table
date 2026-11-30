@@ -259,7 +259,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
   const triggerAudioFilePicker = (category: 'music' | 'ambience' | 'sfx', slot: string) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'audio/*';
+    input.accept = 'audio/mpeg,audio/ogg,audio/wav,audio/webm,audio/mp4,.mp3,.ogg,.wav,.webm,.m4a';
     input.onchange = () => {
       const f = input.files?.[0];
       if (f) onUploadAudio(category, slot, f);

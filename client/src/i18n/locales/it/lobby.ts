@@ -32,6 +32,8 @@ export default {
   featureVoice: 'Voce',
   featureMapScenes: 'Mappa & Scene',
   featureCoDm: 'Co-DM',
+  cloudNotice:
+    "Questo tavolo usa un'AI cloud: testi di gioco, audio del microfono e immagini vengono inviati a {hosts}. Entra solo se al tavolo siete tutti d'accordo.",
   newPc: 'Nuovo PG',
   noCharacters:
     'Nessun personaggio ancora in questa campagna. Crea i tuoi eroi su misura oppure genera subito un party base pronto per giocare.',

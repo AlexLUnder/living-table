@@ -7,6 +7,13 @@ import type { Language } from './types.js';
 export const DM_PIN_MIN_LENGTH = 8;
 const rawDmPin = (process.env.DM_PIN ?? '').trim();
 
+/** Limite in byte da una variabile in MB (anche decimale); valori assenti o non validi -> predefinito. */
+export function envMegabytes(raw: string | undefined, defaultMb: number): number {
+  const n = Number((raw ?? '').trim());
+  const mb = (raw ?? '').trim() !== '' && Number.isFinite(n) && n > 0 ? n : defaultMb;
+  return Math.floor(mb * 1024 * 1024);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   // Indirizzo di ascolto (vuoto = tutte le interfacce, come prima).
@@ -55,6 +62,16 @@ export const config = {
   fluxSshUser: process.env.FLUX_SSH_USER ?? '',
   fluxJobWorkdir: process.env.FLUX_JOB_WORKDIR ?? '',
   fluxJobScript: process.env.FLUX_JOB_SCRIPT ?? '',
+  // Token condiviso con il worker FLUX (Authorization: Bearer); vuoto = nessun token inviato.
+  fluxWorkerToken: (process.env.FLUX_WORKER_TOKEN ?? '').trim(),
+
+  // Limiti dei caricamenti (A4/A5), in byte.
+  maxDocumentBytes: envMegabytes(process.env.MAX_DOCUMENT_MB, 50),
+  maxDocumentTextBytes: envMegabytes(process.env.MAX_DOCUMENT_TEXT_MB, 5),
+  maxCampaignDocumentsBytes: envMegabytes(process.env.MAX_CAMPAIGN_DOCUMENTS_MB, 50),
+  maxImageBytes: envMegabytes(process.env.MAX_IMAGE_MB, 20),
+  maxAudioBytes: envMegabytes(process.env.MAX_AUDIO_MB, 30),
+  maxSttBytes: envMegabytes(process.env.MAX_STT_MB, 15),
 
   // AI Mode & Cloud BYOK (OpenAI-compatible defaults, optional)
   aiMode: (process.env.AI_MODE ?? 'local') as 'local' | 'cloud' | 'hybrid' | 'none',

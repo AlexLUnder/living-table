@@ -136,4 +136,9 @@ export default {
   signEveryoneOutConfirm:
     'Sign out every player and TV screen at this table? They will need to enter the join code again to come back. You stay signed in.',
   signedOutByDm: 'The DM signed everyone out of this table. Enter the join code to come back.',
+  privacy: 'Privacy',
+  clearHistory: 'Delete session history',
+  clearHistoryHint: 'Removes the chat and voice transcripts of this campaign from the server.',
+  clearHistoryConfirm:
+    "Delete this campaign's session history? Every chat message and voice transcript will be permanently removed from the server, for everyone at the table. Characters, maps, notes and recaps stay as they are. This can't be undone.",
 } as const;

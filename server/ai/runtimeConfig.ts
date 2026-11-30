@@ -309,6 +309,29 @@ export function getPublicAiSettings(): AiSettingsPublic {
   return toPublicAiSettings(getAiRuntimeSettings());
 }
 
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Host dei provider cloud a cui il server invia dati di gioco (testo, audio del microfono, immagini)
+ * con le impostazioni attuali; vuoto se tutto resta locale. Solo nomi host: niente percorsi né chiavi.
+ */
+export function getAiCloudHosts(s: AiRuntimeSettings = getAiRuntimeSettings()): string[] {
+  if (s.aiMode === 'none') return [];
+  const urls = [
+    s.llmProvider === 'cloud' ? s.cloudLlmBaseUrl : '',
+    s.imageProvider === 'cloud' ? s.cloudImageBaseUrl : '',
+    s.sttProvider === 'cloud' ? s.cloudSttBaseUrl : '',
+    s.ttsProvider === 'cloud' ? s.cloudTtsBaseUrl : '',
+  ];
+  return [...new Set(urls.filter(Boolean).map(hostOf).filter((h): h is string => Boolean(h)))];
+}
+
 export function saveAiRuntimeSettings(patch: AiSettingsUpdatePayload): AiSettingsPublic {
   const current = getAiRuntimeSettings();
   const next = mergeAiSettings(current, patch);

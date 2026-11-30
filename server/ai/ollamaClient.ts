@@ -261,7 +261,9 @@ async function callOllamaChat(
       clearTimeout(timer);
       if (res.status === 429 || res.status === 503) {
         const bodyText = await res.text().catch(() => '');
-        lastError = new Error(`Ollama ${model} busy (${res.status}): ${bodyText.slice(0, 120)}`);
+        // Il corpo della risposta resta nel log del server, mai nel messaggio d'errore verso i client.
+        logUpstreamError('Ollama', res.status, bodyText);
+        lastError = new Error(`Ollama ${model} busy (${res.status})`);
         if (attemptIdx < retryDelays.length) {
           await sleep(retryDelays[attemptIdx]);
           continue;
@@ -274,6 +276,7 @@ async function callOllamaChat(
           await sleep(retryDelays[attemptIdx]);
           continue;
         }
+        logUpstreamError('Ollama', res.status, errBody);
         throw new Error(`Ollama ${model} HTTP ${res.status}`);
       }
       const payload = (await res.json()) as { message?: { content?: string } };

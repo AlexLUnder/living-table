@@ -3,6 +3,7 @@ import path from 'node:path';
 import { extractImages, extractText, getDocumentProxy } from 'unpdf';
 import { withRandomSuffix } from '../fileNames.js';
 import type { ExtractedDocImage } from '../types.js';
+import { decodeUtf8Text, isUtf8TextPrefix, looksLikePdf } from '../uploads.js';
 
 type PdfProxy = Awaited<ReturnType<typeof getDocumentProxy>>;
 
@@ -106,27 +107,78 @@ export async function extractDocumentText(
   return buffer.toString('utf-8').replace(/\r\n/g, '\n').trim();
 }
 
-export async function parseDocumentFile(
-  buffer: Buffer,
-  filename: string,
-  mimeType: string,
-  generatedDir: string
-): Promise<{ text: string; extractedImages: ExtractedDocImage[] }> {
-  const ext = path.extname(filename).toLowerCase();
-  if (ext === '.pdf' || mimeType === 'application/pdf') {
+/** Errore di caricamento documento con un codice che il server traduce (A4). */
+export class DocumentError extends Error {
+  constructor(readonly code: 'unsupported' | 'textTooLarge' | 'unreadable') {
+    super(code);
+    this.name = 'DocumentError';
+  }
+}
+
+function readHead(filePath: string, bytes: number): Buffer {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(bytes);
+    const n = fs.readSync(fd, buf, 0, bytes, 0);
+    return buf.subarray(0, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Testo di un PDF pagina per pagina, fermandosi appena supera il limite (in byte UTF-8). */
+async function extractPdfPagesCapped(pdf: PdfProxy, maxTextBytes: number): Promise<string[]> {
+  const pages: string[] = [];
+  let total = 0;
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+    const content = await (await pdf.getPage(pageNumber)).getTextContent();
+    const text = content.items
+      .filter((item) => 'str' in item && item.str != null)
+      .map((item) => {
+        const it = item as { str: string; hasEOL?: boolean };
+        return it.str + (it.hasEOL ? '\n' : '');
+      })
+      .join('');
+    total += Buffer.byteLength(text, 'utf8') + 2;
+    if (total > maxTextBytes) throw new DocumentError('textTooLarge');
+    pages.push(text);
+  }
+  return pages;
+}
+
+/**
+ * Documento caricato su disco: il tipo lo decide il contenuto (intestazione PDF, oppure testo UTF-8
+ * senza byte nulli), non il nome né il tipo dichiarato. Il testo estratto non supera maxTextBytes.
+ */
+export async function parseDocumentFromDisk(
+  filePath: string,
+  opts: { maxTextBytes: number; generatedDir: string; textMimeType: string }
+): Promise<{ mimeType: string; text: string; extractedImages: ExtractedDocImage[] }> {
+  const size = fs.statSync(filePath).size;
+  const head = readHead(filePath, 1024);
+  if (looksLikePdf(head)) {
     let pdf: PdfProxy | null = null;
     try {
-      pdf = await getDocumentProxy(new Uint8Array(buffer));
-      const result = await extractText(pdf, { mergePages: false });
-      const pages = Array.isArray(result.text) ? result.text : [String(result.text ?? '')];
+      try {
+        pdf = await getDocumentProxy(new Uint8Array(fs.readFileSync(filePath)));
+      } catch {
+        throw new DocumentError('unreadable');
+      }
+      let pages: string[];
+      try {
+        pages = await extractPdfPagesCapped(pdf, opts.maxTextBytes);
+      } catch (err) {
+        if (err instanceof DocumentError) throw err;
+        throw new DocumentError('unreadable');
+      }
       const text = pages.join('\n\n').replace(/\r\n/g, '\n').trim();
       let extractedImages: ExtractedDocImage[] = [];
       try {
-        extractedImages = await extractPdfImagesFromProxy(pdf, generatedDir, pages);
+        extractedImages = await extractPdfImagesFromProxy(pdf, opts.generatedDir, pages);
       } catch (imgErr) {
         console.warn('[DocParser] Estrazione immagini PDF saltata:', imgErr);
       }
-      return { text, extractedImages };
+      return { mimeType: 'application/pdf', text, extractedImages };
     } finally {
       const maybeDestroyable = pdf as unknown as { destroy?: () => Promise<void> } | null;
       if (maybeDestroyable && typeof maybeDestroyable.destroy === 'function') {
@@ -134,8 +186,14 @@ export async function parseDocumentFile(
       }
     }
   }
+  // Testo: il primo blocco deve già essere testo, poi il limite prima di leggere tutto il file.
+  if (!isUtf8TextPrefix(head, size <= head.length)) throw new DocumentError('unsupported');
+  if (size > opts.maxTextBytes) throw new DocumentError('textTooLarge');
+  const decoded = decodeUtf8Text(fs.readFileSync(filePath));
+  if (decoded === null) throw new DocumentError('unsupported');
   return {
-    text: buffer.toString('utf-8').replace(/\r\n/g, '\n').trim(),
+    mimeType: opts.textMimeType,
+    text: decoded.replace(/^﻿/, '').replace(/\r\n/g, '\n').trim(),
     extractedImages: [],
   };
 }
@@ -160,6 +218,25 @@ function isCleanSectionHeading(trimmed: string): boolean {
     }
   }
   return true;
+}
+
+/** Dimensione massima di un capitolo salvato (caratteri). */
+export const MAX_CHUNK_CHARS = 4200;
+
+/** Spezza un testo in pezzi di al più `max` caratteri, preferendo a capo o spazi come punto di taglio. */
+function splitOversized(text: string, max: number): string[] {
+  if (text.length <= max) return [text];
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const window = rest.slice(0, max);
+    let cut = Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^[ \n]+/, '');
+  }
+  if (rest) out.push(rest);
+  return out;
 }
 
 export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedChunk[] {
@@ -190,7 +267,7 @@ export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedC
   }
 
   const chunks: ParsedChunk[] = [];
-  const MAX_CHARS = 4200;
+  const MAX_CHARS = MAX_CHUNK_CHARS;
 
   for (const sec of sections) {
     const text = sec.body.join('\n').trim();
@@ -198,7 +275,8 @@ export function splitIntoChunks(rawText: string, fallbackTitle: string): ParsedC
     if (text.length <= MAX_CHARS) {
       chunks.push({ chapterTitle: sec.title, content: text });
     } else {
-      const paragraphs = text.split(/\n{2,}/);
+      // Un paragrafo più lungo del limite (testo senza righe vuote) viene spezzato: mai un capitolo gigante (A4).
+      const paragraphs = text.split(/\n{2,}/).flatMap((p) => splitOversized(p, MAX_CHARS));
       let buf = '';
       let part = 1;
       for (const p of paragraphs) {

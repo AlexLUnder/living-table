@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, KeyRound, Link2, LogOut, RefreshCw, Tv } from 'lucide-react';
+import { Copy, Eraser, KeyRound, Link2, LogOut, RefreshCw, Tv } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface TableAccessPanelProps {
@@ -8,6 +8,8 @@ interface TableAccessPanelProps {
   onRegenerate: () => Promise<void>;
   /** Signs out every player and TV session of this campaign (they must enter the code again). */
   onSignEveryoneOut: () => Promise<void>;
+  /** Deletes this campaign's chat messages and voice transcripts. */
+  onClearHistory: () => Promise<void>;
 }
 
 /** DM-only panel: campaign join code, invite links for players and the TV, code regeneration and sign-out of everyone. */
@@ -16,11 +18,13 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
   joinCode,
   onRegenerate,
   onSignEveryoneOut,
+  onClearHistory,
 }) => {
   const { t } = useI18n();
   const [copied, setCopied] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const playerLink = `${origin}/?campaign=${campaignId}&code=${encodeURIComponent(joinCode)}`;
@@ -91,6 +95,26 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
           }}
         >
           <LogOut className="h-3.5 w-3.5" /> {t('app.signEveryoneOut')}
+        </button>
+      </div>
+      <div className="border-t border-slate-800 pt-2.5 space-y-1.5">
+        <div className="text-[11px] uppercase tracking-wider text-slate-400">{t('app.privacy')}</div>
+        <p className="text-[11px] leading-relaxed text-slate-400">{t('app.clearHistoryHint')}</p>
+        <button
+          type="button"
+          disabled={clearing}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 cursor-pointer disabled:opacity-50"
+          onClick={async () => {
+            if (!window.confirm(t('app.clearHistoryConfirm'))) return;
+            setClearing(true);
+            try {
+              await onClearHistory();
+            } finally {
+              setClearing(false);
+            }
+          }}
+        >
+          <Eraser className="h-3.5 w-3.5" /> {t('app.clearHistory')}
         </button>
       </div>
     </div>

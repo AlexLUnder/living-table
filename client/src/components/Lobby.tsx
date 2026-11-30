@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CloudUpload,
   Crown,
   Cpu,
   KeyRound,
@@ -30,6 +31,8 @@ interface LobbyProps {
   characters: LobbyCharacter[];
   health: NodeHealth | null;
   auth: AuthState | null;
+  /** Cloud AI hosts that receive game text, microphone audio and images (empty = all local). */
+  aiCloudHosts: string[];
   /** Short message shown at the top (e.g. session expired). */
   notice: string | null;
   /** Join code from an invite link, used to prefill the code field. */
@@ -90,6 +93,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   characters,
   health,
   auth,
+  aiCloudHosts,
   notice,
   initialJoinCode,
   describeAuthError,
@@ -582,6 +586,16 @@ export const Lobby: React.FC<LobbyProps> = ({
                 )}
               </div>
             </div>
+
+            {aiCloudHosts.length > 0 && (
+              <div
+                role="note"
+                className="mb-4 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 leading-relaxed"
+              >
+                <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <span>{t('lobby.cloudNotice', { hosts: aiCloudHosts.join(', ') })}</span>
+              </div>
+            )}
 
             {joinCodeForm}
 

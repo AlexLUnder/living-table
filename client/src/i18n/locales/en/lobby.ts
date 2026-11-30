@@ -32,6 +32,8 @@ export default {
   featureVoice: 'Voice',
   featureMapScenes: 'Map & Scenes',
   featureCoDm: 'Co-DM',
+  cloudNotice:
+    'This table uses cloud AI: game text, microphone audio and images are sent to {hosts}. Join only if everyone at the table is fine with that.',
   newPc: 'New PC',
   noCharacters:
     'No characters in this campaign yet. Build your own heroes or create a ready-to-play starter party right away.',

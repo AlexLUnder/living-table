@@ -197,6 +197,11 @@ export class InPersonMicArbiter {
     this.recentTranscripts.set(campaignId, list.slice(-10));
     return false;
   }
+
+  /** Dimentica le trascrizioni recenti della campagna (cancellazione della cronologia). */
+  clearCampaign(campaignId: number): void {
+    this.recentTranscripts.delete(campaignId);
+  }
 }
 
 export const inPersonMicArbiter = new InPersonMicArbiter();

@@ -143,4 +143,9 @@ export default {
   signEveryoneOutConfirm:
     'Far uscire tutti i giocatori e gli schermi TV da questo tavolo? Per rientrare dovranno inserire di nuovo il codice di accesso. Tu resti dentro.',
   signedOutByDm: 'Il DM ha fatto uscire tutti da questo tavolo. Inserisci il codice di accesso per rientrare.',
+  privacy: 'Privacy',
+  clearHistory: 'Cancella cronologia sessione',
+  clearHistoryHint: 'Elimina dal server la chat e le trascrizioni vocali di questa campagna.',
+  clearHistoryConfirm:
+    'Cancellare la cronologia di sessione di questa campagna? Tutti i messaggi di chat e le trascrizioni vocali verranno eliminati definitivamente dal server, per tutto il tavolo. Personaggi, mappe, note e riepiloghi restano invariati. Non si può annullare.',
 } as const;

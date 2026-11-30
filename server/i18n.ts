@@ -260,8 +260,19 @@ const it = {
   'err.whisperUnavailable': 'Whisper non disponibile',
   'err.sttDisabled': 'STT disattivato (modalità Solo Tavolo o senza voce)',
   'err.sttKeyMissing': 'API key Cloud STT mancante',
-  'err.fileTooLarge': 'File troppo grande (limite massimo: 200 MB per manuali).',
+  'err.fileTooLarge': 'File troppo grande (limite: {limit} MB).',
   'err.upload': 'Errore upload: {message}',
+  'err.documentUnsupported': 'Sono accettati solo file PDF, di testo (.txt) e Markdown (.md).',
+  'err.documentTextTooLarge':
+    'Il documento contiene troppo testo (limite: {limit} MB di testo). Dividilo in file più piccoli.',
+  'err.documentUnreadable': 'Impossibile leggere questo PDF: potrebbe essere danneggiato o protetto da password.',
+  'err.documentBusy':
+    'È già in corso il caricamento di un altro documento per questa campagna. Riprova quando ha finito.',
+  'err.documentQuota':
+    'Lo spazio per i documenti di questa campagna è esaurito (limite: {limit} MB). Elimina un documento che non ti serve più e riprova.',
+  'err.imageUnsupported': 'Sono accettate solo immagini PNG, JPEG e WebP.',
+  'err.audioUnsupported': 'Sono accettati solo file audio MP3, OGG, WAV, WebM e M4A.',
+  'err.sttAudioUnsupported': 'Formato della registrazione audio non supportato.',
   'err.badRequest': 'Richiesta non valida',
   'err.internal': 'Errore interno del server',
 
@@ -565,8 +576,18 @@ const en: Record<I18nKey, string> = {
   'err.whisperUnavailable': 'Whisper unavailable',
   'err.sttDisabled': 'Speech-to-text is off (table-only or voiceless mode)',
   'err.sttKeyMissing': 'Missing Cloud STT API key',
-  'err.fileTooLarge': 'File too large (limit: 200 MB for books).',
+  'err.fileTooLarge': 'File too large (limit: {limit} MB).',
   'err.upload': 'Upload error: {message}',
+  'err.documentUnsupported': 'Only PDF, plain text (.txt) and Markdown (.md) files are accepted.',
+  'err.documentTextTooLarge':
+    'This document has too much text (limit: {limit} MB of text). Split it into smaller files.',
+  'err.documentUnreadable': "Couldn't read this PDF. It may be damaged or password-protected.",
+  'err.documentBusy': 'Another document is still being processed for this campaign. Try again once it has finished.',
+  'err.documentQuota':
+    "This campaign's document storage is full (limit: {limit} MB). Delete a document you no longer need and try again.",
+  'err.imageUnsupported': 'Only PNG, JPEG and WebP images are accepted.',
+  'err.audioUnsupported': 'Only MP3, OGG, WAV, WebM and M4A audio files are accepted.',
+  'err.sttAudioUnsupported': 'Unsupported audio recording format.',
   'err.badRequest': 'Invalid request',
   'err.internal': 'Internal server error',
 

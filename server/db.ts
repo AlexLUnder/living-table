@@ -2483,6 +2483,22 @@ export function updateSourceChunkTranslation(
   return getSourceChunkById(chunkId);
 }
 
+/** Byte di testo dei documenti già salvati nella campagna (capitoli e traduzioni), per la quota (A4). */
+export function getCampaignDocumentBytes(campaignId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0) + COALESCE(SUM(LENGTH(CAST(translated_content AS BLOB))), 0) AS bytes
+       FROM source_chunks WHERE campaign_id = ?`
+    )
+    .get(campaignId) as Row | undefined;
+  return Number(row?.bytes ?? 0);
+}
+
+/** Cancella la cronologia della campagna: messaggi di chat e trascrizioni vocali (A8). */
+export function deleteCampaignMessages(campaignId: number): number {
+  return Number(db.prepare('DELETE FROM messages WHERE campaign_id = ?').run(campaignId).changes);
+}
+
 export function deleteSourceDocument(docId: number): boolean {
   const res = db.prepare('DELETE FROM source_documents WHERE id = ?').run(docId);
   return res.changes > 0;
