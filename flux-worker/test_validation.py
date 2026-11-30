@@ -11,19 +11,26 @@ from validation import (
     ValidationError,
     body_size_status,
     check_image_pixels,
+    ensure_private_dir,
     is_loopback_bind,
     lock_owned_by,
+    lora_switch_wait,
     make_lock_owner,
     ollama_runner_listed,
     parse_gpu_usage,
+    parse_lock_owner,
     parse_max_body_bytes,
+    parse_non_negative_number,
     parse_ollama_url,
     parse_port,
     parse_positive_int,
     parse_positive_number,
+    parse_result_message,
+    pid_alive,
     plan_lora,
     resolve_lora_path,
     select_lora,
+    stale_lock_reason,
     token_matches,
     validate_batch,
     validate_guidance,
@@ -33,6 +40,7 @@ from validation import (
     validate_seed,
     validate_side,
     validate_steps,
+    write_json_atomic,
 )
 
 
@@ -218,14 +226,144 @@ class EnvTest(unittest.TestCase):
 
 class GpuLockTest(unittest.TestCase):
     def test_owner(self):
-        owner = make_lock_owner(4242, "ab12")
-        self.assertEqual(owner, "living-table-4242-ab12")
+        owner = make_lock_owner(4242, "ab12", 1764500000.7)
+        self.assertEqual(owner, "living-table-4242-ab12-1764500000")
         self.assertTrue(lock_owned_by(owner, 4242))
+        self.assertEqual(parse_lock_owner(owner), (4242, 1764500000))
+        # Written by the previous version, without the start time.
+        self.assertEqual(parse_lock_owner("living-table-4242-ab12"), (4242, None))
+        for foreign in [None, "", "training-job 4242", "living-table-x-ab12", "living-table-42-AB12-1",
+                        "living-table-42-ab12-1 extra", "other-living-table-42-ab12-1"]:
+            with self.subTest(content=foreign):
+                self.assertIsNone(parse_lock_owner(foreign))
 
     def test_other_jobs_are_not_ours(self):
         for content in [None, "", "living-table-42-ab12", "living-table-424-x", "training-job 4242", "living-table-4242"]:
             with self.subTest(content=content):
                 self.assertFalse(lock_owned_by(content, 4242))
+
+
+class StaleLockTest(unittest.TestCase):
+    NOW = 1764500000
+
+    def reason(self, content, alive=True, max_age=900):
+        return stale_lock_reason(content, self.NOW, max_age, lambda pid: alive)
+
+    def test_alive_and_recent_is_kept(self):
+        self.assertIsNone(self.reason(make_lock_owner(42, "ab", self.NOW - 10)))
+        self.assertIsNone(self.reason(make_lock_owner(42, "ab", self.NOW - 900)))
+        # Start time in the future (clock changed): not old.
+        self.assertIsNone(self.reason(make_lock_owner(42, "ab", self.NOW + 5000)))
+        # Old format without a start time: kept while the process lives.
+        self.assertIsNone(self.reason("living-table-42-ab"))
+
+    def test_dead_owner_is_stale(self):
+        self.assertIsNotNone(self.reason(make_lock_owner(42, "ab", self.NOW - 1), alive=False))
+        self.assertIsNotNone(self.reason("living-table-42-ab", alive=False))
+
+    def test_old_lock_is_stale_even_if_pid_alive(self):
+        # The pid may have been reused by another process after a crash.
+        self.assertIsNotNone(self.reason(make_lock_owner(42, "ab", self.NOW - 901)))
+        self.assertIsNotNone(self.reason(make_lock_owner(42, "ab", self.NOW - 100), max_age=60))
+
+    def test_locks_of_other_programs_are_never_stale(self):
+        for content in [None, "", "training-job 4242", "comfyui started 2020-01-01"]:
+            with self.subTest(content=content):
+                self.assertIsNone(self.reason(content, alive=False, max_age=1))
+
+    def test_pid_check_is_only_called_with_the_owner_pid(self):
+        seen = []
+        stale_lock_reason(make_lock_owner(4242, "ab", self.NOW), self.NOW, 900, lambda pid: seen.append(pid) or True)
+        self.assertEqual(seen, [4242])
+
+    def test_pid_alive(self):
+        self.assertTrue(pid_alive(os.getpid()))
+        # Invalid pids: assume alive, never remove a lock on a guess.
+        for pid in [0, -1, True, "42"]:
+            with self.subTest(pid=pid):
+                self.assertTrue(pid_alive(pid))
+
+    @unittest.skipIf(os.name == "nt", "POSIX processes")
+    def test_pid_alive_finished_process(self):
+        import subprocess
+        child = subprocess.Popen(["true"])
+        child.wait()
+        self.assertFalse(pid_alive(child.pid))
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_private_dir(self):
+        with tempfile.TemporaryDirectory() as base:
+            target = os.path.join(base, "locks")
+            self.assertEqual(ensure_private_dir(target), target)
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
+            os.chmod(target, 0o777)
+            ensure_private_dir(target)
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
+            link = os.path.join(base, "link")
+            os.symlink(target, link)
+            with self.assertRaises(ValueError):
+                ensure_private_dir(link)
+
+
+class ResultChannelTest(unittest.TestCase):
+    def test_matching_id(self):
+        self.assertEqual(parse_result_message('{"id": "j1", "ok": true}', "j1"), {"ok": True, "error": ""})
+        self.assertEqual(parse_result_message('{"id": "j1", "ok": false, "error": "boom"}', "j1"),
+                         {"ok": False, "error": "boom"})
+        self.assertEqual(parse_result_message('{"id": "L", "ready": true, "ok": true}', "L"),
+                         {"ok": True, "error": "", "ready": True})
+
+    def test_other_job_or_garbage_is_ignored(self):
+        for text in [None, "", "{", "[]", '"x"', '{"ok": true}', '{"id": "j2", "ok": true}',
+                     '@@RESULT {"id": "j1", "ok": true}', '{"id": 1, "ok": true}']:
+            with self.subTest(text=text):
+                self.assertIsNone(parse_result_message(text, "j1"))
+        self.assertIsNone(parse_result_message('{"id": "", "ok": true}', ""))
+
+    def test_ok_must_be_true_and_error_is_short(self):
+        self.assertEqual(parse_result_message('{"id": "j", "ok": "yes"}', "j")["ok"], False)
+        self.assertEqual(len(parse_result_message('{"id": "j", "ok": false, "error": "%s"}' % ("x" * 1000), "j")["error"]),
+                         300)
+
+    def test_atomic_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "result.json")
+            write_json_atomic(path, {"id": "j1", "ok": False})
+            write_json_atomic(path, {"id": "j1", "ok": True})
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(parse_result_message(handle.read(), "j1"), {"ok": True, "error": ""})
+            self.assertEqual(os.listdir(directory), ["result.json"])  # no temp file left behind
+            with self.assertRaises(TypeError):
+                write_json_atomic(path, {"bad": object()})
+            self.assertEqual(os.listdir(directory), ["result.json"])
+
+
+class LoraSwitchTest(unittest.TestCase):
+    def test_no_switch_is_always_served(self):
+        self.assertEqual(lora_switch_wait(False, 1000.0, 1001.0, 300), 0)
+
+    def test_first_switch_is_served(self):
+        self.assertEqual(lora_switch_wait(True, None, 1000.0, 300), 0)
+
+    def test_switch_inside_the_interval_waits(self):
+        self.assertEqual(lora_switch_wait(True, 1000.0, 1010.0, 300), 290)
+        self.assertEqual(lora_switch_wait(True, 1000.0, 1299.5, 300), 1)
+        self.assertEqual(lora_switch_wait(True, 1000.0, 1299.99, 300), 1)
+
+    def test_switch_after_the_interval_is_served(self):
+        self.assertEqual(lora_switch_wait(True, 1000.0, 1300.0, 300), 0)
+        self.assertEqual(lora_switch_wait(True, 1000.0, 5000.0, 300), 0)
+
+    def test_zero_disables_the_limit(self):
+        self.assertEqual(lora_switch_wait(True, 1000.0, 1000.0, 0), 0)
+
+    def test_env(self):
+        self.assertEqual(parse_non_negative_number(None, 300), 300)
+        self.assertEqual(parse_non_negative_number("0", 300), 0)
+        self.assertEqual(parse_non_negative_number("60", 300), 60)
+        for bad in ["-5", "abc", "inf", ""]:
+            with self.subTest(raw=bad):
+                self.assertEqual(parse_non_negative_number(bad, 300), 300)
 
 
 class LoraChoiceTest(unittest.TestCase):
