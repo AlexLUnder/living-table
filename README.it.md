@@ -44,6 +44,8 @@ docker compose up -d --build
 ```
 Il microfono richiede HTTPS. Dentro la tua tailnet usa **Tailscale Serve** (non Tailscale Funnel, che pubblica su internet). Un Cloudflare Tunnel o qualsiasi reverse proxy pubblico va usato solo con un livello di accesso davanti (es. Cloudflare Access). Mai esporre la porta `3001` in chiaro su internet.
 
+**Nodo GPU condiviso con altri programmi:** Living Table non scarica mai un modello e non interrompe un lavoro di immagini che un altro programma sta eseguendo sul nodo GPU (il worker immagini risponde `busy`, Ollama ha caricato un modello non suo, oppure un servizio è raggiungibile ma non risponde). Durante la sessione dal vivo le chiamate dell'AI Director passano subito al modello veloce locale e le immagini al segnaposto, e il pannello DM lo segnala. I lavori del Prep Studio restano in coda finché la GPU non si libera, mostrano il tempo di attesa e il DM può annullarli. `GPU_BATCH_MAX_WAIT_MIN` (predefinito `0` = attesa senza limite) fissa l'attesa massima, oltre la quale il lavoro di preparazione si ferma con un errore.
+
 ---
 
 ## Sicurezza e privacy
