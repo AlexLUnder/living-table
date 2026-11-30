@@ -1,8 +1,6 @@
+# HTTP side of the worker. Install PyTorch with CUDA and ai-toolkit's own requirements
+# (pip install -r "$FLUX_TOOLKIT_DIR/requirements.txt") in the same environment: see server.py.
 fastapi>=0.115.0
 uvicorn>=0.32.0
 pydantic>=2.9.0
 pillow>=10.4.0
-torch>=2.4.0
-diffusers>=0.31.0
-accelerate>=1.0.0
-safetensors>=0.4.5
