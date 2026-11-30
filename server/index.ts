@@ -307,6 +307,7 @@ if (!inviteUrlsParsed.ok) {
 const inviteBaseUrls: InviteBaseUrl[] = inviteUrlsParsed.value;
 // OLLAMA_THINK / OLLAMA_TOP_K / OLLAMA_TOP_P: valori non validi = avvio rifiutato.
 if (config.ollamaSamplingError) exitConfig(config.ollamaSamplingError);
+if (config.ollamaHeavyKeepAliveError) exitConfig(config.ollamaHeavyKeepAliveError);
 // SOLO TEST: alias loopback trattato come rete di casa (ignorato fuori da NODE_ENV=test e dalla build di produzione).
 const testLanAlias = (() => {
   const { alias, ignoredReason } = testLanAliasFromEnv(process.env, import.meta.url.endsWith('.ts'));

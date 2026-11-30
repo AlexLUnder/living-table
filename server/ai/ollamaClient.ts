@@ -7,6 +7,7 @@ import {
   localArbiter,
   getGpuFallback,
   gpuArbiter,
+  noteHeavyOllamaUse,
   probeFluxBusy,
   probeOllamaPs,
   safeUnloadHeavyOllama,
@@ -300,7 +301,7 @@ async function callOllamaChat(
   userPrompt: string,
   timeoutMs: number,
   cooperativeRetry = false,
-  genOptions?: { temperature?: number; seed?: number }
+  genOptions?: { temperature?: number; seed?: number; keepAlive?: number | string }
 ): Promise<string> {
   const retryDelays = cooperativeRetry ? [3000, 6000, 10000, 15000] : [2000, 4000];
   let lastError: unknown;
@@ -316,6 +317,7 @@ async function callOllamaChat(
         {
           format: 'json',
           stream: false,
+          ...(genOptions?.keepAlive !== undefined ? { keep_alive: genOptions.keepAlive } : {}),
           options: {
             temperature: genOptions?.temperature ?? 0.65,
             ...(genOptions?.seed !== undefined ? { seed: genOptions.seed } : {}),
@@ -545,15 +547,25 @@ export async function chatJson<T>(
         ? (options?.heavyTimeoutMs ?? 35000)
         : (options?.fastTimeoutMs ?? 14000);
     const exec = async () => {
-      const content = await callOllamaChat(
-        url,
-        model,
-        systemPrompt,
-        userPrompt,
-        timeout,
-        Boolean(options?.cooperativeRetry),
-        { temperature: options?.temperature, seed: options?.seed }
-      );
+      let content: string;
+      try {
+        content = await callOllamaChat(
+          url,
+          model,
+          systemPrompt,
+          userPrompt,
+          timeout,
+          Boolean(options?.cooperativeRetry),
+          {
+            temperature: options?.temperature,
+            seed: options?.seed,
+            // Modello pesante: keep_alive esplicito, così /api/ps dice se dopo di noi l'ha usato un altro programma.
+            ...(t === 'heavy' ? { keepAlive: config.ollamaHeavyKeepAlive.value } : {}),
+          }
+        );
+      } finally {
+        if (t === 'heavy') noteHeavyOllamaUse(model);
+      }
       const cleaned = stripMarkdownFences(content);
       return JSON.parse(cleaned) as T;
     };

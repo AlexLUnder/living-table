@@ -63,6 +63,46 @@ export function parseOllamaSampling(
 }
 const ollamaSamplingParsed = parseOllamaSampling(process.env);
 
+/** `keep_alive` inviato a Ollama: `value` come va nel JSON (numero = secondi, stringa = durata Go), `ms` in millisecondi. */
+export interface OllamaKeepAlive {
+  value: number | string;
+  ms: number;
+}
+export const OLLAMA_HEAVY_KEEP_ALIVE_DEFAULT: OllamaKeepAlive = { value: '5m', ms: 300_000 };
+const GO_DURATION_UNIT_MS: Record<string, number> = { ns: 1e-6, us: 1e-3, 'µs': 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+
+/**
+ * OLLAMA_HEAVY_KEEP_ALIVE: secondi (es. `300`) o durata Ollama/Go (es. `5m`, `1h30m`, `90s`); vuoto = `5m`.
+ * I valori negativi ("per sempre") sono rifiutati: Living Table deve sapere quando scade la propria sessione.
+ */
+export function parseOllamaKeepAlive(
+  raw: string | undefined
+): { ok: true; value: OllamaKeepAlive } | { ok: false; error: string } {
+  const s = (raw ?? '').trim();
+  if (!s) return { ok: true, value: { ...OLLAMA_HEAVY_KEEP_ALIVE_DEFAULT } };
+  const invalid = {
+    ok: false as const,
+    error: `Invalid OLLAMA_HEAVY_KEEP_ALIVE "${raw}": use seconds (e.g. 300) or an Ollama duration such as 5m, 90s or 1h30m (default 5m, no negative values)`,
+  };
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const seconds = Number(s);
+    return Number.isFinite(seconds) ? { ok: true, value: { value: seconds, ms: seconds * 1000 } } : invalid;
+  }
+  if (!/^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+$/.test(s)) return invalid;
+  let ms = 0;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g)) ms += Number(m[1]) * GO_DURATION_UNIT_MS[m[2]];
+  return Number.isFinite(ms) ? { ok: true, value: { value: s, ms } } : invalid;
+}
+const ollamaHeavyKeepAliveParsed = parseOllamaKeepAlive(process.env.OLLAMA_HEAVY_KEEP_ALIVE);
+
+/** OLLAMA_HEAVY_MODEL_ALIASES: nomi esatti separati da virgole (vuoti ignorati). */
+export function parseModelAliases(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   // Indirizzi di ascolto separati da virgole (vuoto = tutte le interfacce, come prima). Validato all'avvio.
@@ -107,6 +147,11 @@ export const config = {
 
   ollamaHeavyUrl: (process.env.OLLAMA_HEAVY_URL ?? 'http://gpu-node.local:11435').replace(/\/$/, ''),
   ollamaHeavyModel: process.env.OLLAMA_HEAVY_MODEL ?? 'qwen3.8:27b',
+  // Altri nomi dello stesso modello (contano come nostri solo per il controllo "occupato", mai scaricati).
+  ollamaHeavyModelAliases: parseModelAliases(process.env.OLLAMA_HEAVY_MODEL_ALIASES),
+  // keep_alive inviato con ogni richiesta al modello pesante. Validato all'avvio.
+  ollamaHeavyKeepAlive: ollamaHeavyKeepAliveParsed.ok ? ollamaHeavyKeepAliveParsed.value : { ...OLLAMA_HEAVY_KEEP_ALIVE_DEFAULT },
+  ollamaHeavyKeepAliveError: ollamaHeavyKeepAliveParsed.ok ? '' : ollamaHeavyKeepAliveParsed.error,
   // `think` e top_k/top_p inviati a Ollama (modello veloce e pesante). Validati all'avvio.
   ollamaSampling: ollamaSamplingParsed.ok ? ollamaSamplingParsed.value : { ...OLLAMA_SAMPLING_DEFAULTS },
   ollamaSamplingError: ollamaSamplingParsed.ok ? '' : ollamaSamplingParsed.error,
