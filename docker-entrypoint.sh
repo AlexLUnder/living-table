@@ -9,7 +9,9 @@
 #
 # Paths touched (never anything else): the database file and its -wal/-shm, session-secret next to
 # it, the database directory itself (SQLite creates -wal/-shm there), GENERATED_DIR, AUDIO_DIR and
-# the temp dir used for uploads and document parsing (TMPDIR, default /tmp).
+# the temp dir used for uploads and document parsing (TMPDIR, default /tmp). Every directory is
+# canonicalised with `realpath -m` and must be inside an allowlist: <workdir>/data or
+# <workdir>/public/audio (workdir is /app in the image), and /tmp or /tmp/living-table for TMPDIR. Anything else -> exit 78.
 set -eu
 
 APP_USER=node
@@ -25,49 +27,94 @@ log() {
   echo "[entrypoint] $*" >&2
 }
 
-# Absolute path (relative paths are resolved from the working directory, like the app does).
-abspath() {
-  case "$1" in
-    /*) printf '%s\n' "$1" ;;
-    *) printf '%s/%s\n' "$(pwd)" "$1" ;;
-  esac
+# Canonical absolute path: relative paths are resolved from the working directory (like the app does),
+# `.` and `..` are collapsed and symlinks in existing components are followed (`realpath -m`), so
+# `/app/data/../../etc` or a symlink to /etc is checked as what it really is.
+canon() {
+  realpath -m -- "$1"
 }
 
-# Refuses system directories: a wrong variable must never make us chown half the filesystem.
+refuse() {
+  log "refusing to change ownership of '$1' ($2): DB_PATH, GENERATED_DIR and AUDIO_DIR must be inside $ALLOWED_DATA or $ALLOWED_AUDIO, TMPDIR /tmp, inside $ALLOWED_TMP_APP or inside $ALLOWED_DATA"
+  exit 78
+}
+
+# True if $1 is $2 or below it (both canonical).
+inside() {
+  case "$1" in
+    "$2" | "$2"/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Second line of defence: never a system directory, even if an allowed root were itself a symlink to one.
 check_safe() {
   case "$1" in
     "" | / | /bin | /bin/* | /boot | /boot/* | /dev | /dev/* | /etc | /etc/* | /lib | /lib/* | /lib64 | /lib64/* | \
     /proc | /proc/* | /root | /root/* | /sbin | /sbin/* | /sys | /sys/* | /usr | /usr/* | /var | /var/lib | /var/lib/* | \
     /home | /app | /app/node_modules | /app/node_modules/* | /app/dist-server | /app/dist-server/* | /app/dist-client | /app/dist-client/*)
-      log "refusing to change ownership of '$1': point DB_PATH, GENERATED_DIR, AUDIO_DIR and TMPDIR at data directories"
-      exit 78
+      refuse "$1" "system directory"
       ;;
   esac
 }
 
-# The path itself (not recursive), only if it exists and is not owned by node.
-fix_one() {
+# Allowlist check for a canonical data directory (database dir, GENERATED_DIR, AUDIO_DIR).
+check_data_dir() {
   check_safe "$1"
+  inside "$1" "$ALLOWED_DATA" || inside "$1" "$ALLOWED_AUDIO" || refuse "$1" "outside the allowed directories"
+}
+
+# Allowlist check for the canonical temp dir: /tmp itself (not recursive: only lt-* leftovers are
+# touched there), a dedicated /tmp/living-table folder, or inside the data directory.
+check_tmp_dir() {
+  check_safe "$1"
+  [ "$1" = "$ALLOWED_TMP" ] || inside "$1" "$ALLOWED_TMP_APP" || inside "$1" "$ALLOWED_DATA" ||
+    refuse "$1" "outside the allowed directories"
+}
+
+# The path itself (not recursive), only if it exists and is not owned by node. Callers pass only
+# checked directories or a file name directly inside one; `chown -h` never follows a symlink.
+fix_one() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
   find "$1" -maxdepth 0 ! -uid "$NODE_UID" -exec chown -h "$NODE_UID:$NODE_GID" {} +
 }
 
-# The path and everything below it, only entries not owned by node.
+# The path and everything below it, only entries not owned by node (`find` does not follow symlinks).
 fix_tree() {
-  check_safe "$1"
   [ -e "$1" ] || return 0
   find "$1" ! -uid "$NODE_UID" -exec chown -h "$NODE_UID:$NODE_GID" {} +
 }
 
-DB_FILE=$(abspath "${DB_PATH:-./data/living-table.db}")
-DATA_DIR=$(dirname "$DB_FILE")
-GEN_DIR=$(abspath "${GENERATED_DIR:-./data/generated}")
-AUDIO=$(abspath "${AUDIO_DIR:-./public/audio}")
-TMP_DIR=$(abspath "${TMPDIR:-/tmp}")
+if ! command -v realpath >/dev/null 2>&1; then
+  log "realpath not found: refusing to change ownership of anything"
+  exit 78
+fi
 
-for p in "$DATA_DIR" "$GEN_DIR" "$AUDIO" "$TMP_DIR"; do
-  check_safe "$p"
+# Allowlist, relative to the working directory (/app in the image): the app's data and audio folders,
+# plus /tmp (or /tmp/living-table) for the temp dir. Everything else is refused before any chown.
+APP_DIR=$(canon "$(pwd)")
+ALLOWED_DATA=$(canon "$APP_DIR/data")
+ALLOWED_AUDIO=$(canon "$APP_DIR/public/audio")
+ALLOWED_TMP=$(canon /tmp)
+ALLOWED_TMP_APP=$(canon /tmp/living-table)
+
+# Directories are canonicalised; the database file keeps its own name inside its (canonical)
+# directory, so a database path that is a symlink is handled with `chown -h`, never followed.
+DB_RAW=${DB_PATH:-./data/living-table.db}
+DB_NAME=$(basename -- "$DB_RAW")
+case "$DB_NAME" in
+  "" | . | .. | /) refuse "$DB_RAW" "not a file name" ;;
+esac
+DATA_DIR=$(canon "$(dirname -- "$DB_RAW")")
+DB_FILE="$DATA_DIR/$DB_NAME"
+GEN_DIR=$(canon "${GENERATED_DIR:-./data/generated}")
+AUDIO=$(canon "${AUDIO_DIR:-./public/audio}")
+TMP_DIR=$(canon "${TMPDIR:-/tmp}")
+
+for p in "$DATA_DIR" "$GEN_DIR" "$AUDIO"; do
+  check_data_dir "$p"
 done
+check_tmp_dir "$TMP_DIR"
 
 mkdir -p "$DATA_DIR" "$GEN_DIR" "$AUDIO" "$TMP_DIR"
 
