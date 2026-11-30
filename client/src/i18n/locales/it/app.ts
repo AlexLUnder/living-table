@@ -151,4 +151,22 @@ export default {
   clearHistoryHint: 'Elimina dal server la chat e le trascrizioni vocali di questa campagna.',
   clearHistoryConfirm:
     'Cancellare la cronologia di sessione di questa campagna? Tutti i messaggi di chat e le trascrizioni vocali verranno eliminati definitivamente dal server, per tutto il tavolo. Restano invece invariati: i riepiloghi delle sessioni e gli eventi della Timeline Canonica (che possono riassumere quanto detto), i personaggi, le mappe, le note e i documenti. Non si può annullare.',
+  // QR code d'invito e ingresso dalla rete di casa
+  inviteAddress: 'Indirizzo dell\'invito',
+  inviteBaseCurrent: 'Questo indirizzo',
+  inviteBaseTailscale: 'Tailscale',
+  inviteBaseHome: 'Wi-Fi di casa',
+  qrPlayer: 'Giocatori: inquadra per entrare',
+  qrTv: 'Schermo TV',
+  qrTooLong: 'Questo link è troppo lungo per un QR code.',
+  showQrOnTv: 'Mostra QR sulla TV',
+  hideQrOnTv: 'Nascondi QR dalla TV',
+  inviteError: 'Impossibile caricare i dati dell\'invito.',
+  lanJoinTitle: 'Aperta in casa',
+  lanJoinToggle: 'Giocatori e TV entrano dal Wi-Fi di casa senza codice',
+  lanJoinWarning:
+    'Chiunque sia sul Wi-Fi di casa può entrare in questa campagna senza codice, leggere la chat e le trascrizioni vocali e giocare con qualsiasi personaggio.',
+  lanJoinGuestHint: 'Metti gli ospiti su una rete Wi-Fi separata. Il DM ha sempre bisogno del PIN.',
+  lanJoinNotConfigured:
+    'L\'ingresso senza codice dalla rete di casa è spento su questo server (TRUSTED_LAN_CIDRS non è impostata).',
 } as const;

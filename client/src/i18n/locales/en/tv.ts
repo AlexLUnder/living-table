@@ -8,4 +8,6 @@ export default {
   muteTitle: 'Mute TV',
   volumeTitle: 'TV volume',
   fullscreen: 'Full screen',
+  scanToJoin: 'Scan to join',
+  closeQr: 'Close',
 } as const;

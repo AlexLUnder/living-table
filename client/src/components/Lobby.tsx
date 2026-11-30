@@ -237,12 +237,14 @@ export const Lobby: React.FC<LobbyProps> = ({
       proceed(role, character, then);
       return;
     }
-    if (session && session.campaignId === campaign.id) {
-      // Same table: switch seat without the code.
+    const sameTable = Boolean(session && session.campaignId === campaign.id);
+    if (sameTable || campaign.lanJoin) {
+      // Same table: switch seat without the code. Home network with the campaign open to it: no code either.
       setBusy(true);
       try {
         const out = await onTableJoin(campaign.id, role, character?.id ?? null, '');
         if (out.ok) proceed(role, character, then);
+        else if (!sameTable && out.code === 'join_code_wrong') setPrompt({ kind: 'joinCode', role, character, then });
         else setAuthError(describeAuthError(out));
       } finally {
         setBusy(false);

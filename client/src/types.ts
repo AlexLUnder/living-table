@@ -153,6 +153,8 @@ export interface LobbyCampaign {
   language: Language;
   hasDmPin: boolean;
   characters: LobbyCharacter[];
+  /** True when THIS browser may join without a code (home network + campaign opened to it by the DM). */
+  lanJoin?: boolean;
 }
 
 export interface Campaign {

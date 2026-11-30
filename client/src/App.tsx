@@ -215,6 +215,7 @@ export function App() {
   const [muted, setMuted] = useState(false);
   const [channelVolumes, setChannelVolumes] = useState(() => soundEngine.getChannelVolumes());
   const [tvOverlay, setTvOverlay] = useState<TvDisplayOverlay | null>(null);
+  const [tvInvite, setTvInvite] = useState<{ url: string; title: string } | null>(null);
   const [tvAudioUnlocked, setTvAudioUnlocked] = useState(false);
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
@@ -322,7 +323,11 @@ export function App() {
       let canEnter = hasTableAccess(me.session, target.id);
       if (canEnter && me.session?.role !== 'dm') {
         canEnter = (await joinTable(target.id, 'tv', null, '')).ok;
-      } else if (!canEnter && initialJoinCode) {
+      } else if (!canEnter && target.lanJoin) {
+        // Home network and the campaign is open to it: the TV joins without a code.
+        canEnter = (await joinTable(target.id, 'tv', null, '')).ok;
+      }
+      if (!canEnter && me.session?.role !== 'dm' && initialJoinCode) {
         const out = await joinTable(target.id, 'tv', null, initialJoinCode);
         canEnter = out.ok;
         if (!out.ok) setLobbyNotice(describeAuthError(out));
@@ -466,6 +471,10 @@ export function App() {
 
     socket.on('tv:overlay', (payload: { overlay: TvDisplayOverlay | null }) => {
       if (active) setTvOverlay(payload.overlay ?? null);
+    });
+
+    socket.on('tv:invite_qr', (payload: { invite: { url: string; title: string } | null }) => {
+      if (active) setTvInvite(payload?.invite ?? null);
     });
 
     socket.on('audio:spatial_cue', (cue: SpatialAudioCue) => {
@@ -1201,6 +1210,8 @@ export function App() {
         blindDrop={blindDrop}
         mapPing={mapPing}
         tvOverlay={tvOverlay}
+        tvInvite={tvInvite}
+        onDismissInvite={() => setTvInvite(null)}
         volume={volume}
         muted={muted}
         audioUnlocked={tvAudioUnlocked}

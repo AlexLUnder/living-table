@@ -8,4 +8,6 @@ export default {
   muteTitle: 'Silenzia TV',
   volumeTitle: 'Volume TV',
   fullscreen: 'Schermo intero',
+  scanToJoin: 'Inquadra per entrare',
+  closeQr: 'Chiudi',
 } as const;
