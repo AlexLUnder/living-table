@@ -47,6 +47,8 @@ Il microfono richiede HTTPS. Dentro la tua tailnet usa **Tailscale Serve** (non 
 
 **Nodo GPU condiviso con altri programmi:** Living Table non scarica mai un modello e non interrompe un lavoro di immagini che un altro programma sta eseguendo sul nodo GPU (il worker immagini risponde `busy`, Ollama ha caricato un modello non suo, oppure un servizio è raggiungibile ma non risponde). Durante la sessione dal vivo le chiamate dell'AI Director passano subito al modello veloce locale e le immagini al segnaposto, e il pannello DM lo segnala. I lavori del Prep Studio restano in coda finché la GPU non si libera, mostrano il tempo di attesa e il DM può annullarli. `GPU_BATCH_MAX_WAIT_MIN` (predefinito `0` = attesa senza limite) fissa l'attesa massima, oltre la quale il lavoro di preparazione si ferma con un errore.
 
+**Impostazioni dei modelli locali:** Living Table disattiva il ragionamento del modello nelle chiamate a Ollama (`OLLAMA_THINK=false`; `true` lo attiva, `omit` non invia il campo, per i modelli che lo rifiutano) e invia `top_k`/`top_p` da `OLLAMA_TOP_K` (predefinito `20`) e `OLLAMA_TOP_P` (predefinito `0.95`) sia al modello veloce sia a quello pesante.
+
 ## Worker immagini sul nodo GPU
 `flux-worker/server.py` è il worker immagini a cui si collega `VISUAL_ADAPTER=http` (`FLUX_HTTP_URL`). Tiene FLUX.2-klein caricato in VRAM tra un'immagine e l'altra ("caldo") e libera la memoria appena serve ad altro.
 
