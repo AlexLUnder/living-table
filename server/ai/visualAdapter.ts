@@ -288,8 +288,41 @@ export function readLocalGeneratedImageBase64(url: string | null | undefined): s
 /** Numero massimo di immagini di riferimento inviate al worker FLUX (lo stesso limite del worker). */
 const FLUX_MAX_REFERENCE_IMAGES = 3;
 
+/** Lunghezza massima del prompt per il worker FLUX (MAX_PROMPT_CHARS in flux-worker/validation.py). */
+export const FLUX_MAX_PROMPT_CHARS = 12000;
+
+/**
+ * Accorcia `text` a non più di `max` caratteri, tagliando all'ultimo spazio (se ce n'è uno) per non
+ * spezzare una parola. Senza spazi taglia a `max`, senza lasciare a metà una coppia surrogata.
+ */
+export function trimPromptAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= 0) return '';
+  let cut = text.slice(0, max);
+  if (!/\s/.test(text[max])) {
+    const lastSpace = cut.search(/\s\S*$/);
+    if (lastSpace > 0) cut = cut.slice(0, lastSpace);
+  }
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut.trimEnd();
+}
+
+/**
+ * Prompt per il worker FLUX, mai più lungo di FLUX_MAX_PROMPT_CHARS (oltre il worker risponde 400).
+ * Si accorcia prima la descrizione della scena, così le istruzioni fisse (niente testo, inquadratura)
+ * restano intere; se non basta si accorcia il prompt completo.
+ */
+export function buildFluxPrompt(req: VisualGenRequest, max = FLUX_MAX_PROMPT_CHARS): string {
+  const full = buildVisualPrompt(req);
+  if (full.length <= max) return full;
+  const room = req.prompt.length - (full.length - max);
+  const shorter = room > 0 ? buildVisualPrompt({ ...req, prompt: trimPromptAtWord(req.prompt, room) }) : full;
+  return trimPromptAtWord(shorter, max);
+}
+
 async function generateViaHttp(req: VisualGenRequest, id: string): Promise<string> {
-  const fullPrompt = buildVisualPrompt(req);
+  const fullPrompt = buildFluxPrompt(req);
   const { width, height } = getVisualDimensions(req);
   const retryDelays = getFluxRetryDelaysMs();
   const fluxUrl = getFluxHttpUrl();
