@@ -3,6 +3,7 @@ import { tr } from '../i18n.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import type { AiSettingsUpdatePayload, Language, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
 import {
+  fluxWorkerHeaders,
   localArbiter,
   getGpuFallback,
   gpuArbiter,
@@ -31,11 +32,11 @@ export class OllamaOfflineError extends Error {
   }
 }
 
-async function pingJson(url: string, timeoutMs = 1500): Promise<boolean> {
+async function pingJson(url: string, timeoutMs = 1500, headers?: Record<string, string>): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { headers, signal: controller.signal });
     clearTimeout(timer);
     return res.ok;
   } catch {
@@ -66,7 +67,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       checkLocalWhisper ? pingJson(`${config.whisperUrl}/health`) : Promise.resolve(false),
       checkLocalFlux
         ? config.visualAdapter === 'http'
-          ? pingJson(`${config.fluxHttpUrl}/health`)
+          ? pingJson(`${config.fluxHttpUrl}/health`, 1500, fluxWorkerHeaders())
           : Promise.resolve(config.visualAdapter === 'mock')
         : Promise.resolve(false),
       checkLocalTts ? pingJson(`${config.ttsUrl}/health`) : Promise.resolve(false),
