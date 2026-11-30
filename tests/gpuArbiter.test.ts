@@ -546,8 +546,10 @@ describe('modello pesante condiviso: alias e digest', () => {
       const llm = await arbiter.runHeavyLlm(heavyCall);
       assert.equal(llm.usedTier, 'heavy');
       assert.equal(llm.gpuFallback, undefined);
-      const img = await arbiter.runFluxJob(imageCall);
+      const { result: img, lines } = await captureInfo(() => arbiter.runFluxJob(imageCall));
       assert.match(img, /\.svg$/);
+      assert.equal(heavyLines(lines).length, 1, lines.join('\n'));
+      assert.match(heavyLines(lines)[0], /^\[gpu\] heavy-model decision=keep reason=alias-instance /);
       assert.equal(arbiter.getStatus(), 'external_busy');
       assert.ok(!heavy.calls.includes('POST /api/generate keep_alive=0'));
       assert.deepEqual(worker.calls.filter((c) => c.startsWith('POST')), ['POST /unload']);
@@ -564,6 +566,22 @@ describe('modello pesante condiviso: alias e digest', () => {
   });
 });
 
+/** Righe di console.info scritte durante `fn` (la console originale torna sempre al suo posto). */
+async function captureInfo<T>(fn: () => Promise<T>): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = (...args: unknown[]) => {
+    lines.push(args.map(String).join(' '));
+  };
+  try {
+    return { result: await fn(), lines };
+  } finally {
+    console.info = original;
+  }
+}
+
+const heavyLines = (lines: string[]) => lines.filter((l) => l.startsWith('[gpu] heavy-model '));
+
 describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
   const unloadSent = () => heavy.calls.includes('POST /api/generate keep_alive=0');
 
@@ -572,12 +590,20 @@ describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
     assert.equal((await arbiter.runHeavyLlm(heavyCall)).usedTier, 'heavy');
     assert.ok(heavy.expiresAt[HEAVY_MODEL]);
     log.entries.length = 0;
-    assert.equal(await arbiter.runFluxJob(fluxCall), 200);
+    const { result, lines } = await captureInfo(() => arbiter.runFluxJob(fluxCall));
+    assert.equal(result, 200);
     assert.deepEqual(
       log.entries.filter((e) => e.includes('keep_alive=0') || e.endsWith('POST /generate')),
       ['heavy POST /api/generate keep_alive=0', 'worker POST /generate']
     );
     assert.deepEqual(heavy.loaded, []);
+    const logged = heavyLines(lines);
+    assert.equal(logged.length, 1, lines.join('\n'));
+    assert.match(
+      logged[0],
+      /^\[gpu\] heavy-model decision=unload reason=last-use-ours model=heavy-test:27b last_finish=\S+Z keep_alive=300s expires_at=\S+Z delta=-?\d+\.\ds$/
+    );
+    assert.ok(!logged[0].includes('PROMPT'));
   });
 
   test('expires_at oltre la nostra finestra: nessuno scaricamento; dal vivo segnaposto, il batch aspetta', async () => {
@@ -586,9 +612,19 @@ describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
     // Un altro programma ha usato lo stesso modello dopo di noi con keep_alive 30m.
     heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 30 * 60_000).toISOString();
 
-    const live = await arbiter.runFluxJob(imageCall);
+    const { result: live, lines } = await captureInfo(() => arbiter.runFluxJob(imageCall));
     assert.match(live, /\.svg$/);
     assert.equal(arbiter.getStatus(), 'external_busy');
+    const logged = heavyLines(lines);
+    assert.equal(logged.length, 1, lines.join('\n'));
+    assert.match(logged[0], /^\[gpu\] heavy-model decision=keep reason=used-by-other-after-us model=heavy-test:27b /);
+    // Scarto di circa +25 minuti (30m dell'altro programma contro i nostri 5m).
+    const delta = Number(/delta=(-?[\d.]+)s$/.exec(logged[0])?.[1]);
+    assert.ok(delta > 1400 && delta < 1600, logged[0]);
+    assert.ok(
+      lines.includes('[gpu] image-job placeholder: GPU node busy with another program reason=heavy-model-kept'),
+      lines.join('\n')
+    );
 
     const batch = arbiter.runFluxJob(fluxCall, { priority: 'low' });
     await waitFor(() => clock.sleeps.length >= 3);
@@ -614,7 +650,12 @@ describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
     heavy.loaded = [HEAVY_MODEL];
     heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 300_000).toISOString();
     const { arbiter, clock } = makeArbiter();
-    assert.match(await arbiter.runFluxJob(imageCall), /\.svg$/);
+    const { result, lines } = await captureInfo(() => arbiter.runFluxJob(imageCall));
+    assert.match(result, /\.svg$/);
+    assert.deepEqual(
+      heavyLines(lines).map((l) => /decision=\S+ reason=\S+ model=\S+ last_finish=\S+/.exec(l)?.[0]),
+      ['decision=keep reason=never-used-by-us model=heavy-test:27b last_finish=-']
+    );
 
     const controller = new AbortController();
     const batch = runWithGpuBatchContext({ signal: controller.signal }, () =>
@@ -632,11 +673,33 @@ describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
     config.fluxUnloadOllama = false;
     const { arbiter } = makeArbiter();
     await arbiter.runHeavyLlm(heavyCall);
-    assert.equal(await arbiter.runFluxJob(fluxCall), 200);
+    const { result, lines } = await captureInfo(() => arbiter.runFluxJob(fluxCall));
+    assert.equal(result, 200);
+    const logged = heavyLines(lines);
+    assert.equal(logged.length, 1, lines.join('\n'));
+    assert.match(logged[0], /^\[gpu\] heavy-model decision=keep reason=unload-disabled model=heavy-test:27b /);
     heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 30 * 60_000).toISOString();
     assert.equal(await arbiter.runFluxJob(fluxCall, { priority: 'low' }), 200);
     assert.ok(!unloadSent());
     assert.deepEqual(heavy.loaded, [HEAVY_MODEL]);
+  });
+
+  test('batch in attesa: una sola riga "image-job wait" con il motivo', async () => {
+    worker.mode = 'busy';
+    const { arbiter, clock } = makeArbiter();
+    const controller = new AbortController();
+    const { lines } = await captureInfo(async () => {
+      const batch = runWithGpuBatchContext({ signal: controller.signal }, () =>
+        arbiter.runFluxJob(fluxCall, { priority: 'low' })
+      );
+      await waitFor(() => clock.sleeps.length >= 2);
+      controller.abort();
+      await assert.rejects(batch, GpuWaitCancelledError);
+    });
+    assert.deepEqual(
+      lines.filter((l) => l.startsWith('[gpu] image-job')),
+      ['[gpu] image-job wait: GPU node busy with another program reason=image-worker-busy']
+    );
   });
 
   test('le richieste al modello pesante portano keep_alive (predefinito 5m), quelle al modello veloce no', async () => {
