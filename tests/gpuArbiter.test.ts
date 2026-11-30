@@ -51,6 +51,7 @@ const {
   probeFluxState,
   probeOllamaState,
   runWithGpuBatchContext,
+  sameOllamaModel,
 } = await import('../server/ai/gpuArbiter.ts');
 const { chatJson } = await import('../server/ai/ollamaClient.ts');
 const { generateSceneImage } = await import('../server/ai/visualAdapter.ts');
@@ -65,12 +66,13 @@ after(async () => {
 type Arbiter = InstanceType<typeof GpuNodeArbiter>;
 
 /** Arbitro con orologio finto: ogni attesa fa avanzare l'orologio senza aspettare davvero. */
-function makeArbiter(opts: { maxWaitMs?: number; probeTimeoutMs?: number } = {}) {
+function makeArbiter(opts: { maxWaitMs?: number; probeTimeoutMs?: number; heavyModel?: string } = {}) {
   const clock = { now: 1_000_000, sleeps: [] as number[] };
   const arbiter = new GpuNodeArbiter({
     probeFlux: () => probeFluxState(opts.probeTimeoutMs ?? 400),
     probeHeavyOllama: () => probeOllamaState(heavy.url, opts.probeTimeoutMs ?? 400),
     maxBatchWaitMs: () => opts.maxWaitMs ?? 0,
+    ...(opts.heavyModel ? { heavyModel: () => opts.heavyModel as string } : {}),
     now: () => clock.now,
     sleep: async (ms: number, signal?: AbortSignal) => {
       if (signal?.aborted) throw new GpuWaitCancelledError();
@@ -327,6 +329,64 @@ describe('modello di un altro programma sull’Ollama pesante', () => {
     assert.equal(res.gpuFallback, true);
     assert.deepEqual(heavyGenerateCalls(), []);
     assert.deepEqual(onlyUnloads(worker.calls), []);
+  });
+});
+
+describe('nomi dei modelli Ollama: confronto esatto', () => {
+  test('stesso nome, maiuscole e spazi ignorati', () => {
+    assert.equal(sameOllamaModel('qwen3.8-unsloth:27b-ud-q4', 'qwen3.8-unsloth:27b-ud-q4'), true);
+    assert.equal(sameOllamaModel('  Qwen3.8-Unsloth:27B-UD-Q4 ', 'qwen3.8-unsloth:27b-ud-q4'), true);
+  });
+
+  test('tag mancante = :latest', () => {
+    assert.equal(sameOllamaModel('foo', 'foo:latest'), true);
+    assert.equal(sameOllamaModel('FOO:Latest', 'foo'), true);
+    assert.equal(sameOllamaModel('foo', 'foo:27b'), false);
+  });
+
+  test('un suffisso in più è un altro modello (niente prefissi)', () => {
+    assert.equal(sameOllamaModel('qwen3.8-unsloth:27b-ud-q4-mtp', 'qwen3.8-unsloth:27b-ud-q4'), false);
+    assert.equal(sameOllamaModel('qwen3.8-unsloth:27b-ud-q4', 'qwen3.8-unsloth:27b-ud-q4-mtp'), false);
+    assert.equal(sameOllamaModel('foo:27b', 'foo:27b-x'), false);
+    assert.equal(sameOllamaModel('foobar', 'foo'), false);
+    assert.equal(sameOllamaModel('', ''), false);
+  });
+
+  test('nomi hf.co/... con tag di quantizzazione', () => {
+    const hf = 'hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M';
+    assert.equal(sameOllamaModel(hf, 'hf.co/unsloth/qwen3.8-27b-gguf:ud-q4_k_m'), true);
+    assert.equal(sameOllamaModel(hf, 'hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL'), false);
+    assert.equal(sameOllamaModel('hf.co/unsloth/Qwen3.8-27B-GGUF', 'hf.co/unsloth/Qwen3.8-27B-GGUF:latest'), true);
+    assert.equal(sameOllamaModel('hf.co/unsloth/Qwen3.8-27B-GGUF', hf), false);
+  });
+});
+
+describe('modello con lo stesso prefisso di un altro programma', () => {
+  const OURS = 'qwen3.8-unsloth:27b-ud-q4';
+  const THEIRS = 'qwen3.8-unsloth:27b-ud-q4-mtp';
+
+  test('dal vivo ripiega sul modello locale; il batch aspetta; nessuna generazione né scaricamento sul nodo GPU', async () => {
+    heavy.loaded = [THEIRS];
+    const { arbiter, clock } = makeArbiter({ heavyModel: OURS });
+
+    const live = await arbiter.runHeavyLlm(heavyCall);
+    assert.equal(live.gpuFallback, true);
+    assert.equal(live.usedTier, 'fast');
+    assert.deepEqual(live.data, { answer: 'fast' });
+    assert.equal(arbiter.getStatus(), 'external_busy');
+
+    const controller = new AbortController();
+    const batch = runWithGpuBatchContext({ signal: controller.signal }, () =>
+      arbiter.runHeavyLlm(heavyCall, { priority: 'low' })
+    );
+    await waitFor(() => clock.sleeps.length >= 3);
+    assert.equal(arbiter.getStatusInfo().waitingJobs, 1);
+    controller.abort();
+    await assert.rejects(batch, GpuWaitCancelledError);
+
+    assert.deepEqual(heavyGenerateCalls(), []);
+    assert.deepEqual(onlyUnloads(worker.calls), []);
+    assert.deepEqual(heavy.loaded, [THEIRS]);
   });
 });
 
