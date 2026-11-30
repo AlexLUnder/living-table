@@ -6,6 +6,7 @@ import {
   EyeOff,
   ImagePlus,
   Loader2,
+  LocateFixed,
   Minus,
   Plus,
   Ruler,
@@ -79,6 +80,14 @@ interface TacticalMapProps {
 }
 
 const CELL = 48;
+/** Zoom for the phone's "centered on me" view: one grid cell is about 50 px. */
+const READABLE_ZOOM = 50 / CELL;
+
+function isPhoneScreen(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  return window.innerWidth < 640 || (coarse && window.innerWidth < 768);
+}
 
 export const TacticalMap: React.FC<TacticalMapProps> = ({
   role,
@@ -120,6 +129,10 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const [brushSize, setBrushSize] = useState<1 | 3>(3);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 20 });
+  /** Lowest zoom allowed: the usual 45%, or less when needed to see the whole map. */
+  const [minZoom, setMinZoom] = useState(0.45);
+  /** The user panned or zoomed: stop re-fitting the view on resize until the map changes. */
+  const userAdjustedRef = useRef(false);
 
   const [selectedTokenId, setSelectedTokenId] = useState<number | null>(null);
   const [draggingTokenId, setDraggingTokenId] = useState<number | null>(null);
@@ -136,6 +149,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const [isCoarsePointer] = useState(
     () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
   );
+  // On touch screens the gesture hint covers part of the map: show it for a few seconds only.
+  const [showHelpHint, setShowHelpHint] = useState(true);
+  useEffect(() => {
+    if (!isCoarsePointer) return;
+    const timer = window.setTimeout(() => setShowHelpHint(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [isCoarsePointer]);
 
   const [showMonsterForm, setShowMonsterForm] = useState(false);
   const [monsterLabel, setMonsterLabel] = useState(() => t('map.presetCultist'));
@@ -156,6 +176,72 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
   const locationTokens = tokens.filter((t) => !location || t.locationId === location.id);
   const selectedToken = locationTokens.find((t) => t.id === selectedTokenId) ?? null;
+  const ownToken =
+    role === 'player' && activeCharacterId !== null
+      ? (locationTokens.find((t) => t.entityType === 'pc' && t.entityId === activeCharacterId) ?? null)
+      : null;
+  const ownTokenId = ownToken?.id ?? null;
+
+  /** Centers the view on a token at a zoom where a grid cell is comfortably readable. */
+  const centerOnToken = (token: MapToken, atZoom: number) => {
+    const vp = viewportRef.current;
+    if (!vp || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
+    const w = vp.clientWidth;
+    const h = vp.clientHeight;
+    const cx = (token.x + token.sizeCells / 2) * CELL;
+    const cy = (token.y + token.sizeCells / 2) * CELL;
+    // Keep the map filling the viewport: near an edge, the token sits off-center instead of empty space.
+    const axis = (view: number, size: number, center: number) =>
+      size <= view ? (view - size) / 2 : Math.min(0, Math.max(view - size, view / 2 - center));
+    setZoom(atZoom);
+    setPan({
+      x: Math.round(axis(w, cols * CELL * atZoom, cx * atZoom)),
+      y: Math.round(axis(h, rows * CELL * atZoom, cy * atZoom)),
+    });
+  };
+
+  /**
+   * Initial view: on a phone, the player's own token centered at a readable zoom;
+   * otherwise (no token here, TV, DM, desktop) the whole map fitted to the viewport.
+   */
+  const applyInitialView = () => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const w = vp.clientWidth;
+    const h = vp.clientHeight;
+    if (w <= 0 || h <= 0) return;
+    const mapW = cols * CELL;
+    const mapH = rows * CELL;
+    const pad = 12;
+    const fit = Math.max(0.1, Math.min(2.2, Math.min((w - pad * 2) / mapW, (h - pad * 2) / mapH)));
+    const fitZoom = Number(fit.toFixed(3));
+    setMinZoom(Math.min(0.45, fitZoom));
+    if (ownToken && isPhoneScreen()) {
+      centerOnToken(ownToken, READABLE_ZOOM);
+      return;
+    }
+    setZoom(fitZoom);
+    setPan({ x: Math.round((w - mapW * fitZoom) / 2), y: Math.round((h - mapH * fitZoom) / 2) });
+  };
+  const applyInitialViewRef = useRef(applyInitialView);
+  applyInitialViewRef.current = applyInitialView;
+
+  // Recompute when the map (or the player's token on it) changes.
+  useEffect(() => {
+    userAdjustedRef.current = false;
+    applyInitialViewRef.current();
+  }, [location?.id, cols, rows, ownTokenId]);
+
+  // Viewport resized (rotation, sidebars, TV window): re-fit until the user takes over.
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (!userAdjustedRef.current) applyInitialViewRef.current();
+    });
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, []);
 
   const getCachedImage = (url: string | null): HTMLImageElement | null => {
     if (!url) return null;
@@ -466,7 +552,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     t,
   ]);
 
-  const clampZoom = (z: number) => Math.max(0.45, Math.min(2.2, Number(z.toFixed(2))));
+  const clampZoom = (z: number) => Math.max(minZoom, Math.min(2.2, Number(z.toFixed(2))));
 
   /** Midpoint (relative to the map viewport) and distance of the first two fingers. */
   const pinchGeometry = () => {
@@ -485,6 +571,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     const g = pinchGeometry();
     if (!g) return;
     pinchRef.current = { dist: g.dist, zoom, worldX: (g.midX - pan.x) / zoom, worldY: (g.midY - pan.y) / zoom };
+    userAdjustedRef.current = true;
     // A second finger cancels whatever the first one started (token drag, ruler, AoE, fog, pan).
     setDraggingTokenId(null);
     setDragCell(null);
@@ -588,6 +675,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       }
     }
     if (isPanning) {
+      userAdjustedRef.current = true;
       setPan({
         x: panOrigin.current.px + (e.clientX - panOrigin.current.mx),
         y: panOrigin.current.py + (e.clientY - panOrigin.current.my),
@@ -815,12 +903,27 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             </>
           )}
 
+          {ownToken && (
+            <button
+              type="button"
+              onClick={() => {
+                userAdjustedRef.current = true;
+                centerOnToken(ownToken, Math.max(zoom, READABLE_ZOOM));
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-semibold text-sky-200 hover:bg-sky-500/25 cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3"
+              title={t('map.centerOnMe')}
+              aria-label={t('map.centerOnMe')}
+            >
+              <LocateFixed className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
+              <span className="max-sm:hidden">{t('map.centerOnMe')}</span>
+            </button>
+          )}
           <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950">
-            <button type="button" aria-label={t('map.zoomOut')} title={t('map.zoomOut')} onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
+            <button type="button" aria-label={t('map.zoomOut')} title={t('map.zoomOut')} onClick={() => { userAdjustedRef.current = true; setZoom((z) => Math.max(Math.min(0.5, minZoom), Number((z - 0.15).toFixed(2)))); }} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
               <Minus className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
             <span className="px-1.5 text-[11px] text-slate-400 pointer-coarse:text-xs">{Math.round(zoom * 100)}%</span>
-            <button type="button" aria-label={t('map.zoomIn')} title={t('map.zoomIn')} onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
+            <button type="button" aria-label={t('map.zoomIn')} title={t('map.zoomIn')} onClick={() => { userAdjustedRef.current = true; setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2)))); }} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
               <Plus className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
           </div>
@@ -1030,7 +1133,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         className="map-touch-surface relative flex-1 overflow-hidden bg-slate-950 select-none"
         onWheel={(e) => {
           const delta = e.deltaY < 0 ? 0.08 : -0.08;
-          setZoom((z) => Math.max(0.45, Math.min(2.2, Number((z + delta).toFixed(2)))));
+          userAdjustedRef.current = true;
+          setZoom((z) => Math.max(minZoom, Math.min(2.2, Number((z + delta).toFixed(2)))));
         }}
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
@@ -1096,9 +1200,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         )}
 
         {/* Nota aiuto rapida */}
-        <div className="pointer-events-none absolute bottom-3 right-3 max-w-[calc(100%-1.5rem)] rounded-lg bg-slate-950/75 border border-slate-800 px-2.5 py-1 text-[10px] text-slate-400 flex items-center gap-1.5">
+        {showHelpHint && <div className="pointer-events-none absolute bottom-3 right-3 max-w-[calc(100%-1.5rem)] rounded-lg bg-slate-950/75 border border-slate-800 px-2.5 py-1 text-[10px] text-slate-400 flex items-center gap-1.5">
           <Sparkles className="h-3 w-3 text-amber-400 shrink-0" /> {isCoarsePointer ? t('map.helpHintTouch') : t('map.helpHint')}
-        </div>
+        </div>}
       </div>
     </div>
   );

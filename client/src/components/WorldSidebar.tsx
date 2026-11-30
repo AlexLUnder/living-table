@@ -25,6 +25,7 @@ import {
   Users,
   Volume2,
 } from 'lucide-react';
+import { ChatText } from './ChatText';
 import type {
   AudioAmbience,
   AudioLibrary,
@@ -1478,7 +1479,7 @@ export const WorldSidebar: React.FC<WorldSidebarProps> = ({
                       {isSecretDm ? t('worldSidebar.logSecretDm') : isWhisper ? t('worldSidebar.logWhisper') : m.source}
                     </span>
                   </div>
-                  <div className="text-slate-200 leading-relaxed">{m.content}</div>
+                  <div className="text-slate-200 leading-relaxed"><ChatText text={m.content} /></div>
                 </div>
               );
             })}

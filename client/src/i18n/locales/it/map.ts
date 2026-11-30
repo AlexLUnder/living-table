@@ -60,6 +60,7 @@ export default {
   removeTokenTitle: 'Rimuovi token dalla mappa',
   helpHint: 'Trascina i token • Tasto destro per pan • Rotella per zoom',
   helpHintTouch: 'Trascina il tuo token • Trascina per spostarti • Pizzica per lo zoom',
+  centerOnMe: 'Centra su di me',
   zoomIn: 'Ingrandisci',
   zoomOut: 'Rimpicciolisci',
 } as const;
