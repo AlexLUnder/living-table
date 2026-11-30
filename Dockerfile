@@ -18,14 +18,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-client 
 
 # COPY mantiene i permessi del contesto di build: da una cartella creata con umask 077 i file sono
 # 600 e le cartelle 700, e l'app (utente `node`) non potrebbe leggerli (ERR_INVALID_PACKAGE_CONFIG).
-# Ogni file dell'app copiato qui diventa leggibile da tutti (a+rX: lettura, più attraversamento per
-# le cartelle; mai scrittura). Controllato da tests/dockerfile.test.ts.
+# Ogni file dell'app copiato qui riceve permessi fissi: u=rwX,go=rX (file 644, cartelle 755). Così
+# `node` li legge e nessuno tranne root li può modificare, anche se nel contesto di build erano
+# scrivibili da gruppo o altri. Controllato da tests/dockerfile.test.ts.
 COPY package.json package-lock.json* ./
-RUN chmod a+r package*.json && npm ci --omit=dev
+RUN chmod -R u=rwX,go=rX package*.json && npm ci --omit=dev
 
 COPY --from=builder /app/dist-client ./dist-client
 COPY --from=builder /app/dist-server ./dist-server
-RUN chmod -R a+rX /app/dist-client /app/dist-server
+RUN chmod -R u=rwX,go=rX /app/dist-client /app/dist-server
 
 # L'app gira come utente `node` (UID 1000), mai come root. setpriv (util-linux, già nell'immagine
 # Debian) serve all'entrypoint per lasciare root: la build fallisce se mancasse.
