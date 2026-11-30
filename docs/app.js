@@ -47,10 +47,13 @@ const I18N = {
     'view.dm.b1': '<strong>Private Preview (Private Sync / Live):</strong> browse locations and maps without spoiling anything for the players.',
     'view.dm.b2': '<strong>Scene Cast &amp; 2D Tokens:</strong> add PCs, NPCs and monsters in one click, then track HP and Fog of War.',
     'view.dm.b3': '<strong>Optional AI Director:</strong> Tension Meter, Whisper Cards and Blind Drops anchored to your Sacred Rails.',
+    'view.dm.b4': '<strong>Phone Remote:</strong> run initiative, secret rolls, whispers, music and the TV from your phone while the booth stays on the computer.',
     'view.dm.shot1.label': 'Scene & Cast',
     'view.dm.shot1.alt': 'DM Booth showing the scene with the PC and NPC cast',
     'view.dm.shot2.label': '2D Tactical Map',
     'view.dm.shot2.alt': 'DM Booth showing the 2D tactical map with tokens',
+    'view.dm.shot3.label': 'Phone Remote',
+    'view.dm.shot3.alt': 'DM remote on a phone: initiative order, current turn, Next turn button and quick HP controls',
     'view.tv.title': 'Public TV Screen for In-Person Sessions',
     'view.tv.desc':
       'Open it on a second monitor or smart TV (/?view=tv): the players around the table only see the scenes, cast, revealed maps and handouts the DM puts up, never the secret notes.',
@@ -72,7 +75,7 @@ const I18N = {
     'view.playerMobile.title': 'Phone & Tablet View for Playing at the Table',
     'view.playerMobile.desc':
       'A dedicated mobile layout below 1024px with a 4-tab bottom bar: perfect when the group sits around a real table without laptops.',
-    'view.playerMobile.b1': '<strong>4-Tab Navigation:</strong> Sheet, Table (map with zoom/pan), Chat &amp; Dice, Journal.',
+    'view.playerMobile.b1': '<strong>4-Tab Navigation:</strong> Sheet, Table (the map opens centered on your token), Chat &amp; Dice, Journal.',
     'view.playerMobile.b2': '<strong>Direct 3D Audio:</strong> keep ambient audio muted on your phone and only get the sounds aimed at your PC.',
     'view.playerMobile.b3': '<strong>In-Person Mic Control:</strong> push-to-talk or automatic anti-echo dB arbitration.',
     'view.playerMobile.shot1.label': 'Phone 390×844',
@@ -177,10 +180,13 @@ const I18N = {
     'view.dm.b1': '<strong>Anteprima Privata (Sync Privato / Live):</strong> esplora luoghi e mappe senza spoiler ai giocatori.',
     'view.dm.b2': '<strong>Cast Scena &amp; Token 2D:</strong> aggiungi PG, NPC e mostri con un clic e gestisci HP e Fog of War.',
     'view.dm.b3': '<strong>AI Director opzionale:</strong> Tension Meter, Whisper Cards e Blind Drop ancorati ai Sacred Rails.',
+    'view.dm.b4': '<strong>Telecomando sul telefono:</strong> iniziativa, tiri segreti, sussurri, musica e TV dal telefono, mentre la regia resta sul computer.',
     'view.dm.shot1.label': 'Scena & Cast',
     'view.dm.shot1.alt': 'Regia DM Scena con Cast PG e NPC',
     'view.dm.shot2.label': 'Mappa Tattica 2D',
     'view.dm.shot2.alt': 'Regia DM Mappa Tattica 2D visibile con token',
+    'view.dm.shot3.label': 'Telecomando su Smartphone',
+    'view.dm.shot3.alt': 'Telecomando DM su smartphone: ordine di iniziativa, turno corrente, pulsante Turno successivo e PF rapidi',
     'view.tv.title': 'Schermo TV Pubblico per Sessioni in Presenza',
     'view.tv.desc':
       'Apri su un secondo monitor o smart TV (/?view=tv): mostra ai giocatori al tavolo solo scene, cast, mappe rivelate ed handout proiettati dal DM, senza note segrete.',
@@ -202,7 +208,7 @@ const I18N = {
     'view.playerMobile.title': 'Vista Smartphone & Tablet per Giocare al Tavolo',
     'view.playerMobile.desc':
       'Layout mobile dedicato sotto i 1024px con barra inferiore a 4 tab: ideale quando il gruppo gioca intorno a un tavolo reale senza portatili.',
-    'view.playerMobile.b1': '<strong>Navigazione a 4 Tab:</strong> Scheda, Tavolo (mappa zoom/pan), Chat &amp; Dadi, Diario.',
+    'view.playerMobile.b1': '<strong>Navigazione a 4 Tab:</strong> Scheda, Tavolo (la mappa si apre centrata sul tuo token), Chat &amp; Dadi, Diario.',
     'view.playerMobile.b2': '<strong>Audio 3D Diretto:</strong> puoi tenere l’audio ambiente spento sul telefono e ricevere solo suoni mirati al tuo PG.',
     'view.playerMobile.b3': '<strong>Controllo Microfono in Presenza:</strong> Push-to-Talk o arbitraggio dB automatico anti-eco.',
     'view.playerMobile.shot1.label': 'Smartphone 390×844',
@@ -276,9 +282,11 @@ const I18N = {
 const VIEWS = {
   dm: {
     key: 'view.dm',
+    bullets: ['b1', 'b2', 'b3', 'b4'],
     shots: [
       { key: 'shot1', src: 'assets/dm-scene.webp', srcEn: 'assets/en/dm-scene.webp' },
       { key: 'shot2', src: 'assets/dm-map.webp', srcEn: 'assets/en/dm-map.webp' },
+      { key: 'shot3', src: 'assets/dm-remote.webp', srcEn: 'assets/en/dm-remote.webp', mobile: true },
     ],
   },
   tv: {
@@ -485,7 +493,7 @@ function renderView() {
 
   titleEl.textContent = t(`${v.key}.title`);
   descEl.textContent = t(`${v.key}.desc`);
-  bulletsEl.innerHTML = ['b1', 'b2', 'b3'].map((b) => `<li>${t(`${v.key}.${b}`)}</li>`).join('');
+  bulletsEl.innerHTML = (v.bullets || ['b1', 'b2', 'b3']).map((b) => `<li>${t(`${v.key}.${b}`)}</li>`).join('');
 }
 
 document.querySelectorAll('.tab-btn').forEach((btn) => {
