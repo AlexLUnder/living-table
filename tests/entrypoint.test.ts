@@ -23,12 +23,15 @@ function writeStub(name: string, body: string): void {
   fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 }
 
-function setup(): { data: string; gen: string; audio: string; tmp: string } {
+// Ogni caso ha la sua «cartella dell'app» (la cartella di lavoro, /app nell'immagine): l'elenco dei
+// percorsi ammessi è <app>/data e <app>/public/audio (più /tmp per TMPDIR).
+function setup(): { base: string; app: string; data: string; gen: string; audio: string; tmp: string } {
   const base = fs.mkdtempSync(path.join(root, 'case-'));
-  const data = path.join(base, 'my data');
+  const app = path.join(base, 'my app');
+  const data = path.join(app, 'data');
   const gen = path.join(data, 'generated');
-  const audio = path.join(base, 'audio');
-  const tmp = path.join(base, 'tmp');
+  const audio = path.join(app, 'public', 'audio');
+  const tmp = path.join(data, 'tmp');
   fs.mkdirSync(path.join(gen, 'sub'), { recursive: true });
   fs.mkdirSync(path.join(audio, 'music'), { recursive: true });
   fs.mkdirSync(tmp, { mode: 0o700 });
@@ -40,13 +43,13 @@ function setup(): { data: string; gen: string; audio: string; tmp: string } {
   fs.writeFileSync(path.join(audio, 'music', 'tavern.mp3'), '');
   fs.mkdirSync(path.join(tmp, 'lt-doc-img-abc'));
   fs.writeFileSync(path.join(tmp, 'other-app-file'), '');
-  return { data, gen, audio, tmp };
+  return { base, app, data, gen, audio, tmp };
 }
 
 function run(env: Record<string, string>, dirs: ReturnType<typeof setup>) {
   fs.writeFileSync(log, '');
   const res = spawnSync('/bin/sh', [entrypoint, 'sh', '-c', 'echo APP_STARTED uid-env=$HOME'], {
-    cwd: root,
+    cwd: dirs.app,
     env: {
       PATH: `${stubs}:/usr/bin:/bin`,
       DB_PATH: path.join(dirs.data, 'living-table.db'),
@@ -152,19 +155,109 @@ describe('docker-entrypoint.sh', () => {
     }
   });
 
+  test('percorsi con .. normalizzati prima del controllo: uscita 78, nessun chown', () => {
+    const dirs = setup();
+    const depth = dirs.data.split(path.sep).filter(Boolean).length;
+    const toRoot = Array.from({ length: depth }, () => '..').join('/');
+    const unsafe: Array<Record<string, string>> = [
+      { GENERATED_DIR: `${dirs.data}/${toRoot}/etc` },
+      { GENERATED_DIR: './data/../../etc' },
+      { AUDIO_DIR: `${dirs.audio}/../../../outside` },
+      { DB_PATH: `${dirs.data}/../../living-table.db` },
+      { DB_PATH: `./data/../${toRoot}/etc/living-table.db` },
+      { TMPDIR: '/tmp/../etc' },
+      { TMPDIR: `${dirs.data}/../..` },
+    ];
+    for (const env of unsafe) {
+      const out = run({ FAKE_UID: '0', FAKE_NODE_UID: '4242', ...env }, dirs);
+      assert.equal(out.status, 78, `${JSON.stringify(env)}\n${out.stderr}`);
+      assert.match(out.stderr, /refusing to change ownership/);
+      assert.deepEqual(out.chowned, [], JSON.stringify(env));
+      assert.doesNotMatch(out.stdout, /APP_STARTED/);
+    }
+  });
+
+  test('percorsi assoluti fuori dall elenco ammesso: uscita 78, nessun chown', () => {
+    const dirs = setup();
+    const outside = path.join(dirs.base, 'elsewhere');
+    fs.mkdirSync(outside);
+    const unsafe: Array<Record<string, string>> = [
+      { GENERATED_DIR: outside },
+      { AUDIO_DIR: path.join(dirs.app, 'public') },
+      { AUDIO_DIR: path.join(dirs.app, 'node_modules') },
+      { DB_PATH: path.join(outside, 'living-table.db') },
+      { DB_PATH: path.join(dirs.app, 'living-table.db') },
+      { GENERATED_DIR: '/opt' },
+      { GENERATED_DIR: '/tmp' },
+      { TMPDIR: outside },
+      { TMPDIR: '/var/tmp' },
+    ];
+    for (const env of unsafe) {
+      const out = run({ FAKE_UID: '0', FAKE_NODE_UID: '4242', ...env }, dirs);
+      assert.equal(out.status, 78, `${JSON.stringify(env)}\n${out.stderr}`);
+      assert.match(out.stderr, /outside the allowed directories|system directory/);
+      assert.deepEqual(out.chowned, [], JSON.stringify(env));
+      assert.doesNotMatch(out.stdout, /APP_STARTED/);
+    }
+    assert.ok(fs.readdirSync(outside).length === 0, 'nessuna cartella creata fuori');
+  });
+
+  test('cartelle collegate con symlink fuori dall elenco: risolte e rifiutate', () => {
+    const dirs = setup();
+    const outside = path.join(dirs.base, 'elsewhere');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(dirs.data, 'link-out'));
+    fs.symlinkSync('/etc', path.join(dirs.data, 'link-etc'));
+    const unsafe: Array<Record<string, string>> = [
+      { GENERATED_DIR: path.join(dirs.data, 'link-out') },
+      { GENERATED_DIR: path.join(dirs.data, 'link-etc') },
+      { AUDIO_DIR: path.join(dirs.data, 'link-out', 'audio') },
+      { DB_PATH: path.join(dirs.data, 'link-etc', 'living-table.db') },
+      { TMPDIR: path.join(dirs.data, 'link-out') },
+    ];
+    for (const env of unsafe) {
+      const out = run({ FAKE_UID: '0', FAKE_NODE_UID: '4242', ...env }, dirs);
+      assert.equal(out.status, 78, `${JSON.stringify(env)}\n${out.stderr}`);
+      assert.deepEqual(out.chowned, [], JSON.stringify(env));
+      assert.doesNotMatch(out.stdout, /APP_STARTED/);
+    }
+  });
+
+  test('symlink dentro i dati: chown -h sul link, mai sulla destinazione; .. che resta dentro è ammesso', () => {
+    const dirs = setup();
+    const outside = path.join(dirs.base, 'elsewhere');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'victim'), '');
+    fs.symlinkSync(path.join(outside, 'victim'), path.join(dirs.gen, 'evil-link'));
+    // Il database è un link: si cambia il link stesso, non il file a cui punta.
+    fs.rmSync(path.join(dirs.data, 'living-table.db'));
+    fs.symlinkSync(path.join(outside, 'victim'), path.join(dirs.data, 'living-table.db'));
+    const out = run(
+      { FAKE_UID: '0', FAKE_NODE_UID: '4242', GENERATED_DIR: `${dirs.data}/sub/../generated`, AUDIO_DIR: './public/audio' },
+      dirs
+    );
+    assert.equal(out.status, 0, out.stderr);
+    for (const c of out.chowned) assert.match(c, /^chown (-R )?-h /, c);
+    const all = out.chowned.join('\n');
+    assert.ok(all.includes(path.join(dirs.gen, 'evil-link')));
+    assert.ok(all.includes(path.join(dirs.data, 'living-table.db')));
+    assert.ok(!all.includes(outside), `nessun percorso fuori dai dati\n${all}`);
+    assert.ok(!all.includes('/sub/..'), 'percorsi normalizzati');
+  });
+
   test('senza setpriv non parte mai come root', () => {
     const dirs = setup();
     // PATH con gli stub e i soli comandi veri che servono allo script, senza setpriv.
     const bin = fs.mkdtempSync(path.join(root, 'nosetpriv-'));
     for (const stub of ['id', 'chown']) fs.copyFileSync(path.join(stubs, stub), path.join(bin, stub));
     for (const name of ['id', 'chown']) fs.chmodSync(path.join(bin, name), 0o755);
-    for (const tool of ['find', 'mkdir', 'dirname', 'chmod']) {
+    for (const tool of ['find', 'mkdir', 'dirname', 'basename', 'realpath', 'chmod']) {
       const real = ['/usr/bin', '/bin'].map((d) => path.join(d, tool)).find((f) => fs.existsSync(f));
       assert.ok(real, tool);
       fs.symlinkSync(real!, path.join(bin, tool));
     }
     const out = spawnSync('/bin/sh', [entrypoint, 'sh', '-c', 'echo APP_STARTED'], {
-      cwd: root,
+      cwd: dirs.app,
       env: {
         PATH: bin,
         DB_PATH: path.join(dirs.data, 'living-table.db'),

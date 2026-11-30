@@ -8,6 +8,7 @@ import {
   joinTable,
   loginDmLoopback,
   requestFrom,
+  sessionCookieFrom,
   startServer,
   type TestServer,
 } from './helpers.ts';
@@ -171,14 +172,15 @@ describe('limiti di frequenza per giocatori e TV', () => {
   let campaignId: number;
   let player: string;
   let characterId: number;
+  let code: string;
 
   before(async () => {
-    srv = await startServer({ RATE_PORTRAITS_PER_HOUR: '2', RATE_STT_CHUNKS_PER_10MIN: '2' });
+    srv = await startServer({ RATE_PORTRAITS_PER_HOUR: '2', RATE_STT_CHUNKS_PER_10MIN: '2', MAX_PLAYER_CHARACTERS_PER_DAY: '2' });
     dm = await loginDmLoopback(srv.baseUrl);
     campaignId = await getFirstCampaignId(srv.baseUrl);
     const state = await requestFrom(srv.baseUrl, `/api/campaigns/${campaignId}/state?role=dm`, { cookie: dm });
     characterId = (state.body.characters as Array<{ id: number }>)[0].id;
-    const code = await getJoinCode(srv.baseUrl, dm, campaignId);
+    code = await getJoinCode(srv.baseUrl, dm, campaignId);
     player = await joinTable(srv.baseUrl, { campaignId, joinCode: code, role: 'player', characterId });
   });
   after(async () => {
@@ -233,5 +235,73 @@ describe('limiti di frequenza per giocatori e TV', () => {
     assert.equal(statuses[2], 429);
     assert.equal(body.code, 'rate_limited');
     assert.match(String(body.error), /voice messages/);
+  });
+
+  /** Cambia posto con la sessione attuale (stessa campagna, nessun codice): nuovo cookie. */
+  async function switchSeat(cookie: string, nextCharacterId?: number): Promise<string> {
+    const res = await requestFrom(srv.baseUrl, '/api/auth/join', {
+      method: 'POST',
+      cookie,
+      body: { campaignId, role: 'player', joinCode: '', characterId: nextCharacterId },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return sessionCookieFrom(res.headers)!;
+  }
+
+  function portrait(cookie: string, entityId: number) {
+    return requestFrom(srv.baseUrl, `/api/campaigns/${campaignId}/visuals/entity`, {
+      method: 'POST',
+      cookie,
+      body: { entityType: 'pc', entityId },
+    });
+  }
+
+  function createPc(cookie: string, name: string, lang = 'en') {
+    return requestFrom(srv.baseUrl, `/api/campaigns/${campaignId}/characters`, {
+      method: 'POST',
+      cookie,
+      headers: { 'Accept-Language': lang },
+      body: { name },
+    });
+  }
+
+  test('cambiare o creare personaggi, o rientrare con il codice, non azzera il conto dei ritratti', async () => {
+    // Il conto è già esaurito dal test precedente (stessa campagna, ruolo giocatore).
+    assert.equal((await portrait(player, characterId)).status, 429);
+    const extra = await createPc(dm, 'Spare Hero');
+    assert.equal(extra.status, 200);
+    const extraId = Number((extra.body.character as { id: number }).id);
+    const switched = await switchSeat(player, extraId);
+    assert.equal((await portrait(switched, extraId)).status, 429, 'cambio personaggio');
+
+    const noCharacter = await switchSeat(player);
+    const created = await createPc(noCharacter, 'Fresh Face');
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const createdId = Number((created.body.character as { id: number }).id);
+    const withNew = sessionCookieFrom(created.headers)!;
+    assert.ok(withNew);
+    assert.equal((await portrait(withNew, createdId)).status, 429, 'personaggio nuovo');
+
+    const otherPlayer = await joinTable(srv.baseUrl, { campaignId, joinCode: code, role: 'player', characterId: extraId });
+    assert.equal((await portrait(otherPlayer, extraId)).status, 429, 'altra sessione giocatore della stessa campagna');
+  });
+
+  test('tetto ai personaggi creati da giocatori e TV, per campagna; il DM non ha limiti', async () => {
+    // Uno già creato nel test precedente (tetto 2): il secondo passa, il terzo no, da qualunque sessione.
+    const second = await createPc(await switchSeat(player), 'Second Wind');
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    const third = await createPc(await switchSeat(player), 'One Too Many', 'it');
+    assert.equal(third.status, 429);
+    assert.equal(third.body.code, 'character_limit');
+    assert.match(String(third.body.error), /personaggi/);
+    assert.ok(Number(third.headers['retry-after']) > 0);
+    const fresh = await joinTable(srv.baseUrl, { campaignId, joinCode: code, role: 'player' });
+    const fromFresh = await createPc(fresh, 'Still Too Many');
+    assert.equal(fromFresh.status, 429);
+    assert.match(String(fromFresh.body.error), /new characters/);
+    const tv = await joinTable(srv.baseUrl, { campaignId, joinCode: code, role: 'tv' });
+    const fromTv = await createPc(tv, 'Screen Hero');
+    assert.notEqual(fromTv.status, 200, 'la TV non crea personaggi oltre il tetto');
+    for (let i = 0; i < 3; i++) assert.equal((await createPc(dm, `DM Pregen ${i}`)).status, 200);
   });
 });
