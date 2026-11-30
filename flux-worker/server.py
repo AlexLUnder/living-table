@@ -1,36 +1,101 @@
-"""Worker HTTP FLUX.2-klein per Living Table (nodo GPU).
+"""Living Table image worker for the GPU node: FLUX.2-klein kept "warm" in VRAM, loaded through ai-toolkit.
 
-Variabili d'ambiente:
-  FLUX_BIND           indirizzo di ascolto (predefinito 0.0.0.0; meglio l'IP della rete privata, es. Tailscale).
-                      Senza token e con un indirizzo non locale il worker scrive un avviso ben visibile all'avvio.
-  FLUX_PORT           porta (predefinita 11436)
-  FLUX_WORKER_TOKEN   token condiviso facoltativo: se impostato, ogni richiesta tranne GET /health deve avere
-                      `Authorization: Bearer <token>`; imposta lo stesso valore nel .env del server Living Table.
-                      Senza token, /health risponde solo {ok, busy} (niente percorsi né nomi di modello).
-  FLUX_MODEL_PATH     modello (cartella locale o id Hugging Face)
-  LORA_DIR            cartella dei LoRA; `lora_name` ammette solo [A-Za-z0-9_.-] e resta dentro questa cartella
-  DEFAULT_LORA        LoRA caricato all'avvio (nome senza estensione)
-  FLUX_REFERENCE_DIR  cartella da cui si possono leggere le immagini di riferimento indicate per percorso
-                      (`reference_images`); vuota = percorsi rifiutati. Living Table invia i riferimenti come
-                      byte (`reference_images_base64`) e non usa i percorsi.
-  FLUX_MAX_BODY_MB    corpo massimo di una richiesta in MB (predefinito 64): controllato su Content-Length prima
-                      di leggere il corpo; Content-Length assente -> 411, oltre il limite -> 413.
+How it works
+  The HTTP process (FastAPI) never imports torch. On the first /generate it starts a child process
+  (`server.py --serve [lora.safetensors]`) that loads FLUX and, if a LoRA is needed, applies it with
+  ai-toolkit's LoRASpecialNetwork; the child then stays loaded ("warm") and renders one job at a time.
+  A watchdog unloads it (kills the child, freeing all its VRAM) when:
+    - it has been idle for FLUX_IDLE_UNLOAD_S seconds;
+    - another program takes the shared GPU lock (see below);
+    - Ollama has a model in memory (/api/ps) or is starting one (its runner process is running).
+  POST /unload unloads it on request (Living Table calls it before loading its large LLM).
+  A request that needs a different LoRA from the one loaded restarts the child with that LoRA; a
+  request without a LoRA reuses a warm child with the LoRA multiplier at 0.
 
-Limiti: width e height multipli di 16 tra 256 e 1536, steps tra 1 e 50, una sola immagine per richiesta,
-al massimo 4 immagini di riferimento, ognuna al massimo 40 milioni di pixel (Pillow MAX_IMAGE_PIXELS; le immagini
-"bomba" vengono rifiutate). Richieste fuori limite -> 400. Gli errori restituiti sono generici:
-i dettagli finiscono solo nel log del worker.
+Requirements (on the GPU node)
+  - Python 3.10+, PyTorch with CUDA and an NVIDIA GPU (`nvidia-smi` on PATH);
+  - a checkout of ai-toolkit (https://github.com/ostris/ai-toolkit) with its own requirements installed
+    in the same Python environment, at FLUX_TOOLKIT_DIR;
+  - the packages in requirements.txt (FastAPI, uvicorn, Pydantic, Pillow);
+  - the FLUX model in the Hugging Face cache (the child runs with HF_HUB_OFFLINE=1 unless you set
+    HF_HUB_OFFLINE=0 yourself, e.g. for the first download).
+
+Run it
+  cd flux-worker && FLUX_TOOLKIT_DIR=/path/to/ai-toolkit python server.py
+  As a service, run the same command with the variables below (systemd unit with `Environment=` lines
+  and `Restart=on-failure`, or a Windows service wrapper / scheduled task at logon). Keep one instance
+  per GPU: the warm child is a single process and the GPU lock is per machine.
+
+Environment variables
+  FLUX_TOOLKIT_DIR     path of the ai-toolkit checkout (required: model and LoRA are loaded through it;
+                       without it /health and /generate answer 503).
+  FLUX_MODEL           model id or local folder (default black-forest-labs/FLUX.2-klein-base-4B).
+  FLUX_ARCH            ai-toolkit architecture name for FLUX_MODEL (default flux2_klein_4b).
+  LORA_DIR             folder of the LoRA files `<name>.safetensors` (default ./loras). `lora_name` only
+                       accepts [A-Za-z0-9_.-] and must resolve inside this folder.
+  DEFAULT_LORA         LoRA used when a request does not send `lora_name` (default empty = no LoRA).
+                       `lora_name: null` or "" always means no LoRA.
+  FLUX_LORA_RANK       rank/alpha of the LoRA files (default 32 / same as the rank).
+  FLUX_LORA_ALPHA
+  FLUX_GPU_LOCK        shared GPU lock file (default `gpu.lock` in the system temp dir). It must be the
+                       same path used by every other GPU job on this machine (see the contract below).
+  FLUX_IDLE_UNLOAD_S   idle seconds before the warm model is unloaded (default 120).
+  FLUX_TIMEOUT_S       seconds allowed for one generation (default 220; then the child is killed, 504).
+  FLUX_LOAD_TIMEOUT_S  seconds allowed for loading the model (default 180).
+  OLLAMA_URL           Ollama on this machine (default http://127.0.0.1:11434). The worker refuses to
+                       render (503) while Ollama has a model in memory and unloads when Ollama loads one.
+                       Set it to an empty value on a machine without Ollama.
+  FLUX_BIND            listen address (default 127.0.0.1). Use the private-network address of the GPU
+                       node when Living Table runs elsewhere; never expose the port to the internet.
+  FLUX_PORT            listen port (default 11436).
+  FLUX_WORKER_TOKEN    optional shared token: when set, every request except GET /health needs
+                       `Authorization: Bearer <token>` (same value in the Living Table .env), and /health
+                       without the token only returns {ok, busy}. Without a token on a non-loopback
+                       FLUX_BIND the worker prints a prominent warning at startup.
+  FLUX_MAX_BODY_MB     largest request body in MB (default 64), checked on Content-Length before the body
+                       is read: missing Content-Length -> 411, too large -> 413.
+
+Shared GPU lock contract
+  Any program that uses this GPU should, before starting its job, create FLUX_GPU_LOCK atomically
+  (exclusive create, e.g. open(path, "x") / O_CREAT|O_EXCL), write a line identifying itself, and delete
+  the file when it is done, only if the content is still its own. If the file already exists, the GPU is
+  busy: wait or give up. This worker writes `living-table-<pid>-<random>` and deletes only that content;
+  /health reports `busy: true` while the file exists, /generate answers 503 if it cannot create it, and the
+  watchdog unloads the warm model as soon as the file is held by someone else. A lock left behind by a
+  crashed job must be removed by hand.
+
+HTTP API
+  GET  /health    {ok, busy} (+ warm, lora, model, default_lora with the token or when no token is set);
+                  503 if ai-toolkit or DEFAULT_LORA is missing.
+  POST /unload    {ok, unloaded}; 409 while a generation is running.
+  POST /generate  {prompt, lora_name?, reference_images_base64? (max 3), seed?, width?, height?, steps?,
+                  guidance_scale?} -> {ok, elapsed_sec, image_base64 (PNG)}.
+                  Limits: width/height multiples of 16 between 256 and 1280, at most 1280x768 pixels,
+                  steps 1-32, guidance 0-8, prompt up to 4000 characters, one image per request,
+                  reference images as base64 only (up to 40 megapixels each; decompression bombs are
+                  refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active or
+                  output not verifiable -> 503; timeout -> 504; other failures -> 500. Error details go
+                  to the worker log only, never to the caller.
 """
 
 import base64
-import inspect
+import binascii
 import io
+import json
 import logging
 import os
+import queue
+import secrets
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import warnings
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import List, Optional
+from urllib.request import urlopen
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -44,39 +109,62 @@ from validation import (
     body_size_status,
     check_image_pixels,
     is_loopback_bind,
+    lock_owned_by,
+    make_lock_owner,
+    ollama_runner_listed,
+    parse_gpu_usage,
     parse_max_body_bytes,
+    parse_ollama_url,
+    parse_port,
+    parse_positive_int,
+    parse_positive_number,
+    plan_lora,
     resolve_lora_path,
-    resolve_reference_path,
+    select_lora,
     token_matches,
     validate_batch,
     validate_guidance,
     validate_prompt,
     validate_reference_counts,
+    validate_resolution,
+    validate_seed,
     validate_side,
     validate_steps,
 )
 
 logger = logging.getLogger("flux-worker")
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-# Pillow: oltre MAX_IMAGE_PIXELS avvisa (DecompressionBombWarning), oltre il doppio blocca
-# (DecompressionBombError); qui entrambi diventano un 400.
+# Pillow: past MAX_IMAGE_PIXELS it warns (DecompressionBombWarning), past twice that it refuses
+# (DecompressionBombError); both become a 400 for reference images.
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
-app = FastAPI(title="FLUX.2-klein Worker", version="0.1.0")
-_gpu_lock = threading.Lock()
-
-# Configura qui i percorsi sul tuo nodo GPU
-FLUX_MODEL_PATH = os.environ.get("FLUX_MODEL_PATH", "black-forest-labs/FLUX.2-klein-base-4B")
-LORA_DIR = os.environ.get("LORA_DIR", "./loras")
-DEFAULT_LORA = os.environ.get("DEFAULT_LORA", "")
-FLUX_REFERENCE_DIR = os.environ.get("FLUX_REFERENCE_DIR", "")
+_toolkit_dir = os.environ.get("FLUX_TOOLKIT_DIR", "").strip()
+FLUX_TOOLKIT_DIR = os.path.abspath(_toolkit_dir) if _toolkit_dir else ""
+FLUX_MODEL = os.environ.get("FLUX_MODEL", "").strip() or "black-forest-labs/FLUX.2-klein-base-4B"
+FLUX_ARCH = os.environ.get("FLUX_ARCH", "").strip() or "flux2_klein_4b"
+FLUX_LORA_RANK = parse_positive_int(os.environ.get("FLUX_LORA_RANK"), 32)
+FLUX_LORA_ALPHA = parse_positive_int(os.environ.get("FLUX_LORA_ALPHA"), FLUX_LORA_RANK)
+# Absolute: the child process changes directory to ai-toolkit.
+LORA_DIR = os.path.abspath(os.environ.get("LORA_DIR", "").strip() or "./loras")
+DEFAULT_LORA = os.environ.get("DEFAULT_LORA", "").strip()
+FLUX_GPU_LOCK = Path(os.path.abspath(
+    os.environ.get("FLUX_GPU_LOCK", "").strip() or os.path.join(tempfile.gettempdir(), "gpu.lock")
+))
+IDLE_UNLOAD_SECONDS = parse_positive_number(os.environ.get("FLUX_IDLE_UNLOAD_S"), 120)
+TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TIMEOUT_S"), 220)
+LOAD_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_LOAD_TIMEOUT_S"), 180)
+OLLAMA_URL = parse_ollama_url(os.environ.get("OLLAMA_URL"), "http://127.0.0.1:11434")
 FLUX_WORKER_TOKEN = os.environ.get("FLUX_WORKER_TOKEN", "").strip()
-FLUX_BIND = os.environ.get("FLUX_BIND", "0.0.0.0")
-FLUX_PORT = int(os.environ.get("FLUX_PORT", "11436"))
+FLUX_BIND = os.environ.get("FLUX_BIND", "").strip() or "127.0.0.1"
+FLUX_PORT = parse_port(os.environ.get("FLUX_PORT"), 11436)
 FLUX_MAX_BODY_BYTES = parse_max_body_bytes(os.environ.get("FLUX_MAX_BODY_MB"))
 
-_pipeline = None
+# Before rendering on a cold GPU: refuse if something else is already using it.
+GPU_BUSY_MEMORY_MIB = 4096
+GPU_BUSY_UTILIZATION = 50
+
+RESULT = "@@RESULT "
 
 
 class GenerateRequest(BaseModel):
@@ -93,19 +181,307 @@ class GenerateRequest(BaseModel):
     num_images_per_prompt: int = 1
 
 
+# ---------------- probes ----------------
+
+
+def ollama_models():
+    with urlopen(f"{OLLAMA_URL}/api/ps", timeout=3) as response:
+        return json.load(response)["models"]
+
+
+def ollama_idle():
+    """True if Ollama has no model in memory (always True when OLLAMA_URL is empty). Raises if unreachable."""
+    if not OLLAMA_URL:
+        return True
+    return ollama_models() == []
+
+
+def ollama_runner_present():
+    # Ollama starts its runner before /api/ps lists the model: watch the process too.
+    if not OLLAMA_URL:
+        return False
+    try:
+        if os.name == "nt":
+            command = ["tasklist", "/FI", "IMAGENAME eq llama-server.exe", "/NH"]
+        else:
+            command = ["ps", "-A", "-o", "args="]
+        out = subprocess.check_output(command, text=True, timeout=5)
+        return ollama_runner_listed(out.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def gpu_usage():
+    return parse_gpu_usage(subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
+        text=True, timeout=5,
+    ))
+
+
+# ---------------- child process: keeps the model in VRAM ----------------
+
+
+def emit(message):
+    print(RESULT + json.dumps(message), flush=True)
+
+
+def load_model(lora_path):
+    model_ref = os.path.abspath(FLUX_MODEL) if os.path.exists(FLUX_MODEL) else FLUX_MODEL
+    sys.path.insert(0, FLUX_TOOLKIT_DIR)
+    os.chdir(FLUX_TOOLKIT_DIR)
+    import torch
+
+    from toolkit.config_modules import ModelConfig, NetworkConfig
+    from toolkit.lora_special import LoRASpecialNetwork
+    from toolkit.util.get_model import get_model_class
+
+    config = ModelConfig(name_or_path=model_ref, arch=FLUX_ARCH,
+                         quantize=False, quantize_te=False, low_vram=True, dtype="bf16")
+    model_class = get_model_class(config)
+    model = model_class(device="cuda", model_config=config, dtype="bf16",
+                        noise_scheduler=model_class.get_train_scheduler())
+    model.load_model()
+    if not lora_path:
+        return model
+    lora_config = NetworkConfig(type="lora", linear=FLUX_LORA_RANK, linear_alpha=FLUX_LORA_ALPHA)
+    kwargs = {}
+    if hasattr(model, "target_lora_modules"):
+        kwargs["target_lin_modules"] = model.target_lora_modules
+    transformer = model.get_model_to_train()
+    network = LoRASpecialNetwork(
+        text_encoder=model.text_encoder, unet=transformer,
+        lora_dim=FLUX_LORA_RANK, multiplier=1.0, alpha=FLUX_LORA_ALPHA, train_unet=True, train_text_encoder=False,
+        is_flux=config.is_flux, network_config=lora_config, network_type="lora",
+        transformer_only=lora_config.transformer_only, is_transformer=model.is_transformer,
+        base_model=model, **kwargs,
+    )
+    network.force_to(model.device_torch, dtype=torch.float32)
+    model.network = network
+    network._update_torch_multiplier()
+    network.apply_to(model.text_encoder, transformer, False, True)
+    network.can_merge_in = False
+    network.eval()
+    network.load_weights(lora_path)
+    return model
+
+
+def serve_child(lora_path):
+    import torch
+
+    with torch.no_grad():
+        model = load_model(lora_path)
+        from toolkit.config_modules import GenerateImageConfig
+        emit({"ready": True})
+        for line in sys.stdin:
+            directory = Path(line.strip())
+            try:
+                job = json.loads((directory / "job.json").read_text(encoding="utf-8"))
+                refs = {f"ctrl_img_{index}": str(directory / name)
+                        for index, name in enumerate(job["references"], start=1)}
+                config = GenerateImageConfig(
+                    prompt=job["prompt"], width=job["width"], height=job["height"],
+                    num_inference_steps=job["steps"], guidance_scale=job["guidance_scale"],
+                    seed=job["seed"], network_multiplier=1.0 if job["use_lora"] else 0.0,
+                    output_path=str(directory / "output.png"), **refs,
+                )
+                model.generate_images([config], sampler="flowmatch")
+                emit({"ok": True})
+            except Exception as exc:  # report and keep serving
+                logger.exception("render failed")
+                emit({"ok": False, "error": str(exc)[:300]})
+
+
+# ---------------- parent: HTTP API, lock, warm-model lifecycle ----------------
+
+
+class WarmRenderer:
+    def __init__(self):
+        self.child = None
+        self.loaded_lora = None
+        self.results = queue.Queue()
+        self.guard = threading.RLock()
+        self.rendering = False
+        self.last_used = 0.0
+        self.unload_reason = None
+
+    def warm(self):
+        return self.child is not None and self.child.poll() is None
+
+    @staticmethod
+    def _pump(child, results):
+        # Each child has its own queue: a killed child can't leave a stale result for the next one.
+        for raw in child.stdout:
+            line = raw.rstrip("\r\n")
+            if line.startswith(RESULT):
+                try:
+                    results.put(json.loads(line[len(RESULT):]))
+                except ValueError:
+                    results.put({"ok": False, "error": "unreadable message from the FLUX process"})
+            else:
+                print(line, flush=True)
+        results.put({"ok": False, "error": "FLUX process exited"})
+
+    def _start(self, lora_name):
+        lora_path = resolve_lora_path(lora_name, LORA_DIR) if lora_name else None
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env.setdefault("HF_HUB_OFFLINE", "1")
+        env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        env.pop("FLUX_WORKER_TOKEN", None)
+        self.results = queue.Queue()
+        command = [sys.executable, "-u", str(Path(__file__).resolve()), "--serve"]
+        if lora_path:
+            command.append(lora_path)
+        self.child = subprocess.Popen(
+            command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,
+            text=True, encoding="utf-8",
+        )
+        threading.Thread(target=self._pump, args=(self.child, self.results), daemon=True).start()
+        started = time.monotonic()
+        try:
+            while True:
+                try:
+                    message = self.results.get(timeout=1)
+                except queue.Empty:
+                    message = None
+                if message and message.get("ready"):
+                    self.loaded_lora = lora_name
+                    logger.info("FLUX loaded in %.1f s (LoRA: %s)", time.monotonic() - started, lora_name or "none")
+                    return
+                if message:
+                    raise RuntimeError("FLUX process failed while loading: %s" % message.get("error"))
+                if time.monotonic() - started > LOAD_TIMEOUT_SECONDS:
+                    raise RuntimeError("FLUX load timed out")
+                if not ollama_idle():
+                    raise HTTPException(status_code=503, detail="Ollama has a model loaded")
+        except BaseException:
+            self.unload("load failed or Ollama became active")
+            raise
+
+    def unload(self, reason):
+        with self.guard:
+            child, self.child = self.child, None
+            self.loaded_lora = None
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait()
+                self.unload_reason = reason
+                logger.info("FLUX unloaded from VRAM: %s", reason)
+                return True
+            return False
+
+    def render(self, directory, job, requested_lora, deadline):
+        with self.guard:
+            self.rendering = True
+            try:
+                lora_to_load, restart, use_lora = plan_lora(
+                    self.warm(), self.loaded_lora, requested_lora, DEFAULT_LORA)
+                if restart:
+                    self.unload("a different LoRA was requested")
+                if not self.warm():
+                    self._start(lora_to_load)
+                (directory / "job.json").write_text(json.dumps(dict(job, use_lora=use_lora)), encoding="utf-8")
+                try:
+                    self.child.stdin.write(str(directory) + "\n")
+                    self.child.stdin.flush()
+                    while True:
+                        try:
+                            message = self.results.get(timeout=1)
+                            break
+                        except queue.Empty:
+                            if time.monotonic() >= deadline:
+                                self.unload("timeout")
+                                raise HTTPException(status_code=504, detail="generation timed out")
+                            if not ollama_idle():
+                                self.unload("Ollama loaded a model during generation")
+                                raise HTTPException(status_code=503, detail="Ollama loaded a model")
+                except HTTPException:
+                    raise
+                except BaseException:
+                    # The child may still be rendering: never leave it running with a result nobody reads.
+                    self.unload("generation interrupted")
+                    raise
+                if not message.get("ok"):
+                    self.unload("generation error")
+                    raise RuntimeError(message.get("error", "FLUX generation failed"))
+            finally:
+                self.rendering = False
+                self.last_used = time.monotonic()
+
+    def unload_reason_now(self):
+        if time.monotonic() - self.last_used > IDLE_UNLOAD_SECONDS:
+            return "idle for %d s" % IDLE_UNLOAD_SECONDS
+        if FLUX_GPU_LOCK.exists() and not lock_is_ours():
+            return "the GPU lock was taken by another job"
+        try:
+            if not ollama_idle():
+                return "Ollama loaded a model"
+        except (OSError, ValueError, KeyError):
+            pass
+        if ollama_runner_present():
+            return "Ollama is loading a model"
+        return None
+
+    def watchdog(self):
+        while True:
+            time.sleep(1)
+            if not self.warm() or self.rendering:
+                continue
+            reason = self.unload_reason_now()
+            if reason and self.guard.acquire(blocking=False):
+                try:
+                    if not self.rendering:
+                        self.unload(reason)
+                finally:
+                    self.guard.release()
+
+
+def read_lock():
+    try:
+        return FLUX_GPU_LOCK.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def lock_is_ours():
+    return lock_owned_by(read_lock(), os.getpid())
+
+
+def release_lock(owner):
+    try:
+        if FLUX_GPU_LOCK.is_file() and read_lock() == owner:
+            FLUX_GPU_LOCK.unlink()
+    except OSError:
+        logger.exception("could not remove the GPU lock %s", FLUX_GPU_LOCK)
+
+
+renderer = WarmRenderer()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=renderer.watchdog, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="FLUX.2-klein worker (warm)", docs_url=None, redoc_url=None, openapi_url=None,
+              lifespan=lifespan)
+
+
 @app.middleware("http")
 async def limit_body_size(request: Request, call_next):
-    # Prima di leggere il corpo: Content-Length obbligatorio ed entro FLUX_MAX_BODY_MB.
-    status = body_size_status(request.method, request.headers.get("content-length"), FLUX_MAX_BODY_BYTES)
-    if status is not None:
-        detail = {411: "length required", 413: "request too large"}.get(status, "invalid request")
-        return JSONResponse(status_code=status, content={"detail": detail})
+    # Before the body is read: Content-Length required and within FLUX_MAX_BODY_MB.
+    # /unload never reads a body, so a bare `curl -X POST .../unload` works.
+    if request.url.path != "/unload":
+        status = body_size_status(request.method, request.headers.get("content-length"), FLUX_MAX_BODY_BYTES)
+        if status is not None:
+            detail = {411: "length required", 413: "request too large"}.get(status, "invalid request")
+            return JSONResponse(status_code=status, content={"detail": detail})
     return await call_next(request)
 
 
 @app.middleware("http")
 async def require_token(request: Request, call_next):
-    # Con FLUX_WORKER_TOKEN impostato: token obbligatorio su tutto tranne GET /health.
+    # With FLUX_WORKER_TOKEN set: token required on everything except GET /health.
     if FLUX_WORKER_TOKEN and not (request.method == "GET" and request.url.path == "/health"):
         if not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
             return JSONResponse(status_code=401, content={"detail": "unauthorized"})
@@ -117,158 +493,163 @@ async def invalid_request(_request: Request, _exc: RequestValidationError):
     return JSONResponse(status_code=400, content={"detail": "invalid request"})
 
 
-def _validate_request(req: "GenerateRequest") -> None:
+def toolkit_ready():
+    return bool(FLUX_TOOLKIT_DIR) and (Path(FLUX_TOOLKIT_DIR) / "toolkit" / "config_modules.py").is_file()
+
+
+def assets_ready():
+    if not toolkit_ready():
+        return False
+    if not DEFAULT_LORA:
+        return True
+    try:
+        return os.path.isfile(resolve_lora_path(DEFAULT_LORA, LORA_DIR))
+    except ValidationError:
+        return False
+
+
+def _validate_request(req: GenerateRequest) -> None:
     validate_prompt(req.prompt)
     validate_side(req.width, "width")
     validate_side(req.height, "height")
+    validate_resolution(req.width, req.height)
     validate_steps(req.steps)
     validate_guidance(req.guidance_scale)
+    validate_seed(req.seed)
     validate_batch(req.batch_size)
     validate_batch(req.num_images_per_prompt)
     validate_reference_counts(req.reference_images_base64 or [], req.reference_images or [])
-    if req.lora_name:
-        resolve_lora_path(req.lora_name, LORA_DIR)
-    for path_item in req.reference_images or []:
-        resolve_reference_path(path_item, FLUX_REFERENCE_DIR)
 
 
-def get_pipeline():
-    global _pipeline
-    if _pipeline is not None:
-        return _pipeline
-
-    # Qui puoi collegare direttamente il loader di gen_v5.py / AI Toolkit (bf16 su CUDA).
-    # Supporta Flux2KleinPipeline (per conditioning da immagine di riferimento) con fallback a FluxPipeline.
-    import torch
-
-    if "klein" in FLUX_MODEL_PATH.lower():
-        try:
-            from diffusers import Flux2KleinPipeline as SelectedFluxPipeline
-        except Exception:
-            from diffusers import FluxPipeline as SelectedFluxPipeline
-    else:
-        from diffusers import FluxPipeline as SelectedFluxPipeline
-
-    pipe = SelectedFluxPipeline.from_pretrained(FLUX_MODEL_PATH, torch_dtype=torch.bfloat16)
-    pipe.to("cuda")
-    if DEFAULT_LORA:
-        lora_file = resolve_lora_path(DEFAULT_LORA, LORA_DIR)
-        if os.path.exists(lora_file):
-            pipe.load_lora_weights(lora_file)
-    _pipeline = pipe
-    return _pipeline
-
-
-def _open_reference(source) -> Optional[Image.Image]:
-    """Decodifica un riferimento; ValidationError se è troppo grande (anche come "bomba"), None se illeggibile."""
+def _decode_reference(encoded: str) -> Image.Image:
+    """Decode one base64 reference image; ValidationError if invalid or too large (including bombs)."""
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValidationError("invalid reference image") from None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            img = Image.open(source)
-            check_image_pixels(img.width, img.height)
-            return img.convert("RGB")
+            with Image.open(io.BytesIO(raw)) as img:
+                check_image_pixels(img.width, img.height)
+                img.load()
+                return img.convert("RGB")
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise ValidationError("reference image too large") from None
     except ValidationError:
         raise
     except Exception:
-        return None
-
-
-def _decode_reference_images(req: GenerateRequest) -> List[Image.Image]:
-    pil_refs: List[Image.Image] = []
-    for b64 in req.reference_images_base64 or []:
-        if not b64:
-            continue
-        try:
-            raw = base64.b64decode(b64)
-        except Exception:
-            continue
-        img = _open_reference(io.BytesIO(raw))
-        if img is not None:
-            pil_refs.append(img)
-    for path_item in req.reference_images or []:
-        # Solo dentro FLUX_REFERENCE_DIR (già verificato in _validate_request).
-        resolved = resolve_reference_path(path_item, FLUX_REFERENCE_DIR)
-        if not os.path.exists(resolved):
-            continue
-        img = _open_reference(resolved)
-        if img is not None:
-            pil_refs.append(img)
-    return pil_refs
+        raise ValidationError("invalid reference image") from None
 
 
 @app.get("/health")
 def health(request: Request):
-    status = {"ok": True, "busy": _gpu_lock.locked()}
-    # Con un token configurato, modello e LoRA solo a chi presenta il token.
-    if FLUX_WORKER_TOKEN and not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
+    if not assets_ready():
+        raise HTTPException(status_code=503, detail="worker not ready")
+    status = {"ok": True, "busy": FLUX_GPU_LOCK.exists()}
+    # With a token configured, the rest only for callers that present it.
+    if not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
         return status
-    return {**status, "model": FLUX_MODEL_PATH, "default_lora": DEFAULT_LORA}
+    return {**status, "warm": renderer.warm(), "lora": renderer.loaded_lora,
+            "model": FLUX_MODEL, "default_lora": DEFAULT_LORA}
+
+
+@app.post("/unload")
+def unload():
+    if renderer.rendering:
+        raise HTTPException(status_code=409, detail="generation in progress")
+    if not renderer.guard.acquire(timeout=2):
+        raise HTTPException(status_code=409, detail="generation in progress")
+    try:
+        return {"ok": True, "unloaded": renderer.unload("/unload request")}
+    finally:
+        renderer.guard.release()
 
 
 @app.post("/generate")
 def generate(req: GenerateRequest):
     try:
         _validate_request(req)
-        # Decodificate prima di prendere la GPU: un'immagine troppo grande è un 400, non un 500.
-        pil_refs = _decode_reference_images(req)
+        requested_lora = select_lora("lora_name" in req.model_fields_set, req.lora_name, DEFAULT_LORA)
+        lora_path = resolve_lora_path(requested_lora, LORA_DIR) if requested_lora else None
+        # Decoded before taking the GPU: an oversized image is a 400, not a 500.
+        references = [_decode_reference(item) for item in req.reference_images_base64 or []]
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    if lora_path and not os.path.isfile(lora_path):
+        raise HTTPException(status_code=422, detail="LoRA not available")
+    if not assets_ready():
+        raise HTTPException(status_code=503, detail="worker not ready")
 
-    if not _gpu_lock.acquire(timeout=60):
-        raise HTTPException(status_code=503, detail="GPU FLUX occupata")
-
-    started = time.time()
+    owner = make_lock_owner(os.getpid(), secrets.token_hex(8))
     try:
-        pipe = get_pipeline()
-        if req.lora_name:
-            lora_file = resolve_lora_path(req.lora_name, LORA_DIR)
-            if os.path.exists(lora_file):
-                pipe.load_lora_weights(lora_file)
+        with FLUX_GPU_LOCK.open("x", encoding="utf-8") as lock:
+            lock.write(owner)
+    except FileExistsError:
+        raise HTTPException(status_code=503, detail="GPU busy") from None
+    except OSError:
+        logger.exception("could not create the GPU lock %s", FLUX_GPU_LOCK)
+        raise HTTPException(status_code=503, detail="GPU busy") from None
 
-        call_kwargs = {
-            "prompt": req.prompt,
-            "width": req.width,
-            "height": req.height,
-            "num_inference_steps": req.steps,
-            "guidance_scale": req.guidance_scale,
-        }
+    try:
+        if not ollama_idle():
+            raise HTTPException(status_code=503, detail="Ollama has a model loaded")
+        if not renderer.warm():
+            memory, utilization = gpu_usage()
+            if memory >= GPU_BUSY_MEMORY_MIB or utilization > GPU_BUSY_UTILIZATION:
+                raise HTTPException(status_code=503, detail="GPU busy")
 
-        if req.seed is not None:
-            import torch
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="flux-worker-") as temp:
+            directory = Path(temp)
+            names = []
+            for index, reference in enumerate(references, start=1):
+                name = f"reference_{index}.png"
+                reference.save(directory / name, format="PNG")
+                names.append(name)
+            job = {
+                "prompt": req.prompt, "width": req.width, "height": req.height, "steps": req.steps,
+                "guidance_scale": req.guidance_scale,
+                "seed": req.seed if req.seed is not None else secrets.randbelow(2**31),
+                "references": names,
+            }
+            renderer.render(directory, job, requested_lora, started + TIMEOUT_SECONDS)
 
-            call_kwargs["generator"] = torch.Generator("cuda").manual_seed(int(req.seed))
-
-        try:
-            sig_params = inspect.signature(pipe.__call__).parameters
-            if pil_refs and "image" in sig_params:
-                call_kwargs["image"] = pil_refs if len(pil_refs) > 1 else pil_refs[0]
-        except Exception:
-            pass
-
-        image = pipe(**call_kwargs).images[0]
-
-        buf = io.BytesIO()
-        image.save(buf, format="PNG")
-        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-        return {
-            "ok": True,
-            "elapsed_sec": round(time.time() - started, 2),
-            "image_base64": encoded,
-        }
+            image_path = directory / "output.png"
+            with Image.open(image_path) as image:
+                if image.format != "PNG" or image.size != (req.width, req.height):
+                    raise RuntimeError("FLUX output is not the requested PNG")
+                image.verify()
+            return {
+                "ok": True,
+                "elapsed_sec": round(time.monotonic() - started, 2),
+                "image_base64": base64.b64encode(image_path.read_bytes()).decode("ascii"),
+            }
+    except HTTPException:
+        raise
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        logger.exception("FLUX preflight or output check failed")
+        raise HTTPException(status_code=503, detail="GPU or output could not be verified") from None
     except Exception:
-        # Dettagli solo nel log del worker, mai nella risposta.
         logger.exception("FLUX generation failed")
         raise HTTPException(status_code=500, detail="generation failed") from None
     finally:
-        _gpu_lock.release()
+        release_lock(owner)
 
 
-if __name__ == "__main__":
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--serve":
+        serve_child(sys.argv[2] if len(sys.argv) > 2 else None)
+        return
+
     import uvicorn
 
-    # FLUX_BIND: meglio l'IP della rete privata (es. Tailscale) che 0.0.0.0. Vedi l'intestazione del file.
+    if DEFAULT_LORA:
+        resolve_lora_path(DEFAULT_LORA, LORA_DIR)  # invalid name: stop at startup, not on the first request
+    if not toolkit_ready():
+        logger.error("FLUX_TOOLKIT_DIR is not set or is not an ai-toolkit checkout: /health and /generate answer 503")
+    logger.info("model %s (%s), LoRA dir %s, default LoRA %s, GPU lock %s, Ollama check %s",
+                FLUX_MODEL, FLUX_ARCH, LORA_DIR, DEFAULT_LORA or "none", FLUX_GPU_LOCK, OLLAMA_URL or "off")
     if not FLUX_WORKER_TOKEN and not is_loopback_bind(FLUX_BIND):
         banner = "!" * 78
         logger.warning(
@@ -281,3 +662,7 @@ if __name__ == "__main__":
             banner,
         )
     uvicorn.run(app, host=FLUX_BIND, port=FLUX_PORT)
+
+
+if __name__ == "__main__":
+    main()

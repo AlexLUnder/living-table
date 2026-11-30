@@ -1,6 +1,8 @@
-"""Controlli puri delle richieste al worker FLUX (A12): solo libreria standard, niente torch.
+"""Controlli puri del worker FLUX (A12): solo libreria standard, niente torch.
 
-Usati da server.py e dai test (python3 -m unittest discover -s flux-worker).
+Usati da server.py e dai test (python3 -m unittest discover -s flux-worker). Oltre alle richieste
+contiene le regole del worker "warm" che si possono provare senza GPU: lettura delle variabili
+d'ambiente, proprietario del lock GPU condiviso, scelta del LoRA, riconoscimento del runner di Ollama.
 """
 
 import hmac
@@ -9,14 +11,18 @@ import os
 import re
 from typing import Optional
 
-MAX_SIDE = 1536
+MAX_SIDE = 1280
 MIN_SIDE = 256
 SIDE_MULTIPLE = 16
-MAX_STEPS = 50
-MAX_REFERENCE_IMAGES = 4
+# Area massima di un'immagine generata (1280x768): oltre, la VRAM del nodo GPU non basta.
+MAX_RENDER_PIXELS = 1280 * 768
+MAX_STEPS = 32
+MAX_SEED = 2**31 - 1
+# Il worker passa i riferimenti ad ai-toolkit come ctrl_img_1..ctrl_img_3.
+MAX_REFERENCE_IMAGES = 3
 MAX_REFERENCE_IMAGE_B64_CHARS = 12 * 1024 * 1024
 MAX_PROMPT_CHARS = 4000
-MAX_GUIDANCE = 20.0
+MAX_GUIDANCE = 8.0
 # Immagini di riferimento decodificate con Pillow: oltre questo numero di pixel -> 400 (B4).
 MAX_IMAGE_PIXELS = 40_000_000
 DEFAULT_MAX_BODY_MB = 64
@@ -54,23 +60,25 @@ def resolve_lora_path(lora_name: str, lora_dir: str) -> str:
     return os.path.realpath(candidate)
 
 
-def resolve_reference_path(path_item: str, reference_dir: str) -> str:
-    """Immagine di riferimento per percorso: ammessa solo dentro reference_dir (FLUX_REFERENCE_DIR)."""
-    if not reference_dir:
-        raise ValidationError("reference image paths are disabled")
-    if not isinstance(path_item, str) or not path_item or "\x00" in path_item:
-        raise ValidationError("invalid reference image")
-    candidate = path_item if os.path.isabs(path_item) else os.path.join(reference_dir, path_item)
-    if not _inside(reference_dir, candidate):
-        raise ValidationError("invalid reference image")
-    return os.path.realpath(candidate)
-
-
 def validate_side(value: int, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValidationError(f"invalid {name}")
     if value < MIN_SIDE or value > MAX_SIDE or value % SIDE_MULTIPLE != 0:
         raise ValidationError(f"invalid {name}")
+    return value
+
+
+def validate_resolution(width: int, height: int) -> None:
+    """Lati già validati con validate_side: l'area non deve superare MAX_RENDER_PIXELS."""
+    if width * height > MAX_RENDER_PIXELS:
+        raise ValidationError("resolution too large")
+
+
+def validate_seed(value: Optional[int]) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SEED:
+        raise ValidationError("invalid seed")
     return value
 
 
@@ -99,7 +107,10 @@ def validate_prompt(value: str) -> str:
 
 
 def validate_reference_counts(base64_items: list, path_items: list) -> None:
-    if len(base64_items) + len(path_items) > MAX_REFERENCE_IMAGES:
+    """Riferimenti solo come base64 (al massimo MAX_REFERENCE_IMAGES): il worker non apre file indicati dal client."""
+    if path_items:
+        raise ValidationError("reference image paths are not supported")
+    if len(base64_items) > MAX_REFERENCE_IMAGES:
         raise ValidationError("too many reference images")
     for item in base64_items:
         if not isinstance(item, str) or len(item) > MAX_REFERENCE_IMAGE_B64_CHARS:
@@ -150,3 +161,122 @@ def is_loopback_bind(address: str) -> bool:
         return ipaddress.ip_address(value).is_loopback
     except ValueError:
         return False
+
+
+# ---------------- environment ----------------
+
+
+def parse_positive_number(raw: Optional[str], default: float) -> float:
+    """Durata o quantità da una variabile d'ambiente; vuota, non numerica o non positiva -> default."""
+    try:
+        value = float((raw or "").strip())
+    except ValueError:
+        return default
+    if not value > 0 or value == float("inf"):
+        return default
+    return value
+
+
+def parse_positive_int(raw: Optional[str], default: int) -> int:
+    value = (raw or "").strip()
+    if value.isascii() and value.isdigit() and int(value) > 0:
+        return int(value)
+    return default
+
+
+def parse_port(raw: Optional[str], default: int) -> int:
+    port = parse_positive_int(raw, default)
+    return port if port <= 65535 else default
+
+
+def parse_ollama_url(raw: Optional[str], default: str) -> str:
+    """OLLAMA_URL: assente -> default; vuota -> "" (controllo di Ollama disattivato); solo http(s)."""
+    if raw is None:
+        raw = default
+    value = raw.strip().rstrip("/")
+    if not value:
+        return ""
+    if not (value.startswith("http://") or value.startswith("https://")):
+        raise ValueError("OLLAMA_URL must start with http:// or https://")
+    return value
+
+
+# ---------------- shared GPU lock ----------------
+
+LOCK_OWNER_PREFIX = "living-table"
+
+
+def make_lock_owner(pid: int, nonce: str) -> str:
+    """Contenuto del lock GPU scritto da questo worker: `living-table-<pid>-<nonce>`."""
+    return f"{LOCK_OWNER_PREFIX}-{pid}-{nonce}"
+
+
+def lock_owned_by(content: Optional[str], pid: int) -> bool:
+    """True se il lock è stato preso dal processo `pid` di questo worker (e non da un altro lavoro GPU)."""
+    return isinstance(content, str) and content.startswith(f"{LOCK_OWNER_PREFIX}-{pid}-")
+
+
+# ---------------- LoRA choice for the warm process ----------------
+
+
+def select_lora(lora_sent: bool, lora_name: Optional[str], default_lora: str) -> Optional[str]:
+    """LoRA richiesto: campo assente -> DEFAULT_LORA; null o "" -> nessun LoRA; altrimenti il nome indicato."""
+    if not lora_sent:
+        return default_lora or None
+    return lora_name or None
+
+
+def plan_lora(warm: bool, loaded: Optional[str], requested: Optional[str], default_lora: str):
+    """Come servire una richiesta con il processo che tiene FLUX in VRAM.
+
+    Ritorna (lora_da_caricare, riavvio_necessario, lora_attivo):
+    - nessun LoRA richiesto: un processo già caldo resta com'è (moltiplicatore 0); a freddo si carica
+      DEFAULT_LORA, così le richieste successive con il LoRA predefinito restano calde;
+    - LoRA richiesto: se il processo caldo ha già quel LoRA si usa (moltiplicatore 1), altrimenti si
+      riavvia il processo con il LoRA richiesto.
+    """
+    if requested is None:
+        if warm:
+            return loaded, False, False
+        return default_lora or None, False, False
+    if warm and loaded == requested:
+        return loaded, False, True
+    return requested, warm, True
+
+
+# ---------------- GPU and Ollama probes ----------------
+
+_OLLAMA_RUNNERS = ("llama-server", "ollama_llama_server")
+
+
+def ollama_runner_listed(lines) -> bool:
+    """True se l'elenco dei processi (tasklist filtrato o `ps -A -o args=`) contiene il runner di Ollama.
+
+    Ollama avvia il runner prima che /api/ps elenchi il modello: serve per accorgersi in anticipo
+    che sta caricando un modello.
+    """
+    for line in lines:
+        tokens = line.strip().split()
+        if not tokens:
+            continue
+        name = tokens[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        if name in _OLLAMA_RUNNERS:
+            return True
+        if name == "ollama" and len(tokens) > 1 and tokens[1].lower() == "runner":
+            return True
+    return False
+
+
+def parse_gpu_usage(text: str):
+    """Uscita di `nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits`.
+
+    Ritorna (MiB usati, % di utilizzo), il massimo tra le GPU elencate; ValueError se illeggibile.
+    """
+    rows = [line.split(",") for line in text.strip().splitlines() if line.strip()]
+    if not rows or any(len(row) != 2 for row in rows):
+        raise ValueError("unexpected nvidia-smi output")
+    memory = max(int(row[0].strip()) for row in rows)
+    utilization = max(int(row[1].strip()) for row in rows)
+    return memory, utilization
