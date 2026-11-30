@@ -3,6 +3,7 @@ export default {
   gpuNodeFluxBusy: 'GPU node: FLUX rendering',
   gpuNodeQueued: 'GPU node: Queued...',
   gpuNodeExternalBusy: 'GPU node: busy (another process)',
+  gpuNodeExternalFallback: 'GPU busy with another program: using the local model',
   gpuNodeOffline: 'GPU node: Offline (Fallback)',
   gpuNodeReady: 'GPU node: Ready',
   aiDirector: 'AI Director',

@@ -182,4 +182,9 @@ export default {
   batchRunning: 'Generazione Batch in corso...',
   allGenerated: 'Tutti gli asset selezionati sono già generati ✓',
   startBatch: 'Avvia Batch sul nodo GPU ({count} asset)',
+  gpuWaiting: 'In attesa della GPU: è in uso da un altro programma ({elapsed})',
+  gpuWaitingHint: 'Il lavoro partirà da solo appena la GPU si libera.',
+  cancelBatch: 'Annulla',
+  cancelBatchTitle: 'Interrompi il lavoro in attesa della GPU',
+  cancelError: 'Impossibile annullare il lavoro.',
 } as const;

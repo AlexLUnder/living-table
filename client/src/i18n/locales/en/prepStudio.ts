@@ -172,4 +172,9 @@ export default {
   batchRunning: 'Batch generation running...',
   allGenerated: 'All selected assets are already generated ✓',
   startBatch: 'Start Batch on GPU node ({count} assets)',
+  gpuWaiting: 'Waiting for the GPU: it is in use by another program ({elapsed})',
+  gpuWaitingHint: 'The job will start on its own as soon as the GPU frees up.',
+  cancelBatch: 'Cancel',
+  cancelBatchTitle: 'Stop the work that is waiting for the GPU',
+  cancelError: 'Could not cancel the job.',
 } as const;

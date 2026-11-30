@@ -85,6 +85,7 @@ import type {
   NodeHealth,
   Npc,
   GpuNodeStatus,
+  GpuStatusPayload,
   PendingProposal,
   PrepAutoProgress,
   PresenceMember,
@@ -147,6 +148,8 @@ export function App() {
   const [presence, setPresence] = useState<PresenceMember[]>([]);
   const [speakingIds, setSpeakingIds] = useState<Set<number>>(new Set());
   const [gpuNodeStatus, setGpuNodeStatus] = useState<GpuNodeStatus>('idle');
+  const [gpuFallback, setGpuFallback] = useState(false);
+  const [gpuWaitMs, setGpuWaitMs] = useState<number | null>(null);
 
   // Layout Focus / Sidebars collassabili
   const [showLeftSidebar, setShowLeftSidebar] = useState(true);
@@ -379,8 +382,11 @@ export function App() {
       if (active) setPresence(members);
     });
 
-    socket.on('gpu:status', (payload: { status: GpuNodeStatus }) => {
-      if (active) setGpuNodeStatus(payload.status);
+    socket.on('gpu:status', (payload: GpuStatusPayload) => {
+      if (!active) return;
+      setGpuNodeStatus(payload.status);
+      setGpuFallback(payload.fallback === 'local');
+      setGpuWaitMs((payload.waitingJobs ?? 0) > 0 ? (payload.waitingMs ?? 0) : null);
     });
 
     socket.on('state:invalidate', () => {
@@ -609,7 +615,7 @@ export function App() {
 
     socket.on(
       'prep:batch_progress',
-      (payload: { done: number; total: number; currentLabel: string; finished: boolean }) => {
+      (payload: { done: number; total: number; currentLabel: string; finished: boolean; waitingSeconds?: number }) => {
         if (!active) return;
         setBatchProgress(payload);
       }
@@ -2659,6 +2665,7 @@ export function App() {
             <DmPanel
               tension={snapshot.campaign.tension}
               gpuNodeStatus={gpuNodeStatus}
+              gpuFallback={gpuFallback}
               sacredRails={snapshot.sacredRails}
               whispers={whispers}
               loadingWhispers={loadingWhispers}
@@ -2893,6 +2900,7 @@ export function App() {
         <PrepStudioModal
           snapshot={snapshot}
           batchProgress={batchProgress}
+          gpuWaitMs={gpuWaitMs}
           autoProgress={autoProgress}
           generatingVisualKey={generatingEntityKey}
           onInspectEntity={(t) => setInspectRef({ kind: t.kind, id: t.data.id })}

@@ -51,6 +51,17 @@ export type AudioSfx =
 
 export type AudioMode = 'auto' | 'suggest' | 'manual';
 export type GpuNodeStatus = 'idle' | 'llm_busy' | 'flux_busy' | 'queued' | 'external_busy' | 'offline';
+
+/** Payload of the `gpu:status` socket event. */
+export interface GpuStatusPayload {
+  status: GpuNodeStatus;
+  /** 'local' right after a live job fell back to the local model / placeholder (GPU busy with another program). */
+  fallback?: 'local' | null;
+  /** Batch jobs waiting for the GPU node to be free. */
+  waitingJobs?: number;
+  /** How long (ms) the oldest waiting job has been waiting. */
+  waitingMs?: number | null;
+}
 export type StageMode = 'scene' | 'map';
 
 export interface SpatialAudioCue {
@@ -687,4 +698,8 @@ export interface PrepAutoProgress {
   };
   finished: boolean;
   error?: string;
+  /** Secondi di attesa del nodo GPU occupato da un altro programma (solo durante l'attesa). */
+  gpuWaitSeconds?: number;
+  /** true se il DM ha annullato il batch. */
+  cancelled?: boolean;
 }

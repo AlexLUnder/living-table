@@ -24,6 +24,8 @@ import { useI18n } from '../i18n';
 interface DmPanelProps {
   tension: number;
   gpuNodeStatus: GpuNodeStatus;
+  /** True right after a live job fell back to the local model because another program is using the GPU. */
+  gpuFallback?: boolean;
   sacredRails: SacredRail[];
   whispers: WhisperCard[];
   loadingWhispers: boolean;
@@ -44,6 +46,7 @@ interface DmPanelProps {
 export const DmPanel: React.FC<DmPanelProps> = ({
   tension,
   gpuNodeStatus,
+  gpuFallback = false,
   sacredRails,
   whispers,
   loadingWhispers,
@@ -78,7 +81,7 @@ export const DmPanel: React.FC<DmPanelProps> = ({
         : gpuNodeStatus === 'queued'
           ? { text: t('dmPanel.gpuNodeQueued'), cls: 'text-sky-300 border-sky-500/40 bg-sky-500/10' }
           : gpuNodeStatus === 'external_busy'
-            ? { text: t('dmPanel.gpuNodeExternalBusy'), cls: 'text-orange-300 border-orange-500/40 bg-orange-500/10' }
+            ? { text: t(gpuFallback ? 'dmPanel.gpuNodeExternalFallback' : 'dmPanel.gpuNodeExternalBusy'), cls: 'text-orange-300 border-orange-500/40 bg-orange-500/10' }
             : gpuNodeStatus === 'offline'
               ? { text: t('dmPanel.gpuNodeOffline'), cls: 'text-slate-400 border-slate-700 bg-slate-800/60' }
               : { text: t('dmPanel.gpuNodeReady'), cls: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' };
