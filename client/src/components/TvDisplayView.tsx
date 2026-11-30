@@ -21,6 +21,7 @@ import type {
 import { useI18n } from '../i18n';
 import { CombatRibbon } from './CombatRibbon';
 import { TacticalMap } from './TacticalMap';
+import { QrCode } from './QrCode';
 
 interface TvDisplayViewProps {
   campaign: Campaign;
@@ -32,6 +33,9 @@ interface TvDisplayViewProps {
   blindDrop: BlindDropPublic | null;
   mapPing: { locationId: number; x: number; y: number; color: string; senderName: string; ts: number } | null;
   tvOverlay: TvDisplayOverlay | null;
+  /** Player invite projected by the DM (QR code drawn locally). */
+  tvInvite: { url: string; title: string } | null;
+  onDismissInvite: () => void;
   volume: number;
   muted: boolean;
   audioUnlocked: boolean;
@@ -53,6 +57,8 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
   blindDrop,
   mapPing,
   tvOverlay,
+  tvInvite,
+  onDismissInvite,
   volume,
   muted,
   audioUnlocked,
@@ -256,6 +262,28 @@ export const TvDisplayView: React.FC<TvDisplayViewProps> = ({
                   </p>
                 )}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* QR code d'invito proiettato dal DM: grande, leggibile da 2-3 metri; si chiude con un tocco */}
+        {tvInvite && (
+          <div
+            className="absolute inset-0 z-[45] flex items-center justify-center bg-black/90 p-4 cursor-pointer"
+            onClick={onDismissInvite}
+            role="dialog"
+            aria-label={t('tv.scanToJoin')}
+          >
+            <div className="flex flex-col items-center gap-4 text-center">
+              <h2 className="font-display text-4xl font-bold text-amber-200">{tvInvite.title}</h2>
+              <QrCode
+                value={tvInvite.url}
+                label={t('tv.scanToJoin')}
+                tooLongText={tvInvite.url}
+                className="h-[min(68vh,80vw)] w-[min(68vh,80vw)] rounded-2xl"
+              />
+              <div className="text-3xl font-semibold text-slate-50">{t('tv.scanToJoin')}</div>
+              <div className="text-xs text-slate-500">{t('tv.closeQr')}</div>
             </div>
           </div>
         )}

@@ -144,4 +144,22 @@ export default {
   clearHistoryHint: 'Removes the chat and voice transcripts of this campaign from the server.',
   clearHistoryConfirm:
     "Delete this campaign's session history? Every chat message and voice transcript will be permanently erased from the server, for everyone at the table. These stay as they are: session recaps and Canon Timeline events (which may sum up what was said), characters, maps, notes and documents. This can't be undone.",
+  // Invite QR codes and home-network join
+  inviteAddress: 'Invite address',
+  inviteBaseCurrent: 'This address',
+  inviteBaseTailscale: 'Tailscale',
+  inviteBaseHome: 'Home Wi-Fi',
+  qrPlayer: 'Players: scan to join',
+  qrTv: 'TV screen',
+  qrTooLong: 'This link is too long for a QR code.',
+  showQrOnTv: 'Show QR on TV',
+  hideQrOnTv: 'Hide QR from TV',
+  inviteError: "Couldn't load the invite details.",
+  lanJoinTitle: 'Open to the home network',
+  lanJoinToggle: 'Let players and the TV join from home Wi-Fi without a code',
+  lanJoinWarning:
+    'Anyone on your home Wi-Fi can join this campaign without a code, read the chat and voice transcripts and play any character.',
+  lanJoinGuestHint: 'Put guests on a separate guest network. The DM always needs the PIN.',
+  lanJoinNotConfigured:
+    'Joining without a code from the home network is off on this server (TRUSTED_LAN_CIDRS is not set).',
 } as const;
