@@ -3,7 +3,7 @@ import { getCampaignSnapshot } from '../db.js';
 import { tr } from '../i18n.js';
 import type { Language, PrepExtractionBundle } from '../types.js';
 import { chatJson, OllamaOfflineError } from './ollamaClient.js';
-import { gpuArbiter } from './gpuArbiter.js';
+import { gpuArbiter, isGpuWaitError } from './gpuArbiter.js';
 
 export function computeChapterExtractionSeed(chapterTitle: string, text: string): number {
   const normalized = `${chapterTitle.trim()}\n${text.slice(0, 6500).trim()}`;
@@ -259,6 +259,8 @@ export async function extractPrepBundle(
       usedTier: res.usedTier,
     };
   } catch (err) {
+    // Attesa del nodo GPU scaduta o annullata dal DM: il batch si ferma, niente bozza generica.
+    if (isGpuWaitError(err)) throw err;
     if (!(err instanceof OllamaOfflineError)) {
       console.warn('[PrepExtractor] Fallback locale (bozza generica):', err);
     }
@@ -325,6 +327,7 @@ export async function translateSourceChunk(
     }
     return { translatedTitle, translatedText, usedFallback: false };
   } catch (err) {
+    if (isGpuWaitError(err)) throw err;
     if (!(err instanceof OllamaOfflineError)) {
       console.warn('[PrepTranslator] Fallback locale:', err);
     }

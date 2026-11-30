@@ -9,6 +9,7 @@ import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { tr } from '../i18n.js';
 import type { AudioMusic } from '../types.js';
+import { getGpuFallback } from './gpuArbiter.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
 const execFileAsync = promisify(execFile);
@@ -592,6 +593,11 @@ export async function generateSceneImage(req: VisualGenRequest): Promise<string>
       key,
       rt.cloudImageModel || 'gpt-image-1-mini'
     );
+  }
+
+  // Gioco dal vivo con il nodo GPU occupato da un altro programma: segnaposto, senza accodarsi.
+  if (getGpuFallback()?.kind === 'flux') {
+    return generateViaMock(req, id);
   }
 
   const adapter = process.env.VISUAL_ADAPTER ?? config.visualAdapter;

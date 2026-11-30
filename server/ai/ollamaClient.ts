@@ -4,6 +4,7 @@ import { isLoopbackUrl } from '../localUrl.js';
 import type { AiSettingsUpdatePayload, Language, NodeHealth, NodeServiceHealth, GpuNodeStatus } from '../types.js';
 import {
   localArbiter,
+  getGpuFallback,
   gpuArbiter,
   probeFluxBusy,
   probeOllamaPs,
@@ -71,7 +72,10 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       checkLocalTts ? pingJson(`${config.ttsUrl}/health`) : Promise.resolve(false),
       checkLocalFast ? probeOllamaPs(config.ollamaFastUrl) : Promise.resolve([] as string[]),
       checkLocalHeavy ? probeOllamaPs(config.ollamaHeavyUrl) : Promise.resolve([] as string[]),
-      checkLocalFlux ? probeFluxBusy() : Promise.resolve(false),
+      // Occupato "da altri": se la generazione in corso è di questo server non conta.
+      checkLocalFlux
+        ? probeFluxBusy().then((busy) => busy && !gpuArbiter.isRunningOwnFluxJob())
+        : Promise.resolve(false),
     ]);
 
   const gpuNodePending = gpuArbiter.getPendingCount();
@@ -408,7 +412,7 @@ export async function chatJson<T>(
     temperature?: number;
     seed?: number;
   }
-): Promise<{ data: T; usedTier: 'fast' | 'heavy' }> {
+): Promise<{ data: T; usedTier: 'fast' | 'heavy'; gpuFallback?: true }> {
   const rt = getAiRuntimeSettings();
   if (rt.llmProvider === 'none') {
     throw new OllamaOfflineError('Modalità Solo Tavolo (senza AI) attiva');
@@ -492,6 +496,21 @@ export async function chatJson<T>(
     }
     return exec();
   };
+
+  if (tier === 'heavy' && getGpuFallback()?.kind === 'llm') {
+    // Nodo GPU occupato da un altro programma (gioco dal vivo): stesso prompt sul modello locale,
+    // senza toccare l'Ollama pesante. Se anche il locale non risponde, il chiamante usa il ripiego senza AI.
+    try {
+      const data = await attempt('fast');
+      return { data, usedTier: 'fast', gpuFallback: true };
+    } catch (err) {
+      throw new OllamaOfflineError(
+        `Nodo GPU occupato da un altro programma e Ollama locale (${config.ollamaFastModel}) non raggiungibile: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
 
   if (tier === 'heavy') {
     try {
