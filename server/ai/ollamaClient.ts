@@ -10,6 +10,7 @@ import {
   probeFluxBusy,
   probeOllamaPs,
   safeUnloadHeavyOllama,
+  sameOllamaModel,
   sleep,
   type QueuePriority,
 } from './gpuArbiter.js';
@@ -82,8 +83,8 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
   const gpuNodePending = gpuArbiter.getPendingCount();
   const localPending = localArbiter.getPendingCount();
 
-  const miniOther = miniPs.filter((m) => !m.toLowerCase().includes(config.ollamaFastModel.toLowerCase()));
-  const gpuNodeOther = gpuNodePs.filter((m) => !m.toLowerCase().includes(config.ollamaHeavyModel.toLowerCase()));
+  const miniOther = miniPs.filter((m) => !sameOllamaModel(m, config.ollamaFastModel));
+  const gpuNodeOther = gpuNodePs.filter((m) => !sameOllamaModel(m, config.ollamaHeavyModel));
 
   const hasCloudLlm = rt.llmProvider === 'cloud';
   const cloudLlmReady = Boolean(rt.cloudLlmBaseUrl && (rt.cloudLlmApiKey || isLoopbackUrl(rt.cloudLlmBaseUrl)));

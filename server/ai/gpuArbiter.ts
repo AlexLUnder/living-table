@@ -244,11 +244,27 @@ export async function probeOllamaPs(baseUrl: string, timeoutMs = 1800): Promise<
   return probe.models;
 }
 
+/** Nome Ollama normalizzato: minuscolo, senza spazi, con `:latest` se manca il tag. */
+function normalizeOllamaModel(name: string): string {
+  const n = name.trim().toLowerCase();
+  if (!n) return n;
+  // Il tag è dopo l'ultimo ':' dell'ultimo segmento (es. `hf.co/org/repo:UD-Q4_K_M`).
+  const lastSegment = n.slice(n.lastIndexOf('/') + 1);
+  return lastSegment.includes(':') ? n : `${n}:latest`;
+}
+
+/**
+ * Stesso modello Ollama? Confronto esatto dopo la normalizzazione: `foo` == `foo:latest`,
+ * ma `foo:27b` != `foo:27b-x` (un modello di un altro programma non conta come nostro).
+ */
+export function sameOllamaModel(a: string, b: string): boolean {
+  const na = normalizeOllamaModel(a);
+  return na !== '' && na === normalizeOllamaModel(b);
+}
+
 /** True se il modello caricato non è il modello pesante di questo server. */
 export function isForeignModel(name: string, heavyModel: string): boolean {
-  const lower = name.toLowerCase();
-  const target = heavyModel.toLowerCase();
-  return lower !== target && !lower.startsWith(target);
+  return !sameOllamaModel(name, heavyModel);
 }
 
 /**
