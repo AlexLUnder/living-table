@@ -168,6 +168,9 @@ const it = {
   'prep.batchNpcFullBody': 'Figura Intera NPC: {name}',
   'prep.batchMonsterFullBody': 'Figura Intera Mostro: {name}',
   'prep.batchDone': 'Completato',
+  'prep.gpuWaiting': 'In attesa: la GPU è in uso da un altro programma ({elapsed})',
+  'prep.gpuWaitTimeout': 'La GPU è rimasta occupata da un altro programma per più di {minutes} min: elaborazione interrotta.',
+  'prep.cancelled': 'Annullato dal DM',
 
   // --- Bozza di estrazione senza AI ---
   'prepFallback.guardian': 'Guardiano di {chapter}',
@@ -490,6 +493,9 @@ const en: Record<I18nKey, string> = {
   'prep.batchNpcFullBody': 'NPC full-body figure: {name}',
   'prep.batchMonsterFullBody': 'Monster full-body figure: {name}',
   'prep.batchDone': 'Done',
+  'prep.gpuWaiting': 'Waiting: the GPU is in use by another program ({elapsed})',
+  'prep.gpuWaitTimeout': 'Stopped: the GPU was tied up by another program for more than {minutes} min.',
+  'prep.cancelled': 'Cancelled by the DM',
 
   // --- Extraction draft without AI ---
   'prepFallback.guardian': 'Guardian of {chapter}',

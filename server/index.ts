@@ -16,7 +16,14 @@ import {
   testAiConnection,
   testDraftNeedsOwnKey,
 } from './ai/ollamaClient.js';
-import { gpuArbiter } from './ai/gpuArbiter.js';
+import {
+  GpuWaitCancelledError,
+  GpuWaitTimeoutError,
+  gpuArbiter,
+  isGpuWaitError,
+  runWithGpuBatchContext,
+  type GpuWaitInfo,
+} from './ai/gpuArbiter.js';
 import {
   getAiCloudHosts,
   getAiCloudProviderNames,
@@ -710,9 +717,71 @@ function checkMultipartIds(req: express.Request, res: express.Response): boolean
   return checkEntityRefs(req, res, match, session, campaignId);
 }
 
-gpuArbiter.on('status', (status) => {
-  io.emit('gpu:status', { status });
+gpuArbiter.on('status', () => {
+  io.emit('gpu:status', gpuArbiter.getStatusInfo());
 });
+
+// --- Batch del Prep Studio in attesa del nodo GPU (annullabili dal DM) ---
+const prepBatchControllers = new Map<number, Set<AbortController>>();
+
+function registerPrepBatch(campaignId: number): { signal: AbortSignal; done: () => void } {
+  const controller = new AbortController();
+  let set = prepBatchControllers.get(campaignId);
+  if (!set) {
+    set = new Set();
+    prepBatchControllers.set(campaignId, set);
+  }
+  set.add(controller);
+  return {
+    signal: controller.signal,
+    done: () => {
+      const current = prepBatchControllers.get(campaignId);
+      current?.delete(controller);
+      if (current && current.size === 0) prepBatchControllers.delete(campaignId);
+    },
+  };
+}
+
+function formatWaitElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const min = Math.floor(total / 60);
+  const sec = total % 60;
+  return min > 0 ? `${min} min ${String(sec).padStart(2, '0')} s` : `${sec} s`;
+}
+
+function gpuWaitLabel(language: Language, info: GpuWaitInfo): string {
+  return tr(language, 'prep.gpuWaiting', { elapsed: formatWaitElapsed(info.elapsedMs) });
+}
+
+/** Messaggio localizzato per un'attesa del nodo GPU scaduta o annullata. */
+function gpuWaitErrorMessage(language: Language, err: GpuWaitTimeoutError | GpuWaitCancelledError): string {
+  return err instanceof GpuWaitTimeoutError
+    ? tr(language, 'prep.gpuWaitTimeout', { minutes: Number(err.minutes.toFixed(2)) })
+    : tr(language, 'prep.cancelled');
+}
+
+/** Esegue un lavoro Prep Studio annullabile (cancel del DM o chiusura della richiesta). */
+async function runCancellablePrepRequest<T>(
+  campaignId: number,
+  res: express.Response,
+  fn: () => Promise<T>
+): Promise<T> {
+  const batch = registerPrepBatch(campaignId);
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  batch.signal.addEventListener('abort', onParentAbort, { once: true });
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on('close', onClose);
+  try {
+    return await runWithGpuBatchContext({ signal: controller.signal }, fn);
+  } finally {
+    res.off('close', onClose);
+    batch.signal.removeEventListener('abort', onParentAbort);
+    batch.done();
+  }
+}
 
 function broadcastSnapshotRefresh(campaignId: number) {
   const dmSnap = getCampaignSnapshot(campaignId, 'dm');
@@ -2470,14 +2539,17 @@ app.post('/api/campaigns/:id/prep/extract', asyncRoute(async (req, res) => {
   }
 
   try {
-    const { bundle, usedFallback, usedTier } = await extractPrepBundle(
-      campaignId,
-      title,
-      text,
-      targetLanguage
+    const { bundle, usedFallback, usedTier } = await runCancellablePrepRequest(campaignId, res, () =>
+      extractPrepBundle(campaignId, title, text, targetLanguage)
     );
     res.json({ bundle, usedFallback, usedTier });
   } catch (err) {
+    if (isGpuWaitError(err)) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(err instanceof GpuWaitTimeoutError ? 503 : 409).json({ error: gpuWaitErrorMessage(reqLang(req), err) });
+      }
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.extraction') });
   }
 }));
@@ -2494,7 +2566,9 @@ app.post('/api/prep/chunks/:chunkId/translate', asyncRoute(async (req, res) => {
     String(req.body?.targetLanguage ?? '').trim() || tr(language, 'prep.targetLanguage');
 
   try {
-    const result = await translateSourceChunk(chunk.chapterTitle, chunk.content, targetLanguage, language);
+    const result = await runCancellablePrepRequest(chunk.campaignId, res, () =>
+      translateSourceChunk(chunk.chapterTitle, chunk.content, targetLanguage, language)
+    );
     let updated = chunk;
     if (!result.usedFallback) {
       updated = updateSourceChunkTranslation(chunkId, result.translatedText, targetLanguage) ?? chunk;
@@ -2506,6 +2580,12 @@ app.post('/api/prep/chunks/:chunkId/translate', asyncRoute(async (req, res) => {
     }
     res.json({ chunk: updated, ...result });
   } catch (err) {
+    if (isGpuWaitError(err)) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(err instanceof GpuWaitTimeoutError ? 503 : 409).json({ error: gpuWaitErrorMessage(reqLang(req), err) });
+      }
+      return;
+    }
     res.status(500).json({ error: err instanceof Error ? err.message : ht(req, 'err.translation') });
   }
 }));
@@ -2649,11 +2729,31 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
   emitAutoProgress(campaignId, state);
   res.status(202).json({ started: true, progress: state });
 
-  void (async () => {
+  const batch = registerPrepBatch(campaignId);
+  let labelBeforeWait: string | null = null;
+  const onGpuWait = (info: GpuWaitInfo) => {
+    if (state.finished) return;
+    if (info.waiting) {
+      if (labelBeforeWait === null) labelBeforeWait = state.currentLabel;
+      state.currentLabel = gpuWaitLabel(language, info);
+      state.gpuWaitSeconds = Math.round(info.elapsedMs / 1000);
+    } else {
+      if (labelBeforeWait !== null) state.currentLabel = labelBeforeWait;
+      labelBeforeWait = null;
+      delete state.gpuWaitSeconds;
+    }
+    emitAutoProgress(campaignId, state);
+  };
+  const throwIfCancelled = () => {
+    if (batch.signal.aborted) throw new GpuWaitCancelledError();
+  };
+
+  void runWithGpuBatchContext({ signal: batch.signal, onWait: onGpuWait }, async () => {
     const allCreatedLocIds: number[] = [];
     let fallbackVisuals = 0;
     try {
       for (let i = 0; i < selected.length; i++) {
+        throwIfCancelled();
         const ch = selected[i];
         state.step = 'extracting';
         state.percent = Math.round(10 + (i / selected.length) * 55);
@@ -2854,6 +2954,7 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
           }
 
           for (let j = 0; j < jobs.length; j++) {
+            throwIfCancelled();
             state.step = 'visuals';
             state.percent = Math.round(70 + (j / Math.max(1, jobs.length)) * 25);
             state.currentLabel = jobs[j].label;
@@ -2890,6 +2991,18 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       emitAutoProgress(campaignId, state);
       io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
     } catch (err) {
+      delete state.gpuWaitSeconds;
+      if (isGpuWaitError(err)) {
+        // Attesa del nodo GPU scaduta (GPU_BATCH_MAX_WAIT_MIN) o batch annullato dal DM.
+        state.step = 'error';
+        state.finished = true;
+        state.currentLabel = gpuWaitErrorMessage(language, err);
+        state.error = state.currentLabel;
+        if (err instanceof GpuWaitCancelledError) state.cancelled = true;
+        emitAutoProgress(campaignId, state);
+        io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+        return;
+      }
       console.error('[PrepAutoSetup] Errore pipeline:', err);
       state.step = 'error';
       state.finished = true;
@@ -2897,7 +3010,16 @@ app.post('/api/campaigns/:id/prep/auto-setup', (req, res) => {
       state.error = err instanceof Error ? err.message : tr(language, 'prep.autoError');
       emitAutoProgress(campaignId, state);
     }
-  })();
+  }).finally(batch.done);
+});
+
+app.post('/api/campaigns/:id/prep/cancel', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const controllers = prepBatchControllers.get(campaignId);
+  const cancelled = controllers?.size ?? 0;
+  controllers?.forEach((c) => c.abort());
+  prepBatchControllers.delete(campaignId);
+  res.json({ cancelled });
 });
 
 app.post('/api/campaigns/:id/prep/monsters', (req, res) => {
@@ -3381,24 +3503,52 @@ app.post('/api/campaigns/:id/prep/batch-visuals', asyncRoute(async (req, res) =>
   }
 
   let done = 0;
-  for (const job of jobs) {
+  const batch = registerPrepBatch(campaignId);
+  let currentLabel = '';
+  const emitBatch = (label: string, finished: boolean, waitingSeconds?: number) => {
     io.to(`campaign:${campaignId}:dm`).emit('prep:batch_progress', {
       done,
       total: jobs.length,
-      currentLabel: job.label,
-      finished: false,
+      currentLabel: label,
+      finished,
+      ...(waitingSeconds !== undefined ? { waitingSeconds } : {}),
     });
-    await job.run();
-    done += 1;
+  };
+  const onGpuWait = (info: GpuWaitInfo) => {
+    if (info.waiting) emitBatch(gpuWaitLabel(language, info), false, Math.round(info.elapsedMs / 1000));
+    else emitBatch(currentLabel, false);
+  };
+
+  try {
+    await runWithGpuBatchContext({ signal: batch.signal, onWait: onGpuWait }, async () => {
+      for (const job of jobs) {
+        if (batch.signal.aborted) throw new GpuWaitCancelledError();
+        currentLabel = job.label;
+        emitBatch(currentLabel, false);
+        await job.run();
+        done += 1;
+        io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+      }
+    });
+  } catch (err) {
+    if (!isGpuWaitError(err)) throw err;
+    // Attesa del nodo GPU scaduta o batch annullato dal DM: nessun lavoro procede sulla GPU occupata.
+    const message = gpuWaitErrorMessage(language, err);
+    emitBatch(message, true);
     io.to(`campaign:${campaignId}`).emit('state:invalidate', { campaignId });
+    res.status(err instanceof GpuWaitTimeoutError ? 503 : 409).json({
+      error: gpuWaitErrorMessage(reqLang(req), err),
+      cancelled: err instanceof GpuWaitCancelledError,
+      queued: jobs.length,
+      generated: done,
+      fallbackCount,
+    });
+    return;
+  } finally {
+    batch.done();
   }
 
-  io.to(`campaign:${campaignId}:dm`).emit('prep:batch_progress', {
-    done,
-    total: jobs.length,
-    currentLabel: tr(language, 'prep.batchDone'),
-    finished: true,
-  });
+  emitBatch(tr(language, 'prep.batchDone'), true);
 
   res.json({ queued: jobs.length, generated: done, fallbackCount });
 }));
@@ -3696,7 +3846,7 @@ io.on('connection', (socket) => {
         'room:presence',
         Array.from(presenceByCampaign.get(campaignId)!.values())
       );
-      socket.emit('gpu:status', { status: gpuArbiter.getStatus() });
+      socket.emit('gpu:status', gpuArbiter.getStatusInfo());
 
       const activeOverlay = tvOverlayByCampaign.get(campaignId) ?? null;
       if (activeOverlay) {

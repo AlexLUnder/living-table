@@ -133,6 +133,7 @@ export const ROUTE_POLICIES: RoutePolicy[] = [
   { method: 'POST', path: '/api/campaigns/:id/prep/commit', access: 'dm', campaign: C },
   { method: 'GET', path: '/api/campaigns/:id/prep/auto-status', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/prep/auto-setup', access: 'dm', campaign: C },
+  { method: 'POST', path: '/api/campaigns/:id/prep/cancel', access: 'dm', campaign: C },
   { method: 'POST', path: '/api/campaigns/:id/prep/monsters', access: 'dm', campaign: C },
   { method: 'DELETE', path: '/api/prep/monsters/:id', access: 'dm', campaign: row('campaign_monsters') },
   { method: 'POST', path: '/api/campaigns/:id/prep/monsters/:monsterId/spawn', access: 'dm', campaign: C },

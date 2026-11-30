@@ -672,4 +672,8 @@ export interface PrepAutoProgress {
   };
   finished: boolean;
   error?: string;
+  /** Secondi di attesa del nodo GPU occupato da un altro programma (solo durante l'attesa). */
+  gpuWaitSeconds?: number;
+  /** true se il DM ha annullato il batch. */
+  cancelled?: boolean;
 }
