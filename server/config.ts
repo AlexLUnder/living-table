@@ -22,6 +22,47 @@ export function envSecondsMs(raw: string | undefined, defaultSeconds: number): n
   return Math.floor(seconds * 1000);
 }
 
+/** Ragionamento ("thinking") dei modelli Ollama: false/true = campo `think` inviato, omit = campo non inviato. */
+export type OllamaThinkMode = 'false' | 'true' | 'omit';
+export interface OllamaSampling {
+  think: OllamaThinkMode;
+  topK: number;
+  topP: number;
+}
+export const OLLAMA_SAMPLING_DEFAULTS: OllamaSampling = { think: 'false', topK: 20, topP: 0.95 };
+
+/** OLLAMA_THINK, OLLAMA_TOP_K, OLLAMA_TOP_P: vuoti = predefiniti; valori non validi = errore (avvio rifiutato). */
+export function parseOllamaSampling(
+  env: Record<string, string | undefined>
+): { ok: true; value: OllamaSampling } | { ok: false; error: string } {
+  const value = { ...OLLAMA_SAMPLING_DEFAULTS };
+  const think = (env.OLLAMA_THINK ?? '').trim().toLowerCase();
+  if (think) {
+    if (think !== 'false' && think !== 'true' && think !== 'omit') {
+      return { ok: false, error: `Invalid OLLAMA_THINK "${env.OLLAMA_THINK}": use false (default), true or omit` };
+    }
+    value.think = think;
+  }
+  const topK = (env.OLLAMA_TOP_K ?? '').trim();
+  if (topK) {
+    const n = Number(topK);
+    if (!/^\d+$/.test(topK) || !Number.isSafeInteger(n) || n < 1) {
+      return { ok: false, error: `Invalid OLLAMA_TOP_K "${env.OLLAMA_TOP_K}": use a whole number of 1 or more (default 20)` };
+    }
+    value.topK = n;
+  }
+  const topP = (env.OLLAMA_TOP_P ?? '').trim();
+  if (topP) {
+    const p = Number(topP);
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(topP) || !(p > 0 && p <= 1)) {
+      return { ok: false, error: `Invalid OLLAMA_TOP_P "${env.OLLAMA_TOP_P}": use a number above 0 and up to 1 (default 0.95)` };
+    }
+    value.topP = p;
+  }
+  return { ok: true, value };
+}
+const ollamaSamplingParsed = parseOllamaSampling(process.env);
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   // Indirizzi di ascolto separati da virgole (vuoto = tutte le interfacce, come prima). Validato all'avvio.
@@ -66,6 +107,9 @@ export const config = {
 
   ollamaHeavyUrl: (process.env.OLLAMA_HEAVY_URL ?? 'http://gpu-node.local:11435').replace(/\/$/, ''),
   ollamaHeavyModel: process.env.OLLAMA_HEAVY_MODEL ?? 'qwen3.8:27b',
+  // `think` e top_k/top_p inviati a Ollama (modello veloce e pesante). Validati all'avvio.
+  ollamaSampling: ollamaSamplingParsed.ok ? ollamaSamplingParsed.value : { ...OLLAMA_SAMPLING_DEFAULTS },
+  ollamaSamplingError: ollamaSamplingParsed.ok ? '' : ollamaSamplingParsed.error,
 
   whisperUrl: (process.env.WHISPER_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, ''),
   whisperModel: process.env.WHISPER_MODEL ?? 'Systran/faster-whisper-small',
