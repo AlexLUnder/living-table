@@ -63,3 +63,31 @@ test('maskApiKey mostra al massimo le ultime 4 cifre', () => {
   assert.equal(rc.maskApiKey('short'), '••••');
   assert.equal(rc.maskApiKey(''), '');
 });
+
+test('nomi pubblici dei provider cloud: solo provider noti per nome host esatto, `custom` per il resto (B1)', () => {
+  const cloud = (urls: Partial<Record<'llm' | 'image' | 'stt' | 'tts', string>>) => ({
+    ...base(),
+    aiMode: 'cloud' as const,
+    llmProvider: urls.llm ? ('cloud' as const) : ('none' as const),
+    imageProvider: urls.image ? ('cloud' as const) : ('mock' as const),
+    sttProvider: urls.stt ? ('cloud' as const) : ('none' as const),
+    ttsProvider: urls.tts ? ('cloud' as const) : ('browser' as const),
+    cloudLlmBaseUrl: urls.llm ?? '',
+    cloudImageBaseUrl: urls.image ?? '',
+    cloudSttBaseUrl: urls.stt ?? '',
+    cloudTtsBaseUrl: urls.tts ?? '',
+  });
+  assert.deepEqual(rc.getAiCloudProviderNames(cloud({ llm: 'https://generativelanguage.googleapis.com/v1beta/openai' })), ['Google Gemini']);
+  assert.deepEqual(
+    rc.getAiCloudProviderNames(
+      cloud({ llm: 'https://api.openai.com/v1', image: 'https://api.openai.com/v1', stt: 'https://api.groq.com/openai/v1', tts: 'https://openrouter.ai/api/v1' })
+    ),
+    ['OpenAI', 'Groq', 'OpenRouter']
+  );
+  const custom = cloud({ llm: 'http://llm-interno.corp.example:8080/v1', stt: 'https://api.openai.com.evil.example/v1', tts: 'https://openai.com/v1' });
+  assert.deepEqual(rc.getAiCloudProviderNames(custom), ['custom']);
+  assert.ok(!JSON.stringify(rc.getAiCloudProviderNames(custom)).includes('corp.example'));
+  // Il DM continua a vedere i nomi host veri.
+  assert.deepEqual(rc.getAiCloudHosts(custom), ['llm-interno.corp.example', 'api.openai.com.evil.example', 'openai.com']);
+  assert.deepEqual(rc.getAiCloudProviderNames({ ...custom, aiMode: 'none' }), []);
+});

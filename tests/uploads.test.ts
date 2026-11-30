@@ -517,7 +517,8 @@ describe('cartelle statiche e intestazioni dell app', () => {
   });
 });
 
-describe('cancellazione della cronologia (A8)', () => {
+describe('cancellazione della cronologia (A8, B2)', () => {
+  const PRIVATE_MARKER = 'MARCATORE-PRIVATO-Q7ZK41';
   let srv: TestServer;
   let whisper: CaptureServer;
   let dm: string;
@@ -531,7 +532,7 @@ describe('cancellazione della cronologia (A8)', () => {
     };
 
   before(async () => {
-    whisper = await startCaptureServer({ status: 200, body: JSON.stringify({ text: 'Trascrizione di prova.' }) });
+    whisper = await startCaptureServer({ status: 200, body: JSON.stringify({ text: `Trascrizione di prova ${PRIVATE_MARKER}.` }) });
     srv = await startServer({
       AI_MODE: 'cloud',
       WHISPER_URL: whisper.url.replace(/\/v1$/, ''),
@@ -552,14 +553,19 @@ describe('cancellazione della cronologia (A8)', () => {
     await whisper?.close();
   });
 
-  test('avviso cloud: i nomi host arrivano alla Lobby e ai giocatori, senza URL completi', async () => {
+  test('avviso cloud: Lobby, giocatori e TV ricevono `custom` per un endpoint non noto, il DM il nome host (B1)', async () => {
     const lobby = (await (await fetch(`${srv.baseUrl}/api/campaigns`)).json()) as { aiCloudHosts: string[] };
-    assert.deepEqual(lobby.aiCloudHosts, ['127.0.0.1']);
+    assert.deepEqual(lobby.aiCloudHosts, ['custom']);
     const code = await getJoinCode(srv.baseUrl, dm, B);
     const player = await joinTable(srv.baseUrl, { campaignId: B, joinCode: code, role: 'player' });
-    const settings = await requestFrom(srv.baseUrl, '/api/ai/settings', { cookie: player });
-    assert.deepEqual(settings.body.cloudHosts, ['127.0.0.1']);
-    assert.ok(!JSON.stringify(settings.body).includes('http://'));
+    const tv = await joinTable(srv.baseUrl, { campaignId: B, joinCode: code, role: 'tv' });
+    for (const cookie of [player, tv]) {
+      const settings = await requestFrom(srv.baseUrl, '/api/ai/settings', { cookie });
+      assert.deepEqual(settings.body.cloudHosts, ['custom']);
+      assert.ok(!JSON.stringify(settings.body).includes('127.0.0.1') && !JSON.stringify(settings.body).includes('http://'));
+    }
+    const dmSettings = await requestFrom(srv.baseUrl, '/api/ai/settings', { cookie: dm });
+    assert.deepEqual(dmSettings.body.cloudHosts, ['127.0.0.1']);
   });
 
   test('solo il DM: giocatore e TV -> 403', async () => {
@@ -586,5 +592,19 @@ describe('cancellazione della cronologia (A8)', () => {
     assert.equal(res.body.deleted, beforeB.messages.length);
     assert.equal((await state(B)).messages.length, 0);
     assert.equal((await state(A)).messages.length, beforeA, 'la campagna A non è toccata');
+  });
+
+  test('cancellazione fisica: il testo non resta né nel database né nel file -wal (B2)', async () => {
+    const dbFile = path.join(srv.tmpDir, 'test.db');
+    const fileHas = (file: string) => fs.existsSync(file) && fs.readFileSync(file).includes(PRIVATE_MARKER);
+    // Una nuova trascrizione con il marcatore, poi la cancellazione.
+    const stt = await postForm(srv, '/api/stt/transcribe', dm, { campaignId: String(B), role: 'dm' }, { field: 'audio', data: WEBM, name: 'speech.webm' });
+    assert.equal(stt.status, 200, stt.text);
+    assert.ok(fileHas(dbFile) || fileHas(`${dbFile}-wal`), 'prima della cancellazione il marcatore è nel database');
+    const res = await requestFrom(srv.baseUrl, `/api/campaigns/${B}/sessions/clear-history`, { method: 'POST', cookie: dm });
+    assert.equal(res.status, 200);
+    assert.ok(Number(res.body.deleted) >= 1);
+    assert.equal(fileHas(dbFile), false, 'marcatore ancora nel file del database');
+    assert.equal(fileHas(`${dbFile}-wal`), false, 'marcatore ancora nel file -wal');
   });
 });
