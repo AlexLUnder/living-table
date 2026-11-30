@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { parseAllowedHosts } from './netConfig.js';
+import { envPositiveInt } from './rateLimit.js';
 import type { Language } from './types.js';
 
 /** Lunghezza minima di DM_PIN: un valore più corto viene trattato come non impostato. */
@@ -23,8 +24,17 @@ export function envSecondsMs(raw: string | undefined, defaultSeconds: number): n
 
 export const config = {
   port: Number(process.env.PORT ?? 3001),
-  // Indirizzo di ascolto (vuoto = tutte le interfacce, come prima).
+  // Indirizzi di ascolto separati da virgole (vuoto = tutte le interfacce, come prima). Validato all'avvio.
   host: (process.env.HOST ?? '').trim(),
+  // Rete di casa da cui giocatori e TV possono entrare senza codice (vuoto = funzione spenta). Validata all'avvio.
+  trustedLanCidrs: (process.env.TRUSTED_LAN_CIDRS ?? '').trim(),
+  // Indirizzi IPv4 mai considerati di casa (es. il router). Validati all'avvio.
+  lanExcludeIps: (process.env.LAN_EXCLUDE_IPS ?? '').trim(),
+  // Indirizzi da proporre nei QR code d'invito (es. URL Tailscale e URL della rete di casa). Validati all'avvio.
+  inviteBaseUrls: (process.env.INVITE_BASE_URLS ?? '').trim(),
+  // Limiti per sessione (giocatori e TV) su ritratti e trascrizione vocale.
+  ratePortraitsPerHour: envPositiveInt(process.env.RATE_PORTRAITS_PER_HOUR, 6),
+  rateSttChunksPer10Min: envPositiveInt(process.env.RATE_STT_CHUNKS_PER_10MIN, 60),
   // PIN DM globale effettivo: vuoto se assente o più corto di DM_PIN_MIN_LENGTH.
   dmPin: rawDmPin.length >= DM_PIN_MIN_LENGTH ? rawDmPin : '',
   /** True se DM_PIN è impostato ma troppo corto (e quindi ignorato). */
