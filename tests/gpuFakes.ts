@@ -31,6 +31,8 @@ export interface FakeImageWorker extends FakeHttpServer {
   calls: string[];
   /** Con `token`: ogni chiamata con l'esito del controllo, es. 'POST /unload authorized' o '... refused'. */
   auth: string[];
+  /** Campo `prompt` di ogni POST /generate ricevuto. */
+  prompts: string[];
 }
 
 /**
@@ -43,12 +45,24 @@ export async function startFakeImageWorker(
   host = '127.0.0.1',
   token?: string
 ): Promise<FakeImageWorker> {
-  const state = { mode: 'idle' as FakeImageWorker['mode'], calls: [] as string[], auth: [] as string[] };
+  const state = {
+    mode: 'idle' as FakeImageWorker['mode'],
+    calls: [] as string[],
+    auth: [] as string[],
+    prompts: [] as string[],
+  };
   const srv = await startFakeHttp(async (req, res) => {
     const call = `${req.method} ${req.url}`;
     state.calls.push(call);
     log?.entries.push(`worker ${call}`);
-    await readBody(req);
+    const raw = await readBody(req);
+    if (req.method === 'POST' && req.url === '/generate') {
+      try {
+        state.prompts.push(String((JSON.parse(raw) as { prompt?: unknown }).prompt));
+      } catch {
+        state.prompts.push('');
+      }
+    }
     if (token) {
       const ok = req.headers.authorization === `Bearer ${token}`;
       state.auth.push(`${call} ${ok ? 'authorized' : 'refused'}`);
