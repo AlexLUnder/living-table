@@ -24,6 +24,7 @@ Piattaforma standalone multiplayer per giocare a D&D 5e al tavolo **in presenza 
 - **Mappa Tattica 2D & Combattimento:** griglia configurabile, `Focus Mappa` (sidebars collassabili), token drag & drop con ritratti, **Fog of War**, Righello, Ping, **Template AoE** (Sfera/Cono/Linea), **Tracker Iniziativa** con rinforzi live e condizioni 5e.
 - **Audio Acustico & TTS:** Web Audio a 3 layer + upload MP3/OGG dal browser; voci TTS locali (Piper/Speaches con fallback browser IT) per NPC, Blind Drop e Recap.
 - **Chat, Sussurri & Scheda Giocabile:** `/r 1d20+5`, `/gm` (tiri segreti DM), `/w Nome` (sussurri privati), tiri caratteristica 1-click, Ispirazione, Slot Incantesimi e Riposo Breve/Lungo.
+- **Smartphone e tablet:** i giocatori hanno un layout da telefono usabile con un pollice (schede Scheda, Tavolo, Chat & Dadi, Diario); sulla mappa tattica si trascina con un dito per spostarsi, si pizzica per lo zoom e si trascina il proprio token.
 
 ---
 
