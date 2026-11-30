@@ -221,6 +221,8 @@ export function App() {
   );
   const [mobileTab, setMobileTab] = useState<'sheet' | 'stage' | 'chat' | 'diary'>('stage');
   const [mobileChatInput, setMobileChatInput] = useState('');
+  /** Phone chat field focused: the on-screen keyboard is up, so the bottom tabs step aside. */
+  const [mobileTyping, setMobileTyping] = useState(false);
   const [dmSyncLive, setDmSyncLive] = useState(false);
   const [dmPreviewLocationId, setDmPreviewLocationId] = useState<number | null>(null);
   const [dmPreviewStageMode, setDmPreviewStageMode] = useState<StageMode | null>(null);
@@ -242,6 +244,27 @@ export function App() {
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Visible area above the on-screen keyboard (iOS keeps the layout viewport full height):
+  // the phone player layout is sized to it so the chat field never ends up under the keyboard.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    const sync = () => {
+      root.style.setProperty('--app-vvh', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--app-vvtop', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+    };
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => {
+      vv.removeEventListener('resize', sync);
+      vv.removeEventListener('scroll', sync);
+      root.style.removeProperty('--app-vvh');
+      root.style.removeProperty('--app-vvtop');
+    };
   }, []);
 
   const fetchSnapshot = useCallback(
@@ -711,7 +734,8 @@ export function App() {
     const campaignLang: Lang = campaigns.find((c) => c.id === campaignId)?.language ?? 'it';
     setLobbyNotice(null);
     setShowLeftSidebar(true);
-    setShowRightSidebar(true);
+    // DM on a tablet (< 1200 px): one sidebar at a time, or the stage gets squeezed to nothing.
+    setShowRightSidebar(!(role === 'dm' && window.innerWidth < 1200));
     setDmPreviewLocationId(null);
     setDmPreviewStageMode(null);
     // Snapshot read with the new session (the Lobby has no snapshot before joining).
@@ -1265,7 +1289,7 @@ export function App() {
   const handleFocusStage = (targetMode?: 'scene' | 'map') => {
     if (isFocusMode && (!targetMode || displayedStageMode === targetMode)) {
       setShowLeftSidebar(true);
-      setShowRightSidebar(true);
+      setShowRightSidebar(!(session.role === 'dm' && window.innerWidth < 1200));
     } else {
       setShowLeftSidebar(false);
       setShowRightSidebar(false);
@@ -1479,12 +1503,22 @@ export function App() {
     });
   };
 
+  const hideMobileNav =
+    mobileTyping && typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+
   return (
-    <div className="h-screen flex flex-col bg-[#07090f] text-slate-100 overflow-hidden">
+    <div
+      className={
+        isMobilePlayer
+          ? 'fixed inset-x-0 flex flex-col bg-[#07090f] text-slate-100 overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
+          : 'h-dvh flex flex-col bg-[#07090f] text-slate-100 overflow-hidden'
+      }
+      style={isMobilePlayer ? { top: 'var(--app-vvtop, 0px)', height: 'var(--app-vvh, 100dvh)' } : undefined}
+    >
       {isMobilePlayer ? (
         <>
           {/* Compact Mobile/Tablet Player Header */}
-          <header className="shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 py-2 flex items-center justify-between gap-2">
+          <header className="shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-center gap-2">
               {myCharacter?.referenceImagePath ? (
                 <img
@@ -1498,10 +1532,10 @@ export function App() {
                 </span>
               )}
               <div className="min-w-0">
-                <div className="font-display text-xs font-bold text-amber-200 truncate">
+                <div className="font-display text-sm font-bold text-amber-200 truncate">
                   {myCharacter?.name ?? session.displayName}
                 </div>
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                   {myCharacter && (
                     <span className="text-emerald-300 font-mono font-semibold">
                       {t('common.hpValue', { hp: myCharacter.hp, maxHp: myCharacter.maxHp })} •{' '}
@@ -1539,18 +1573,21 @@ export function App() {
                   setMuted(next);
                   soundEngine.setMuted(next);
                 }}
-                className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
+                className="h-11 w-11 flex items-center justify-center rounded-lg border border-slate-800 bg-slate-950 text-slate-300"
                 title={muted ? t('app.unmuteSounds') : t('app.mute')}
+                aria-label={muted ? t('app.unmuteSounds') : t('app.mute')}
+                aria-pressed={muted}
               >
-                <Radio className={`h-4 w-4 ${muted ? 'text-rose-400' : 'text-emerald-400'}`} />
+                <Radio className={`h-5 w-5 ${muted ? 'text-rose-400' : 'text-emerald-400'}`} />
               </button>
               <button
                 type="button"
                 onClick={handleLeave}
-                className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-300"
+                className="h-11 w-11 flex items-center justify-center rounded-lg border border-slate-800 bg-slate-950 text-slate-300"
                 title={t('common.leave')}
+                aria-label={t('common.leave')}
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-5 w-5" />
               </button>
             </div>
           </header>
@@ -1718,16 +1755,22 @@ export function App() {
                   }}
                 />
                 {/* Touch Dice & Voice/Chat Controls */}
-                <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 p-2.5 space-y-2">
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <div
+                  className={`shrink-0 border-t border-slate-800 bg-slate-900/95 px-2.5 pt-2 space-y-2 ${
+                    hideMobileNav ? 'pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pb-2'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-0.5">
                     {['1d20', '1d20 adv', '1d12', '1d10', '1d8', '1d6', '1d4'].map((die) => (
                       <button
                         key={die}
                         type="button"
+                        // Keep focus (and the keyboard) on the chat field while rolling.
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => handleSendChat(`/r ${die}`, 'chat')}
-                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 active:bg-amber-500/30"
+                        className="shrink-0 inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 text-sm font-semibold text-amber-200 active:bg-amber-500/30"
                       >
-                        <Dices className="h-3.5 w-3.5" /> {die.replace('1', '')}
+                        <Dices className="h-4 w-4" /> {die.replace('1', '')}
                       </button>
                     ))}
                   </div>
@@ -1743,8 +1786,11 @@ export function App() {
                     {micLockedMode !== 'single_table' && (
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleToggleMic()}
-                        className={`shrink-0 rounded-xl border p-2.5 ${
+                        aria-label={t('app.microphone')}
+                        aria-pressed={micActive}
+                        className={`shrink-0 h-11 w-11 flex items-center justify-center rounded-xl border ${
                           micActive
                             ? isSpeaking
                               ? 'border-amber-400 bg-amber-500/25 text-amber-200'
@@ -1753,7 +1799,7 @@ export function App() {
                         }`}
                         title={t('app.microphone')}
                       >
-                        {micActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+                        {micActive ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
                       </button>
                     )}
                     {micActive && (micMode === 'ptt' || micLockedMode === 'ptt_only') && (
@@ -1769,7 +1815,8 @@ export function App() {
                           e.preventDefault();
                           voiceRef.current?.pttRelease();
                         }}
-                        className="shrink-0 rounded-xl border border-amber-400 bg-amber-500/25 px-3 py-2 text-xs font-bold text-amber-100 select-none"
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="shrink-0 min-h-11 rounded-xl border border-amber-400 bg-amber-500/25 px-4 text-sm font-bold text-amber-100 select-none touch-none"
                       >
                         {t('app.talk')}
                       </button>
@@ -1777,17 +1824,25 @@ export function App() {
                     <input
                       value={mobileChatInput}
                       onChange={(e) => setMobileChatInput(e.target.value)}
+                      onFocus={() => setMobileTyping(true)}
+                      onBlur={() => setMobileTyping(false)}
                       placeholder={t('app.mobileChatPlaceholder')}
-                      className="flex-1 min-w-0 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                      aria-label={t('app.mobileChatLabel')}
+                      enterKeyHint="send"
+                      autoComplete="off"
+                      className="flex-1 min-w-0 h-11 rounded-xl border border-slate-800 bg-slate-950 px-3 text-base text-slate-100"
                     />
                     <button
                       type="submit"
-                      className="shrink-0 rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white"
+                      onMouseDown={(e) => e.preventDefault()}
+                      aria-label={t('app.sendMessage')}
+                      title={t('app.sendMessage')}
+                      className="shrink-0 h-11 w-12 flex items-center justify-center rounded-xl bg-sky-600 text-white"
                     >
-                      <Send className="h-4 w-4" />
+                      <Send className="h-5 w-5" />
                     </button>
                   </form>
-                  {sttStatus && <div className="text-[10px] text-slate-400 truncate">{sttStatus}</div>}
+                  {sttStatus && <div className="text-[11px] text-slate-400 truncate">{sttStatus}</div>}
                 </div>
               </div>
             )}
@@ -1835,7 +1890,12 @@ export function App() {
           </main>
 
           {/* Mobile Bottom Navigation */}
-          <nav className="shrink-0 grid grid-cols-4 border-t border-slate-800 bg-[#0b101b] text-[11px] font-semibold">
+          <nav
+            className={`shrink-0 grid grid-cols-4 border-t border-slate-800 bg-[#0b101b] text-xs font-semibold pb-[env(safe-area-inset-bottom)] ${
+              hideMobileNav ? 'hidden' : ''
+            }`}
+            aria-label={t('app.mobileNavLabel')}
+          >
             {(
               [
                 { id: 'sheet', label: t('app.navSheet'), icon: User },
@@ -1851,11 +1911,12 @@ export function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setMobileTab(item.id)}
-                  className={`flex flex-col items-center justify-center gap-1 py-2.5 ${
-                    active ? 'text-amber-300 bg-amber-500/10 border-t-2 border-amber-400' : 'text-slate-400'
+                  aria-current={active ? 'page' : undefined}
+                  className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 py-2 text-center leading-tight [@media(max-height:500px)]:min-h-11 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:gap-1.5 [@media(max-height:500px)]:py-1 ${
+                    active ? 'text-amber-300 bg-amber-500/10 border-t-2 border-amber-400' : 'text-slate-400 border-t-2 border-transparent'
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-5 w-5 shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );
@@ -1865,8 +1926,8 @@ export function App() {
       ) : (
         <>
       {/* Top Studio Header */}
-      <header className="min-h-12 shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 sm:px-4 py-1 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+      <header className="touch-toolbar min-h-12 shrink-0 border-b border-slate-800/90 bg-[#0b101b]/95 px-3 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           {session.role === 'dm' && (
             <button
               onClick={() =>
@@ -1907,7 +1968,7 @@ export function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full">
           {session.role === 'dm' && (
             <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
               <button
@@ -1949,13 +2010,14 @@ export function App() {
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-amber-500/50'
                 }`}
                 title={t('app.focusSceneTitle')}
+                aria-label={t('app.focusSceneTitle')}
               >
                 {isFocusMode && displayedStageMode === 'scene' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
                 ) : (
                   <Eye className="h-3.5 w-3.5" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {isFocusMode && displayedStageMode === 'scene' ? t('app.restore') : t('app.focusScene')}
                 </span>
               </button>
@@ -1967,13 +2029,14 @@ export function App() {
                     : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-sky-500/50'
                 }`}
                 title={t('app.focusMapTitle')}
+                aria-label={t('app.focusMapTitle')}
               >
                 {isFocusMode && displayedStageMode === 'map' ? (
                   <Minimize2 className="h-3.5 w-3.5" />
                 ) : (
                   <Grid className="h-3.5 w-3.5" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {isFocusMode && displayedStageMode === 'map' ? t('app.restore') : t('app.focusMap')}
                 </span>
               </button>
@@ -2055,7 +2118,7 @@ export function App() {
                 title={t('app.openTvTitle')}
               >
                 <Tv className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">{tvConnected ? t('app.tvOn') : t('app.tv')}</span>
+                <span className="hidden xl:inline">{tvConnected ? t('app.tvOn') : t('app.tv')}</span>
               </button>
 
               {tvOverlay && (
@@ -2075,9 +2138,10 @@ export function App() {
                 onClick={() => setShowPrepStudio(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-2.5 py-1 text-xs font-semibold text-fuchsia-200 cursor-pointer"
                 title={t('app.prepStudioTitle')}
+                aria-label={t('app.prepStudio')}
               >
                 <Wand2 className="h-3.5 w-3.5 text-fuchsia-300" />
-                <span className="hidden md:inline">{t('app.prepStudio')}</span>
+                <span className="hidden xl:inline">{t('app.prepStudio')}</span>
               </button>
             </>
           )}
@@ -2086,9 +2150,10 @@ export function App() {
             onClick={() => setShowWorldGraph(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-xs text-slate-300 cursor-pointer"
             title={t('app.worldGraphTitle')}
+            aria-label={t('app.worldGraph')}
           >
             <GitBranch className="h-3.5 w-3.5 text-amber-400" />
-            <span className="hidden md:inline">{t('app.worldGraph')}</span>
+            <span className="hidden xl:inline">{t('app.worldGraph')}</span>
           </button>
 
           <button
@@ -2100,18 +2165,21 @@ export function App() {
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-xs text-slate-300 cursor-pointer"
             title={t('app.recapTitle')}
+            aria-label={t('app.recap')}
           >
             <BookMarked className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden md:inline">{t('app.recap')}</span>
+            <span className="hidden xl:inline">{t('app.recap')}</span>
           </button>
 
           {session.role === 'dm' && !snapshot.campaign.combatActive && (
             <button
               onClick={() => void startCombat()}
+              title={t('app.combat')}
+              aria-label={t('app.combat')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-950/30 hover:bg-rose-900/40 px-2.5 py-1 text-xs font-semibold text-rose-200 cursor-pointer"
             >
               <Swords className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">{t('app.combat')}</span>
+              <span className="hidden xl:inline">{t('app.combat')}</span>
             </button>
           )}
 
@@ -2206,7 +2274,7 @@ export function App() {
             )}
           </div>
 
-          <div className="hidden md:flex items-center gap-1 text-xs text-slate-400 px-1">
+          <div className="hidden xl:flex items-center gap-1 text-xs text-slate-400 px-1">
             <Users className="h-3.5 w-3.5 text-emerald-400" />
             <span>{presence.length}</span>
           </div>

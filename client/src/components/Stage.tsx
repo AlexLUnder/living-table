@@ -308,7 +308,7 @@ export const Stage: React.FC<StageProps> = ({
   return (
     <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden bg-[#07090f] border-x border-slate-800/80">
       {/* Header Stage */}
-      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b101b]/90 backdrop-blur px-4 py-2.5">
+      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b101b]/90 backdrop-blur px-4 py-2.5 max-sm:px-3 max-sm:py-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 shrink-0">
@@ -328,7 +328,7 @@ export const Stage: React.FC<StageProps> = ({
           <div className="flex items-center shrink-0 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
             <button
               onClick={() => onChangeStageMode('scene')}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition cursor-pointer ${
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
                 stageMode === 'scene'
                   ? 'bg-amber-500/20 text-amber-300 font-semibold'
                   : 'text-slate-400 hover:text-slate-200'
@@ -338,7 +338,7 @@ export const Stage: React.FC<StageProps> = ({
             </button>
             <button
               onClick={() => onChangeStageMode('map')}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition cursor-pointer ${
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
                 stageMode === 'map'
                   ? 'bg-sky-500/20 text-sky-300 font-semibold'
                   : 'text-slate-400 hover:text-slate-200'
@@ -449,7 +449,7 @@ export const Stage: React.FC<StageProps> = ({
                 draggable={false}
               />
             ) : (
-              <div className="flex flex-col items-center justify-center text-center px-6 max-w-lg">
+              <div className="flex flex-col items-center justify-center text-center px-6 max-w-lg max-sm:pb-20">
                 <div className="h-16 w-16 rounded-2xl border border-amber-500/25 bg-amber-500/10 flex items-center justify-center text-amber-300 mb-4">
                   <ImageIcon className="h-8 w-8" />
                 </div>
@@ -743,7 +743,7 @@ export const Stage: React.FC<StageProps> = ({
             })}
 
             {/* Party Portrait Strip */}
-            <div className="absolute bottom-3 inset-x-4 z-10 flex items-center justify-center gap-3 flex-wrap">
+            <div className="absolute bottom-3 inset-x-4 z-10 flex items-center justify-center gap-3 flex-wrap max-sm:inset-x-0 max-sm:px-3 max-sm:justify-start max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:overscroll-x-contain max-sm:gap-2">
               {characters.map((pc) => {
                 const isSpeaking = speakingIds.has(pc.id);
                 const hpPct = Math.round((pc.hp / Math.max(1, pc.maxHp)) * 100);
@@ -755,7 +755,7 @@ export const Stage: React.FC<StageProps> = ({
                       e.stopPropagation();
                       onInspectEntity({ kind: 'pc', data: pc });
                     }}
-                    className={`flex items-center gap-2.5 rounded-xl border bg-slate-950/88 hover:bg-slate-900/95 backdrop-blur px-3 py-2 text-left transition cursor-pointer ${
+                    className={`flex items-center gap-2.5 rounded-xl border bg-slate-950/88 hover:bg-slate-900/95 backdrop-blur px-3 py-2 text-left transition cursor-pointer max-sm:shrink-0 max-sm:min-h-11 ${
                       isSpeaking
                         ? 'border-amber-400 speaking-ring'
                         : 'border-slate-800/90 hover:border-amber-500/50'

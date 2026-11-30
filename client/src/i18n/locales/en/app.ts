@@ -62,6 +62,9 @@ export default {
   navTable: 'Table',
   navChatDice: 'Chat & Dice',
   navDiary: 'Journal',
+  mobileChatLabel: 'Message, action or dice roll',
+  sendMessage: 'Send',
+  mobileNavLabel: 'Player sections',
 
   toggleLeftSidebar: 'Show/hide left panel (Scene, World, Audio)',
   toggleRightSidebar: 'Show/hide right panel',

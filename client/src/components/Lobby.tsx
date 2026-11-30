@@ -79,9 +79,9 @@ function HealthPill({ online, label, detail }: { online: boolean; label: string;
       className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs"
     >
       <span className={`h-2.5 w-2.5 rounded-full ${online ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-amber-400/80'}`} />
-      <div>
+      <div className="min-w-0">
         <div className="font-medium text-slate-200">{label}</div>
-        <div className="text-[11px] text-slate-400">{detail}</div>
+        <div className="hidden sm:block text-[11px] text-slate-400">{detail}</div>
       </div>
     </div>
   );
@@ -273,35 +273,40 @@ export const Lobby: React.FC<LobbyProps> = ({
   const joinCodeForm = prompt?.kind === 'joinCode' && (
     <form
       onSubmit={(e) => void submitJoinCode(e)}
-      className="mb-4 rounded-xl border border-sky-500/40 bg-slate-950/80 p-3 space-y-2 text-xs"
+      className="mb-4 rounded-xl border border-sky-500/40 bg-slate-950/80 p-3 space-y-2 text-xs max-sm:text-sm scroll-mt-4"
     >
-      <div className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
-        <KeyRound className="h-3.5 w-3.5" />
+      <label htmlFor="lobby-join-code" className="flex items-start gap-1.5 font-semibold text-sky-200">
+        <KeyRound className="h-3.5 w-3.5 mt-0.5 shrink-0" />
         {prompt.role === 'tv' ? t('lobby.joinCodePromptTv') : t('lobby.joinCodePrompt')}
-      </div>
-      <div className="flex gap-2">
+      </label>
+      <div className="flex flex-wrap gap-2">
         <input
+          id="lobby-join-code"
           autoFocus
           value={codeInput}
           onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
           placeholder={t('lobby.joinCodePlaceholder')}
-          autoComplete="off"
+          // One-time-code lets phones offer a code from a message; the code is letters + digits, so no numeric keypad.
+          autoComplete="one-time-code"
           autoCapitalize="characters"
+          autoCorrect="off"
+          inputMode="text"
+          enterKeyHint="go"
           spellCheck={false}
           maxLength={12}
-          className="flex-1 rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 font-mono tracking-widest text-slate-100"
+          className="min-w-0 flex-1 basis-full sm:basis-0 rounded-lg border border-sky-500/40 bg-slate-950 px-3 py-2 max-sm:min-h-11 max-sm:text-base font-mono tracking-widest text-slate-100"
         />
         <button
           type="submit"
           disabled={busy || !codeInput.trim()}
-          className="rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+          className="max-sm:flex-1 max-sm:min-h-11 pointer-coarse:min-h-11 rounded-lg bg-sky-500 hover:bg-sky-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
         >
           {t('lobby.join')}
         </button>
         <button
           type="button"
           onClick={closePrompt}
-          className="rounded-lg border border-slate-700 px-3 py-2 text-slate-300 cursor-pointer"
+          className="max-sm:flex-1 max-sm:min-h-11 pointer-coarse:min-h-11 rounded-lg border border-slate-700 px-3 py-2 text-slate-300 cursor-pointer"
         >
           {t('common.cancel')}
         </button>
@@ -311,9 +316,9 @@ export const Lobby: React.FC<LobbyProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.09),_#07090f_60%)] text-slate-100 flex flex-col items-center justify-center p-6">
-      <div className="w-full max-w-5xl space-y-6">
-        <div className="grimoire-panel rounded-2xl border border-amber-500/25 p-6 md:p-8 shadow-2xl">
+    <div className="min-h-dvh bg-[radial-gradient(ellipse_at_top,_rgba(245,158,11,0.09),_#07090f_60%)] text-slate-100 flex flex-col items-center justify-center p-6 max-sm:px-[max(0.75rem,env(safe-area-inset-left))] max-sm:pt-[max(0.75rem,env(safe-area-inset-top))] max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="w-full max-w-5xl space-y-6 max-sm:space-y-4">
+        <div className="grimoire-panel rounded-2xl border border-amber-500/25 p-6 md:p-8 max-sm:p-4 shadow-2xl">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-amber-300">
@@ -383,7 +388,8 @@ export const Lobby: React.FC<LobbyProps> = ({
                   closePrompt();
                   onSelectCampaign(c.id);
                 }}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                aria-pressed={c.id === campaign?.id}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer pointer-coarse:min-h-11 ${
                   c.id === campaign?.id
                     ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                     : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200'
@@ -483,7 +489,7 @@ export const Lobby: React.FC<LobbyProps> = ({
           )}
 
           {health && (
-            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="mt-5 grid grid-cols-2 lg:grid-cols-5 gap-2.5 max-sm:gap-2">
               <HealthPill {...health.localOllama} />
               <HealthPill {...health.gpuNodeOllama} />
               <HealthPill {...health.whisperStt} />
@@ -495,7 +501,7 @@ export const Lobby: React.FC<LobbyProps> = ({
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Card DM */}
-          <div className="flex flex-col justify-between rounded-2xl border border-amber-500/40 bg-gradient-to-b from-amber-950/30 to-slate-900 p-6 text-left">
+          <div className="flex flex-col justify-between rounded-2xl border border-amber-500/40 bg-gradient-to-b from-amber-950/30 to-slate-900 p-6 max-sm:p-4 text-left">
             <div>
               <div className="flex items-center justify-between">
                 <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
@@ -513,25 +519,38 @@ export const Lobby: React.FC<LobbyProps> = ({
             </div>
 
             {prompt?.kind === 'dmPin' || prompt?.kind === 'campaignPin' ? (
-              <form onSubmit={(e) => void submitPin(e)} className="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs">
-                <div className="text-amber-200 font-semibold">
+              <form onSubmit={(e) => void submitPin(e)} className="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs max-sm:text-sm">
+                <label htmlFor="lobby-dm-pin" className="block text-amber-200 font-semibold">
                   {prompt.kind === 'dmPin' ? t('lobby.enterDmPin') : t('lobby.campaignPinPrompt')}
-                </div>
-                <div className="flex gap-2">
+                </label>
+                <div className="flex flex-wrap gap-2">
                   <input
+                    id="lobby-dm-pin"
                     type="password"
                     autoFocus
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
                     placeholder={prompt.kind === 'dmPin' ? t('lobby.dmPinPlaceholder') : t('lobby.campaignPinPlaceholder')}
-                    className="flex-1 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 text-slate-100"
+                    autoComplete="current-password"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    enterKeyHint="go"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 max-sm:min-h-11 max-sm:text-base text-slate-100"
                   />
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+                    className="max-sm:min-h-11 pointer-coarse:min-h-11 rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
                   >
                     {prompt.kind === 'dmPin' ? t('lobby.enter') : t('lobby.unlock')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closePrompt}
+                    className="max-sm:min-h-11 pointer-coarse:min-h-11 rounded-lg border border-slate-700 px-3 py-2 text-slate-300 cursor-pointer"
+                  >
+                    {t('common.cancel')}
                   </button>
                 </div>
                 {authError && <div className="text-rose-400 font-semibold">{authError}</div>}
@@ -541,7 +560,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 <button
                   onClick={() => void handleDmClick()}
                   disabled={busy}
-                  className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                  className="mt-6 flex items-center justify-between border-t border-slate-800/80 pt-4 text-sm font-semibold text-amber-300 hover:text-amber-200 cursor-pointer disabled:opacity-50 pointer-coarse:min-h-14"
                 >
                   <span>{t('lobby.openDmBooth')}</span>
                   <span>→</span>
@@ -554,7 +573,7 @@ export const Lobby: React.FC<LobbyProps> = ({
             <button
               type="button"
               onClick={() => void handleTableEnter('tv', null, 'join')}
-              className="mt-3 flex items-center justify-between rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-200 cursor-pointer"
+              className="mt-3 flex items-center justify-between rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 px-3 py-2 text-xs font-semibold text-fuchsia-200 cursor-pointer pointer-coarse:min-h-11"
               title={t('lobby.openTvTitle')}
             >
               <span className="inline-flex items-center gap-1.5">
@@ -565,7 +584,8 @@ export const Lobby: React.FC<LobbyProps> = ({
           </div>
 
           {/* Cards Giocatori */}
-          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+          {/* On phones and tablets the character list comes first: most people opening the Lobby there are players. */}
+          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 max-sm:p-4 order-first lg:order-none">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-100">{t('lobby.chooseCharacter')}</h2>
@@ -579,7 +599,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleTableEnter('player', null, 'create')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-sky-200 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-semibold text-sky-200 cursor-pointer pointer-coarse:min-h-11"
                   >
                     <UserPlus className="h-3.5 w-3.5" /> {t('lobby.newPc')}
                   </button>
@@ -682,7 +702,8 @@ export const Lobby: React.FC<LobbyProps> = ({
                                 await onDeleteCharacter(pc.id);
                               }
                             }}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer opacity-70 group-hover:opacity-100"
+                            className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400 cursor-pointer opacity-70 group-hover:opacity-100 pointer-coarse:opacity-100 pointer-coarse:p-3 pointer-coarse:-m-2"
+                            aria-label={t('lobby.deleteCharacterTitle', { name: pc.name })}
                             title={t('lobby.deleteCharacterTitle', { name: pc.name })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
