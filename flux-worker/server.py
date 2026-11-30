@@ -1,7 +1,8 @@
 """Worker HTTP FLUX.2-klein per Living Table (nodo GPU).
 
 Variabili d'ambiente:
-  FLUX_BIND           indirizzo di ascolto (predefinito 0.0.0.0; meglio l'IP della rete privata, es. Tailscale)
+  FLUX_BIND           indirizzo di ascolto (predefinito 0.0.0.0; meglio l'IP della rete privata, es. Tailscale).
+                      Senza token e con un indirizzo non locale il worker scrive un avviso ben visibile all'avvio.
   FLUX_PORT           porta (predefinita 11436)
   FLUX_WORKER_TOKEN   token condiviso facoltativo: se impostato, ogni richiesta tranne GET /health deve avere
                       `Authorization: Bearer <token>`; imposta lo stesso valore nel .env del server Living Table.
@@ -12,9 +13,12 @@ Variabili d'ambiente:
   FLUX_REFERENCE_DIR  cartella da cui si possono leggere le immagini di riferimento indicate per percorso
                       (`reference_images`); vuota = percorsi rifiutati. Living Table invia i riferimenti come
                       byte (`reference_images_base64`) e non usa i percorsi.
+  FLUX_MAX_BODY_MB    corpo massimo di una richiesta in MB (predefinito 64): controllato su Content-Length prima
+                      di leggere il corpo; Content-Length assente -> 411, oltre il limite -> 413.
 
 Limiti: width e height multipli di 16 tra 256 e 1536, steps tra 1 e 50, una sola immagine per richiesta,
-al massimo 4 immagini di riferimento. Richieste fuori limite -> 400. Gli errori restituiti sono generici:
+al massimo 4 immagini di riferimento, ognuna al massimo 40 milioni di pixel (Pillow MAX_IMAGE_PIXELS; le immagini
+"bomba" vengono rifiutate). Richieste fuori limite -> 400. Gli errori restituiti sono generici:
 i dettagli finiscono solo nel log del worker.
 """
 
@@ -25,6 +29,7 @@ import logging
 import os
 import threading
 import time
+import warnings
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -34,7 +39,12 @@ from PIL import Image
 from pydantic import BaseModel
 
 from validation import (
+    MAX_IMAGE_PIXELS,
     ValidationError,
+    body_size_status,
+    check_image_pixels,
+    is_loopback_bind,
+    parse_max_body_bytes,
     resolve_lora_path,
     resolve_reference_path,
     token_matches,
@@ -49,6 +59,10 @@ from validation import (
 logger = logging.getLogger("flux-worker")
 logging.basicConfig(level=logging.INFO)
 
+# Pillow: oltre MAX_IMAGE_PIXELS avvisa (DecompressionBombWarning), oltre il doppio blocca
+# (DecompressionBombError); qui entrambi diventano un 400.
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
 app = FastAPI(title="FLUX.2-klein Worker", version="0.1.0")
 _gpu_lock = threading.Lock()
 
@@ -60,6 +74,7 @@ FLUX_REFERENCE_DIR = os.environ.get("FLUX_REFERENCE_DIR", "")
 FLUX_WORKER_TOKEN = os.environ.get("FLUX_WORKER_TOKEN", "").strip()
 FLUX_BIND = os.environ.get("FLUX_BIND", "0.0.0.0")
 FLUX_PORT = int(os.environ.get("FLUX_PORT", "11436"))
+FLUX_MAX_BODY_BYTES = parse_max_body_bytes(os.environ.get("FLUX_MAX_BODY_MB"))
 
 _pipeline = None
 
@@ -76,6 +91,16 @@ class GenerateRequest(BaseModel):
     guidance_scale: float = 3.5
     batch_size: int = 1
     num_images_per_prompt: int = 1
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    # Prima di leggere il corpo: Content-Length obbligatorio ed entro FLUX_MAX_BODY_MB.
+    status = body_size_status(request.method, request.headers.get("content-length"), FLUX_MAX_BODY_BYTES)
+    if status is not None:
+        detail = {411: "length required", 413: "request too large"}.get(status, "invalid request")
+        return JSONResponse(status_code=status, content={"detail": detail})
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -134,6 +159,22 @@ def get_pipeline():
     return _pipeline
 
 
+def _open_reference(source) -> Optional[Image.Image]:
+    """Decodifica un riferimento; ValidationError se è troppo grande (anche come "bomba"), None se illeggibile."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            img = Image.open(source)
+            check_image_pixels(img.width, img.height)
+            return img.convert("RGB")
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise ValidationError("reference image too large") from None
+    except ValidationError:
+        raise
+    except Exception:
+        return None
+
+
 def _decode_reference_images(req: GenerateRequest) -> List[Image.Image]:
     pil_refs: List[Image.Image] = []
     for b64 in req.reference_images_base64 or []:
@@ -141,19 +182,19 @@ def _decode_reference_images(req: GenerateRequest) -> List[Image.Image]:
             continue
         try:
             raw = base64.b64decode(b64)
-            img = Image.open(io.BytesIO(raw)).convert("RGB")
-            pil_refs.append(img)
         except Exception:
             continue
+        img = _open_reference(io.BytesIO(raw))
+        if img is not None:
+            pil_refs.append(img)
     for path_item in req.reference_images or []:
         # Solo dentro FLUX_REFERENCE_DIR (già verificato in _validate_request).
         resolved = resolve_reference_path(path_item, FLUX_REFERENCE_DIR)
         if not os.path.exists(resolved):
             continue
-        try:
-            pil_refs.append(Image.open(resolved).convert("RGB"))
-        except Exception:
-            continue
+        img = _open_reference(resolved)
+        if img is not None:
+            pil_refs.append(img)
     return pil_refs
 
 
@@ -170,6 +211,8 @@ def health(request: Request):
 def generate(req: GenerateRequest):
     try:
         _validate_request(req)
+        # Decodificate prima di prendere la GPU: un'immagine troppo grande è un 400, non un 500.
+        pil_refs = _decode_reference_images(req)
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -197,7 +240,6 @@ def generate(req: GenerateRequest):
 
             call_kwargs["generator"] = torch.Generator("cuda").manual_seed(int(req.seed))
 
-        pil_refs = _decode_reference_images(req)
         try:
             sig_params = inspect.signature(pipe.__call__).parameters
             if pil_refs and "image" in sig_params:
@@ -227,4 +269,15 @@ if __name__ == "__main__":
     import uvicorn
 
     # FLUX_BIND: meglio l'IP della rete privata (es. Tailscale) che 0.0.0.0. Vedi l'intestazione del file.
+    if not FLUX_WORKER_TOKEN and not is_loopback_bind(FLUX_BIND):
+        banner = "!" * 78
+        logger.warning(
+            "\n%s\n!! WARNING: FLUX_WORKER_TOKEN is not set and the worker listens on %s.\n"
+            "!! Anyone who can reach port %d can use this GPU. Set FLUX_WORKER_TOKEN (same value in\n"
+            "!! the Living Table .env) and bind FLUX_BIND to your private network address.\n%s",
+            banner,
+            FLUX_BIND,
+            FLUX_PORT,
+            banner,
+        )
     uvicorn.run(app, host=FLUX_BIND, port=FLUX_PORT)

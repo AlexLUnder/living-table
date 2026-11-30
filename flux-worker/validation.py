@@ -4,6 +4,7 @@ Usati da server.py e dai test (python3 -m unittest discover -s flux-worker).
 """
 
 import hmac
+import ipaddress
 import os
 import re
 from typing import Optional
@@ -16,6 +17,9 @@ MAX_REFERENCE_IMAGES = 4
 MAX_REFERENCE_IMAGE_B64_CHARS = 12 * 1024 * 1024
 MAX_PROMPT_CHARS = 4000
 MAX_GUIDANCE = 20.0
+# Immagini di riferimento decodificate con Pillow: oltre questo numero di pixel -> 400 (B4).
+MAX_IMAGE_PIXELS = 40_000_000
+DEFAULT_MAX_BODY_MB = 64
 
 _LORA_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
@@ -100,3 +104,49 @@ def validate_reference_counts(base64_items: list, path_items: list) -> None:
     for item in base64_items:
         if not isinstance(item, str) or len(item) > MAX_REFERENCE_IMAGE_B64_CHARS:
             raise ValidationError("invalid reference image")
+
+
+def parse_max_body_bytes(raw: Optional[str], default_mb: float = DEFAULT_MAX_BODY_MB) -> int:
+    """FLUX_MAX_BODY_MB in byte; valori vuoti, non numerici o non positivi -> predefinito."""
+    try:
+        mb = float((raw or "").strip())
+    except ValueError:
+        mb = 0
+    if not mb > 0 or mb != mb or mb == float("inf"):
+        mb = default_mb
+    return int(mb * 1024 * 1024)
+
+
+def body_size_status(method: str, content_length: Optional[str], max_bytes: int) -> Optional[int]:
+    """Controllo del corpo prima di leggerlo: None se va bene, altrimenti il codice HTTP di rifiuto.
+
+    Metodi con corpo (POST, PUT, PATCH): Content-Length obbligatorio (411 se manca, anche con
+    Transfer-Encoding chunked), 400 se non è un intero, 413 se supera max_bytes.
+    """
+    if method.upper() not in ("POST", "PUT", "PATCH"):
+        return None
+    if content_length is None or not content_length.strip():
+        return 411
+    value = content_length.strip()
+    if not (value.isascii() and value.isdigit()):
+        return 400
+    if int(value) > max_bytes:
+        return 413
+    return None
+
+
+def check_image_pixels(width: int, height: int, max_pixels: int = MAX_IMAGE_PIXELS) -> None:
+    """ValidationError se l'immagine supera max_pixels (letto dall'intestazione, prima di decodificarla)."""
+    if width <= 0 or height <= 0 or width * height > max_pixels:
+        raise ValidationError("reference image too large")
+
+
+def is_loopback_bind(address: str) -> bool:
+    """True se l'indirizzo di ascolto accetta solo connessioni dalla stessa macchina."""
+    value = (address or "").strip().strip("[]").lower()
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False

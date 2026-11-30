@@ -5,8 +5,13 @@ import tempfile
 import unittest
 
 from validation import (
+    MAX_IMAGE_PIXELS,
     MAX_REFERENCE_IMAGES,
     ValidationError,
+    body_size_status,
+    check_image_pixels,
+    is_loopback_bind,
+    parse_max_body_bytes,
     resolve_lora_path,
     resolve_reference_path,
     token_matches,
@@ -109,6 +114,49 @@ class TokenTest(unittest.TestCase):
         for header in [None, "", "s3cret-token", "Bearer wrong", "Bearer s3cret-tokenX", "Basic s3cret-token", "bearer s3cret-token"]:
             with self.subTest(header=header):
                 self.assertFalse(token_matches(header, "s3cret-token"))
+
+
+class BodySizeTest(unittest.TestCase):
+    def test_max_body_from_env(self):
+        self.assertEqual(parse_max_body_bytes(None), 64 * 1024 * 1024)
+        self.assertEqual(parse_max_body_bytes("8"), 8 * 1024 * 1024)
+        self.assertEqual(parse_max_body_bytes("0.5"), 512 * 1024)
+        for bad in ["", "abc", "0", "-3", "nan", "inf"]:
+            with self.subTest(raw=bad):
+                self.assertEqual(parse_max_body_bytes(bad), 64 * 1024 * 1024)
+
+    def test_content_length_checked_before_reading(self):
+        limit = 1024
+        self.assertIsNone(body_size_status("POST", "1024", limit))
+        self.assertIsNone(body_size_status("GET", None, limit))
+        self.assertIsNone(body_size_status("HEAD", None, limit))
+        self.assertEqual(body_size_status("POST", None, limit), 411)
+        self.assertEqual(body_size_status("post", "", limit), 411)
+        self.assertEqual(body_size_status("POST", "1025", limit), 413)
+        self.assertEqual(body_size_status("PUT", "99999999999999999999", limit), 413)
+        for bad in ["-1", "1e3", "12abc", "0x10"]:
+            with self.subTest(value=bad):
+                self.assertEqual(body_size_status("POST", bad, limit), 400)
+
+
+class ImagePixelsTest(unittest.TestCase):
+    def test_pixel_ceiling(self):
+        check_image_pixels(1536, 1536)
+        check_image_pixels(MAX_IMAGE_PIXELS, 1)
+        for w, h in [(12000, 12000), (MAX_IMAGE_PIXELS + 1, 1), (0, 10), (10, -1)]:
+            with self.subTest(size=(w, h)):
+                with self.assertRaises(ValidationError):
+                    check_image_pixels(w, h)
+
+
+class BindAddressTest(unittest.TestCase):
+    def test_loopback(self):
+        for addr in ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost", " LOCALHOST "]:
+            with self.subTest(addr=addr):
+                self.assertTrue(is_loopback_bind(addr))
+        for addr in ["0.0.0.0", "::", "", "100.64.0.1", "192.168.1.10", "gpu-node.local"]:
+            with self.subTest(addr=addr):
+                self.assertFalse(is_loopback_bind(addr))
 
 
 if __name__ == "__main__":
