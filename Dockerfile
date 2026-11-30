@@ -2,7 +2,7 @@ FROM node:24-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm install
+RUN npm ci
 
 COPY tsconfig.json tsconfig.server.json vite.config.ts ./
 COPY client ./client
@@ -17,7 +17,7 @@ ENV NODE_ENV=production
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json* ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist-client ./dist-client
 COPY --from=builder /app/dist-server ./dist-server
