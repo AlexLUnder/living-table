@@ -17,7 +17,12 @@ import {
   testDraftNeedsOwnKey,
 } from './ai/ollamaClient.js';
 import { gpuArbiter } from './ai/gpuArbiter.js';
-import { getAiCloudHosts, getPublicAiSettings, saveAiRuntimeSettings } from './ai/runtimeConfig.js';
+import {
+  getAiCloudHosts,
+  getAiCloudProviderNames,
+  getPublicAiSettings,
+  saveAiRuntimeSettings,
+} from './ai/runtimeConfig.js';
 import { extractPrepBundle, translateSourceChunk } from './ai/prepExtractor.js';
 import { inPersonMicArbiter } from './ai/micArbiter.js';
 import { generateSessionRecap } from './ai/recap.js';
@@ -782,12 +787,13 @@ app.get('/api/health', asyncRoute(async (req, res) => {
 
 app.get('/api/ai/settings', (req, res) => {
   const full = getPublicAiSettings();
-  const cloudHosts = getAiCloudHosts();
   if (getSession(req)?.role === 'dm') {
-    res.json({ ...full, cloudHosts });
+    res.json({ ...full, cloudHosts: getAiCloudHosts() });
     return;
   }
-  // Giocatori e TV: solo modalità, provider e nomi host cloud, niente base URL né anteprime delle chiavi (A10).
+  // Giocatori e TV: solo modalità, provider e nomi dei provider cloud noti (`custom` per gli altri), niente
+  // base URL, nomi host personalizzati né anteprime delle chiavi (A10, B1).
+  const cloudHosts = getAiCloudProviderNames();
   res.json({
     aiMode: full.aiMode,
     llmProvider: full.llmProvider,
@@ -966,9 +972,10 @@ app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/campaigns', (_req, res) => {
-  // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso. cloudHosts: gli stessi nomi
-  // host della parte non riservata di /api/ai/settings, per l'avviso ai giocatori prima di entrare (A8).
-  res.json({ campaigns: listLobbyCampaigns(), aiCloudHosts: getAiCloudHosts() });
+  // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso. aiCloudHosts: gli stessi nomi
+  // della parte non riservata di /api/ai/settings (provider noti o `custom`, mai un nome host
+  // personalizzato), per l'avviso ai giocatori prima di entrare (A8, B1).
+  res.json({ campaigns: listLobbyCampaigns(), aiCloudHosts: getAiCloudProviderNames() });
 });
 
 app.post('/api/campaigns', (req, res) => {

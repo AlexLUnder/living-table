@@ -34,6 +34,7 @@ export default {
   featureCoDm: 'Co-DM',
   cloudNotice:
     "Questo tavolo usa un'AI cloud: testi di gioco, audio del microfono e immagini vengono inviati a {hosts}. Entra solo se al tavolo siete tutti d'accordo.",
+  cloudCustomEndpoint: 'un endpoint cloud personalizzato configurato dal tuo DM',
   newPc: 'Nuovo PG',
   noCharacters:
     'Nessun personaggio ancora in questa campagna. Crea i tuoi eroi su misura oppure genera subito un party base pronto per giocare.',

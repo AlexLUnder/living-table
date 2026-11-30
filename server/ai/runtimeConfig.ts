@@ -332,6 +332,25 @@ export function getAiCloudHosts(s: AiRuntimeSettings = getAiRuntimeSettings()): 
   return [...new Set(urls.filter(Boolean).map(hostOf).filter((h): h is string => Boolean(h)))];
 }
 
+/** Nomi dei provider cloud preimpostati nella finestra delle impostazioni AI, per nome host esatto. */
+const KNOWN_CLOUD_PROVIDERS: Record<string, string> = {
+  'generativelanguage.googleapis.com': 'Google Gemini',
+  'api.openai.com': 'OpenAI',
+  'api.groq.com': 'Groq',
+  'openrouter.ai': 'OpenRouter',
+};
+
+/** Voce generica per un endpoint cloud non preimpostato (il client la traduce). */
+export const CUSTOM_CLOUD_PROVIDER = 'custom';
+
+/**
+ * Versione pubblica di getAiCloudHosts (Lobby, giocatori, TV): nomi dei provider noti e `custom` per
+ * tutto il resto, mai il nome host di un endpoint personalizzato (B1). Il DM vede i nomi host veri.
+ */
+export function getAiCloudProviderNames(s: AiRuntimeSettings = getAiRuntimeSettings()): string[] {
+  return [...new Set(getAiCloudHosts(s).map((host) => KNOWN_CLOUD_PROVIDERS[host] ?? CUSTOM_CLOUD_PROVIDER))];
+}
+
 export function saveAiRuntimeSettings(patch: AiSettingsUpdatePayload): AiSettingsPublic {
   const current = getAiRuntimeSettings();
   const next = mergeAiSettings(current, patch);

@@ -593,7 +593,12 @@ export const Lobby: React.FC<LobbyProps> = ({
                 className="mb-4 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 leading-relaxed"
               >
                 <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <span>{t('lobby.cloudNotice', { hosts: aiCloudHosts.join(', ') })}</span>
+                <span>
+                  {t('lobby.cloudNotice', {
+                    // `custom`: endpoint non preimpostato, il server non ne rivela il nome host (B1).
+                    hosts: aiCloudHosts.map((h) => (h === 'custom' ? t('lobby.cloudCustomEndpoint') : h)).join(', '),
+                  })}
+                </span>
               </div>
             )}
 
