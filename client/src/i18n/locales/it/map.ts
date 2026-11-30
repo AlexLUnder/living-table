@@ -59,4 +59,7 @@ export default {
   hideFromPlayers: 'Nascondi ai giocatori',
   removeTokenTitle: 'Rimuovi token dalla mappa',
   helpHint: 'Trascina i token • Tasto destro per pan • Rotella per zoom',
+  helpHintTouch: 'Trascina il tuo token • Trascina per spostarti • Pizzica per lo zoom',
+  zoomIn: 'Ingrandisci',
+  zoomOut: 'Rimpicciolisci',
 } as const;

@@ -129,6 +129,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const [isPanning, setIsPanning] = useState(false);
   const [isPaintingFog, setIsPaintingFog] = useState(false);
   const panOrigin = useRef({ mx: 0, my: 0, px: 0, py: 0 });
+  const viewportRef = useRef<HTMLDivElement>(null);
+  // Touch: active fingers and the running two-finger pinch (zoom anchored on the midpoint).
+  const touchPointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ dist: number; zoom: number; worldX: number; worldY: number } | null>(null);
+  const [isCoarsePointer] = useState(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  );
 
   const [showMonsterForm, setShowMonsterForm] = useState(false);
   const [monsterLabel, setMonsterLabel] = useState(() => t('map.presetCultist'));
@@ -459,8 +466,48 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     t,
   ]);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button === 2 || e.button === 1) {
+  const clampZoom = (z: number) => Math.max(0.45, Math.min(2.2, Number(z.toFixed(2))));
+
+  /** Midpoint (relative to the map viewport) and distance of the first two fingers. */
+  const pinchGeometry = () => {
+    const pts = [...touchPointers.current.values()];
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (pts.length < 2 || !rect) return null;
+    const [a, b] = pts;
+    return {
+      midX: (a.x + b.x) / 2 - rect.left,
+      midY: (a.y + b.y) / 2 - rect.top,
+      dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    };
+  };
+
+  const startPinch = () => {
+    const g = pinchGeometry();
+    if (!g) return;
+    pinchRef.current = { dist: g.dist, zoom, worldX: (g.midX - pan.x) / zoom, worldY: (g.midY - pan.y) / zoom };
+    // A second finger cancels whatever the first one started (token drag, ruler, AoE, fog, pan).
+    setDraggingTokenId(null);
+    setDragCell(null);
+    setIsPanning(false);
+    setIsPaintingFog(false);
+    setRulerStart(null);
+    setRulerEnd(null);
+    setAoeDraft(null);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Buttons floating over the map (token inspector) keep their normal click.
+    if ((e.target as HTMLElement).closest('button, input, select, a')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    if (e.pointerType === 'touch') {
+      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointers.current.size >= 2) {
+        startPinch();
+        return;
+      }
+      if (pinchRef.current) return;
+    }
+    if (e.button === 2 || e.button === 1 || e.target !== canvasRef.current) {
       setIsPanning(true);
       panOrigin.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y };
       return;
@@ -526,7 +573,20 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && touchPointers.current.has(e.pointerId)) {
+      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = pinchRef.current;
+      if (p) {
+        const g = pinchGeometry();
+        if (g) {
+          const nextZoom = clampZoom(p.zoom * (g.dist / p.dist));
+          setZoom(nextZoom);
+          setPan({ x: g.midX - p.worldX * nextZoom, y: g.midY - p.worldY * nextZoom });
+        }
+        return;
+      }
+    }
     if (isPanning) {
       setPan({
         x: panOrigin.current.px + (e.clientX - panOrigin.current.mx),
@@ -546,7 +606,14 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointers.current.delete(e.pointerId);
+      if (pinchRef.current) {
+        if (touchPointers.current.size === 0) pinchRef.current = null;
+        return;
+      }
+    }
     if (draggingTokenId !== null && dragCell) {
       onMoveToken(draggingTokenId, dragCell.x, dragCell.y);
     }
@@ -573,7 +640,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setTool('move')}
-            className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+            className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
               tool === 'move' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
@@ -581,7 +648,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           </button>
           <button
             onClick={() => setTool('ruler')}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
               tool === 'ruler' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
@@ -589,7 +656,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           </button>
           <button
             onClick={() => setTool('ping')}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold cursor-pointer pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
               tool === 'ping' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-slate-950 text-slate-300 border border-slate-800'
             }`}
           >
@@ -598,7 +665,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
           <button
             onClick={() => setTool('aoe')}
-            className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer border ${
+            className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer border pointer-coarse:min-h-11 pointer-coarse:px-3.5 ${
               tool === 'aoe'
                 ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
                 : 'bg-slate-950 text-slate-300 border-slate-800'
@@ -749,12 +816,12 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           )}
 
           <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950">
-            <button onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer">
-              <Minus className="h-3 w-3" />
+            <button type="button" aria-label={t('map.zoomOut')} title={t('map.zoomOut')} onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
+              <Minus className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
-            <span className="px-1.5 text-[11px] text-slate-400">{Math.round(zoom * 100)}%</span>
-            <button onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer">
-              <Plus className="h-3 w-3" />
+            <span className="px-1.5 text-[11px] text-slate-400 pointer-coarse:text-xs">{Math.round(zoom * 100)}%</span>
+            <button type="button" aria-label={t('map.zoomIn')} title={t('map.zoomIn')} onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))} className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center">
+              <Plus className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
           </div>
         </div>
@@ -959,12 +1026,17 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
       {/* Viewport Canvas */}
       <div
-        className="relative flex-1 overflow-hidden bg-slate-950 select-none"
+        ref={viewportRef}
+        className="map-touch-surface relative flex-1 overflow-hidden bg-slate-950 select-none"
         onWheel={(e) => {
           const delta = e.deltaY < 0 ? 0.08 : -0.08;
           setZoom((z) => Math.max(0.45, Math.min(2.2, Number((z + delta).toFixed(2)))));
         }}
         onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
       >
         <div
           style={{
@@ -977,10 +1049,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             ref={canvasRef}
             width={cols * CELL}
             height={rows * CELL}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerLeave={handlePointerUp}
             className="rounded-lg shadow-2xl border border-slate-800 cursor-crosshair"
           />
         </div>
@@ -1028,8 +1096,8 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
         )}
 
         {/* Nota aiuto rapida */}
-        <div className="pointer-events-none absolute bottom-3 right-3 rounded-lg bg-slate-950/75 border border-slate-800 px-2.5 py-1 text-[10px] text-slate-400 flex items-center gap-1.5">
-          <Sparkles className="h-3 w-3 text-amber-400" /> {t('map.helpHint')}
+        <div className="pointer-events-none absolute bottom-3 right-3 max-w-[calc(100%-1.5rem)] rounded-lg bg-slate-950/75 border border-slate-800 px-2.5 py-1 text-[10px] text-slate-400 flex items-center gap-1.5">
+          <Sparkles className="h-3 w-3 text-amber-400 shrink-0" /> {isCoarsePointer ? t('map.helpHintTouch') : t('map.helpHint')}
         </div>
       </div>
     </div>

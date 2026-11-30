@@ -59,4 +59,7 @@ export default {
   hideFromPlayers: 'Hide from players',
   removeTokenTitle: 'Remove token from the map',
   helpHint: 'Drag tokens • Right-click to pan • Scroll to zoom',
+  helpHintTouch: 'Drag your token • Drag to pan • Pinch to zoom',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
 } as const;

@@ -335,7 +335,10 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
   const [selection, setSelection] = useState<Selection>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [showInspector, setShowInspector] = useState(true);
+  // Tablet portrait: start with the board full width (the inspector opens on selection or from its toggle).
+  const [showInspector, setShowInspector] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
 
   const [filters, setFilters] = useState({
     pc: true,
@@ -1222,8 +1225,8 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-2 sm:p-4">
-      <div className="w-[96vw] max-w-[1600px] h-[90vh] flex flex-col rounded-2xl border border-slate-700/90 bg-[#080c15] shadow-2xl overflow-hidden animate-fade-slide">
+    <div className="sheet-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-2 sm:p-4">
+      <div className="sheet-panel sheet-fixed-h w-[96vw] max-w-[1600px] h-[90dvh] flex flex-col rounded-2xl border border-slate-700/90 bg-[#080c15] shadow-2xl overflow-hidden animate-fade-slide">
         {/* Top Miro/FigJam Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/95 px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1340,7 +1343,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center max-sm:min-h-11 max-sm:min-w-11 max-sm:flex max-sm:items-center max-sm:justify-center"
               title={t('common.close')}
             >
               <X className="h-4 w-4" />
@@ -1380,7 +1383,7 @@ export const WorldGraphModal: React.FC<WorldGraphModalProps> = ({
               backgroundSize: `${24 * zoom}px ${24 * zoom}px`,
               backgroundPosition: `${pan.x}px ${pan.y}px`,
             }}
-            className={`relative flex-1 overflow-hidden select-none ${
+            className={`map-touch-surface relative flex-1 overflow-hidden select-none ${
               tool === 'pan' || spaceHeld
                 ? 'cursor-grab active:cursor-grabbing'
                 : tool === 'connect'
