@@ -215,7 +215,7 @@ export function App() {
   const [muted, setMuted] = useState(false);
   const [channelVolumes, setChannelVolumes] = useState(() => soundEngine.getChannelVolumes());
   const [tvOverlay, setTvOverlay] = useState<TvDisplayOverlay | null>(null);
-  const [tvInvite, setTvInvite] = useState<{ url: string; title: string } | null>(null);
+  const [tvInvite, setTvInvite] = useState<{ url: string; title: string; homeNetwork?: boolean } | null>(null);
   const [tvAudioUnlocked, setTvAudioUnlocked] = useState(false);
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
@@ -473,7 +473,7 @@ export function App() {
       if (active) setTvOverlay(payload.overlay ?? null);
     });
 
-    socket.on('tv:invite_qr', (payload: { invite: { url: string; title: string } | null }) => {
+    socket.on('tv:invite_qr', (payload: { invite: { url: string; title: string; homeNetwork?: boolean } | null }) => {
       if (active) setTvInvite(payload?.invite ?? null);
     });
 
@@ -2335,6 +2335,9 @@ export function App() {
                         method: 'POST',
                       });
                       if (res.ok) await fetchSnapshot(session.campaignId, session.role, session.characterId);
+                    }}
+                    onRegenerated={async () => {
+                      await fetchSnapshot(session.campaignId, session.role, session.characterId);
                     }}
                     onSignEveryoneOut={async () => {
                       await fetch(`/api/campaigns/${session.campaignId}/sessions/revoke`, { method: 'POST' });

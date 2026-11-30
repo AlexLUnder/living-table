@@ -15,6 +15,8 @@ interface TableAccessPanelProps {
   campaignId: number;
   joinCode: string;
   onRegenerate: () => Promise<void>;
+  /** Called after the server made a new join code by itself (closing the table to the home network). */
+  onRegenerated: () => Promise<void>;
   /** Signs out every player and TV session of this campaign (they must enter the code again). */
   onSignEveryoneOut: () => Promise<void>;
   /** Deletes this campaign's chat messages and voice transcripts. */
@@ -26,6 +28,7 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
   campaignId,
   joinCode,
   onRegenerate,
+  onRegenerated,
   onSignEveryoneOut,
   onClearHistory,
 }) => {
@@ -94,15 +97,20 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
   };
 
   const setLanJoin = async (enabled: boolean) => {
+    // Turning it off: offer, in one click (OK is the default), a new join code plus signing everyone out,
+    // so a code picked up while the table was open at home stops working.
+    const resetAccess = !enabled && window.confirm(t('app.lanJoinOffResetConfirm'));
     setLanBusy(true);
     try {
       const res = await fetch(`/api/campaigns/${campaignId}/lan-join`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify(resetAccess ? { enabled, resetAccess: true } : { enabled }),
       });
       if (res.ok) {
         setInvite((prev) => (prev ? { ...prev, lan: { ...prev.lan, enabled } } : prev));
+        // New join code: the DM snapshot reloads on state:invalidate; refresh the invite details too.
+        if (resetAccess) await onRegenerated();
       }
     } finally {
       setLanBusy(false);
@@ -248,6 +256,9 @@ export const TableAccessPanel: React.FC<TableAccessPanelProps> = ({
               {t('app.lanJoinWarning')}
             </p>
             <p className="text-[11px] leading-relaxed text-slate-400">{t('app.lanJoinGuestHint')}</p>
+            {invite?.lan.enabled && (
+              <p className="text-[11px] leading-relaxed text-slate-400">{t('app.lanJoinTvNote')}</p>
+            )}
           </>
         )}
       </div>

@@ -162,4 +162,8 @@ export default {
   lanJoinGuestHint: 'Put guests on a separate guest network. The DM always needs the PIN.',
   lanJoinNotConfigured:
     'Joining without a code from the home network is off on this server (TRUSTED_LAN_CIDRS is not set).',
+  lanJoinTvNote:
+    "A TV that joined from home Wi-Fi never gets the join code: its QR shows a home-network link without the code, even if you picked another address.",
+  lanJoinOffResetConfirm:
+    'Also make a new join code and sign everyone out?\n\nOK (recommended): anyone who picked up the code while the table was open at home is locked out. Players and TVs will need the new code.\nCancel: just close the table to the home network.',
 } as const;
