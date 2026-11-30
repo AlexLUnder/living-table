@@ -19,6 +19,7 @@ import entityEditor from './entityEditor';
 import prepStudio from './prepStudio';
 import aiSettings from './aiSettings';
 import characterCreator from './characterCreator';
+import remote from './remote';
 
 const raw = {
   common,
@@ -39,6 +40,7 @@ const raw = {
   prepStudio,
   aiSettings,
   characterCreator,
+  remote,
 } as const;
 
 type Raw = typeof raw;

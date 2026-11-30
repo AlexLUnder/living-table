@@ -22,6 +22,7 @@ import {
   Radio,
   Redo2,
   Send,
+  Smartphone,
   Swords,
   Tv,
   Undo2,
@@ -51,6 +52,7 @@ import {
   type CreateCharacterPayload,
 } from './components/CharacterCreatorModal';
 import { DmPanel } from './components/DmPanel';
+import { DmRemote } from './components/DmRemote';
 import { EntityEditorModal } from './components/EntityEditorModal';
 import { EntityInspectModal, type InspectTarget } from './components/EntityInspectModal';
 import { Lobby } from './components/Lobby';
@@ -115,6 +117,24 @@ function shouldPlayGlobalAudio(
 }
 
 /** Shows the server's (localized) error for a rejected upload or action. */
+/** Phone-sized screen: the DM gets the remote instead of the booth. */
+function isPhoneViewportNow(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  return window.innerWidth < 640 || (coarse && window.innerWidth < 768);
+}
+
+/** Per-device choice of the DM on a phone: the remote (default) or the full booth. */
+const DM_PHONE_VIEW_KEY = 'lt.dmPhoneView';
+
+function readDmPhoneView(): 'remote' | 'booth' {
+  try {
+    return window.localStorage.getItem(DM_PHONE_VIEW_KEY) === 'booth' ? 'booth' : 'remote';
+  } catch {
+    return 'remote';
+  }
+}
+
 async function alertUploadError(res: Response): Promise<void> {
   const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
   const message = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`;
@@ -220,6 +240,8 @@ export function App() {
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
+  const [isPhoneViewport, setIsPhoneViewport] = useState(isPhoneViewportNow);
+  const [dmPhoneView, setDmPhoneView] = useState<'remote' | 'booth'>(readDmPhoneView);
   const [mobileTab, setMobileTab] = useState<'sheet' | 'stage' | 'chat' | 'diary'>('stage');
   const [mobileChatInput, setMobileChatInput] = useState('');
   /** Phone chat field focused: the on-screen keyboard is up, so the bottom tabs step aside. */
@@ -242,6 +264,7 @@ export function App() {
   useEffect(() => {
     const onResize = () => {
       setIsCompactViewport(window.innerWidth < 1024);
+      setIsPhoneViewport(isPhoneViewportNow());
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -1514,6 +1537,99 @@ export function App() {
     });
   };
 
+  const chooseDmPhoneView = (view: 'remote' | 'booth') => {
+    setDmPhoneView(view);
+    try {
+      window.localStorage.setItem(DM_PHONE_VIEW_KEY, view);
+    } catch {
+      // localStorage unavailable: the choice lasts for this page only
+    }
+  };
+
+  const refreshWhisperCards = async () => {
+    setLoadingWhispers(true);
+    try {
+      const res = await fetch(`/api/campaigns/${session.campaignId}/director/whispers`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { cards: WhisperCard[] };
+        setWhispers(data.cards);
+      }
+    } finally {
+      setLoadingWhispers(false);
+    }
+  };
+
+  const playWhisperCard = (card: WhisperCard) => {
+    socketRef.current?.emit('director:play_whisper', {
+      campaignId: session.campaignId,
+      title: card.title,
+      description: card.description,
+      sfx: card.suggestedSfx,
+    });
+    setWhispers((prev) => prev.filter((w) => w.id !== card.id));
+  };
+
+  const triggerBlindDrop = async () => {
+    setLoadingBlindDrop(true);
+    soundEngine.unlock();
+    try {
+      await fetch(`/api/campaigns/${session.campaignId}/director/blind-drop`, {
+        method: 'POST',
+      });
+    } finally {
+      setLoadingBlindDrop(false);
+    }
+  };
+
+  const handleAudioOverride = (patch: {
+    mode?: 'auto' | 'suggest' | 'manual';
+    music?: AudioMusic;
+    ambience?: AudioAmbience;
+    secondaryAmbience?: AudioAmbience;
+    sfx?: AudioSfx;
+  }) => {
+    soundEngine.unlock();
+    socketRef.current?.emit('audio:dm_override', {
+      campaignId: session.campaignId,
+      ...patch,
+    });
+  };
+
+  const saveDmNotes = async (dmNotes: string) => {
+    await fetch(`/api/campaigns/${session.campaignId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dmNotes }),
+    });
+  };
+
+  if (session.role === 'dm' && isPhoneViewport && dmPhoneView === 'remote') {
+    return (
+      <DmRemote
+        snapshot={snapshot}
+        campaignId={session.campaignId}
+        liveLocation={liveLocation}
+        presence={presence}
+        tvConnected={tvConnected}
+        whispers={whispers}
+        loadingWhispers={loadingWhispers}
+        loadingBlindDrop={loadingBlindDrop}
+        onSendChat={(content) => handleSendChat(content, 'chat')}
+        onAudioOverride={handleAudioOverride}
+        onPublishLive={(locationId, stageMode) => publishLocationAndModeToLive(locationId, stageMode)}
+        onRefreshWhispers={refreshWhisperCards}
+        onPlayWhisper={playWhisperCard}
+        onTriggerBlindDrop={triggerBlindDrop}
+        onSpeakNpc={(npc, text) => void speakTts(text, npc.name, npc.voiceId, true)}
+        onSaveDmNotes={saveDmNotes}
+        onOpenBooth={() => chooseDmPhoneView('booth')}
+        onLeave={handleLeave}
+      />
+    );
+  }
+
   const hideMobileNav =
     mobileTyping && typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
 
@@ -1980,6 +2096,17 @@ export function App() {
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full">
+          {session.role === 'dm' && isPhoneViewport && (
+            <button
+              type="button"
+              onClick={() => chooseDmPhoneView('remote')}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200 cursor-pointer"
+              title={t('remote.backToRemoteTitle')}
+            >
+              <Smartphone className="h-4 w-4" />
+              {t('remote.backToRemote')}
+            </button>
+          )}
           {session.role === 'dm' && (
             <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
               <button
@@ -2437,13 +2564,7 @@ export function App() {
                 }),
               });
             }}
-            onSaveDmNotes={async (dmNotes) => {
-              await fetch(`/api/campaigns/${session.campaignId}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ dmNotes }),
-              });
-            }}
+            onSaveDmNotes={(dmNotes) => void saveDmNotes(dmNotes)}
             onGeneratePortrait={async (entityType, entityId) => {
               const key = `${entityType}-${entityId}`;
               setGeneratingPortraitKey(key);
@@ -2508,13 +2629,7 @@ export function App() {
               await fetch(`/api/threads/${threadId}`, { method: 'DELETE' });
               void fetchSnapshot(session.campaignId, session.role, session.characterId);
             }}
-            onAudioOverride={(patch) => {
-              soundEngine.unlock();
-              socketRef.current?.emit('audio:dm_override', {
-                campaignId: session.campaignId,
-                ...patch,
-              });
-            }}
+            onAudioOverride={handleAudioOverride}
             onAcceptAudioSuggestion={() => {
               if (!audioSuggestion) return;
               socketRef.current?.emit('audio:dm_override', {
@@ -2775,40 +2890,9 @@ export function App() {
                 await fetch(`/api/rails/${id}`, { method: 'DELETE' });
                 void fetchSnapshot(session.campaignId, session.role, session.characterId);
               }}
-              onRefreshWhispers={async () => {
-                setLoadingWhispers(true);
-                try {
-                  const res = await fetch(`/api/campaigns/${session.campaignId}/director/whispers`, {
-                    method: 'POST',
-                  });
-                  if (res.ok) {
-                    const data = (await res.json()) as { cards: WhisperCard[] };
-                    setWhispers(data.cards);
-                  }
-                } finally {
-                  setLoadingWhispers(false);
-                }
-              }}
-              onPlayWhisper={(card) => {
-                socketRef.current?.emit('director:play_whisper', {
-                  campaignId: session.campaignId,
-                  title: card.title,
-                  description: card.description,
-                  sfx: card.suggestedSfx,
-                });
-                setWhispers((prev) => prev.filter((w) => w.id !== card.id));
-              }}
-              onTriggerBlindDrop={async () => {
-                setLoadingBlindDrop(true);
-                soundEngine.unlock();
-                try {
-                  await fetch(`/api/campaigns/${session.campaignId}/director/blind-drop`, {
-                    method: 'POST',
-                  });
-                } finally {
-                  setLoadingBlindDrop(false);
-                }
-              }}
+              onRefreshWhispers={() => void refreshWhisperCards()}
+              onPlayWhisper={playWhisperCard}
+              onTriggerBlindDrop={() => void triggerBlindDrop()}
               onResolveProposal={async (id, action, summary) => {
                 await fetch(`/api/proposals/${id}/resolve`, {
                   method: 'POST',

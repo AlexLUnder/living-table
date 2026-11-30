@@ -17,6 +17,7 @@ import entityEditor from './entityEditor';
 import prepStudio from './prepStudio';
 import aiSettings from './aiSettings';
 import characterCreator from './characterCreator';
+import remote from './remote';
 
 const it = {
   common,
@@ -37,6 +38,7 @@ const it = {
   prepStudio,
   aiSettings,
   characterCreator,
+  remote,
 } as const;
 
 export type ItDictionary = typeof it;
