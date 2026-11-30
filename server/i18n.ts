@@ -267,9 +267,15 @@ const it = {
     'Il documento contiene troppo testo (limite: {limit} MB di testo). Dividilo in file più piccoli.',
   'err.documentUnreadable': 'Impossibile leggere questo PDF: potrebbe essere danneggiato o protetto da password.',
   'err.documentBusy':
-    'È già in corso il caricamento di un altro documento per questa campagna. Riprova quando ha finito.',
+    "È già in corso l'elaborazione di un altro documento (anche di un'altra campagna). Riprova quando ha finito.",
   'err.documentQuota':
     'Lo spazio per i documenti di questa campagna è esaurito (limite: {limit} MB). Elimina un documento che non ti serve più e riprova.',
+  'err.documentTooHeavy':
+    'Elaborare questo documento richiede troppa memoria (limite: {limit} MB) ed è stato interrotto. Prova a dividerlo in file più piccoli o a esportarlo di nuovo come PDF più semplice.',
+  'err.documentTimeout':
+    "L'elaborazione di questo documento ha richiesto troppo tempo (limite: {seconds} secondi) ed è stata interrotta. Prova a dividerlo in file più piccoli.",
+  'err.uploadsQuota':
+    'Lo spazio per i file caricati è esaurito (limite: {limit} MB tra mappe, audio e immagini estratte dai PDF). Elimina qualche file che non ti serve più e riprova.',
   'err.imageUnsupported': 'Sono accettate solo immagini PNG, JPEG e WebP.',
   'err.audioUnsupported': 'Sono accettati solo file audio MP3, OGG, WAV, WebM e M4A.',
   'err.sttAudioUnsupported': 'Formato della registrazione audio non supportato.',
@@ -582,7 +588,14 @@ const en: Record<I18nKey, string> = {
   'err.documentTextTooLarge':
     'This document has too much text (limit: {limit} MB of text). Split it into smaller files.',
   'err.documentUnreadable': "Couldn't read this PDF. It may be damaged or password-protected.",
-  'err.documentBusy': 'Another document is still being processed for this campaign. Try again once it has finished.',
+  'err.documentBusy':
+    'Another document is still being processed (possibly for another campaign). Try again once it has finished.',
+  'err.documentTooHeavy':
+    'Processing this document needed too much memory (limit: {limit} MB), so it was stopped. Try splitting it into smaller files or re-exporting it as a simpler PDF.',
+  'err.documentTimeout':
+    'Processing this document took too long (limit: {seconds} seconds), so it was stopped. Try splitting it into smaller files.',
+  'err.uploadsQuota':
+    'Storage for uploaded files is full (limit: {limit} MB across maps, audio and images taken from PDFs). Remove some files you no longer need and try again.',
   'err.documentQuota':
     "This campaign's document storage is full (limit: {limit} MB). Delete a document you no longer need and try again.",
   'err.imageUnsupported': 'Only PNG, JPEG and WebP images are accepted.',

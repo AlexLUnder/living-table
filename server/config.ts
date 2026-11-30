@@ -14,6 +14,13 @@ export function envMegabytes(raw: string | undefined, defaultMb: number): number
   return Math.floor(mb * 1024 * 1024);
 }
 
+/** Secondi (anche decimali) da una variabile d'ambiente, in millisecondi; vuoto o non valido = predefinito. */
+export function envSecondsMs(raw: string | undefined, defaultSeconds: number): number {
+  const n = Number((raw ?? '').trim());
+  const seconds = (raw ?? '').trim() !== '' && Number.isFinite(n) && n > 0 ? n : defaultSeconds;
+  return Math.floor(seconds * 1000);
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   // Indirizzo di ascolto (vuoto = tutte le interfacce, come prima).
@@ -72,6 +79,11 @@ export const config = {
   maxImageBytes: envMegabytes(process.env.MAX_IMAGE_MB, 20),
   maxAudioBytes: envMegabytes(process.env.MAX_AUDIO_MB, 30),
   maxSttBytes: envMegabytes(process.env.MAX_STT_MB, 15),
+  // Totale dei file caricati (mappe, immagini estratte dai PDF, libreria audio) (B3).
+  maxUploadsTotalBytes: envMegabytes(process.env.MAX_UPLOADS_TOTAL_MB, 2000),
+  // Analisi dei documenti nel processo figlio (M1): tempo massimo e memoria residente massima.
+  docParseTimeoutMs: envSecondsMs(process.env.PDF_PARSE_TIMEOUT_S, 60),
+  docParseMaxRssBytes: envMegabytes(process.env.PDF_PARSE_MAX_MB, 512),
 
   // AI Mode & Cloud BYOK (OpenAI-compatible defaults, optional)
   aiMode: (process.env.AI_MODE ?? 'local') as 'local' | 'cloud' | 'hybrid' | 'none',

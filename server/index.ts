@@ -186,7 +186,13 @@ import {
   tvOverlaySetSchema,
   voiceSpeakingSchema,
 } from './socketSchemas.js';
-import { DocumentError, parseDocumentFromDisk, splitIntoChunks } from './prep/docParser.js';
+import { splitIntoChunks } from './prep/docParser.js';
+import {
+  moveStagedImages,
+  parseDocumentInChild,
+  removeStagingDir,
+  stagedImagesBytes,
+} from './prep/docParseRunner.js';
 import { transcribeAudioBuffer } from './stt/whisperClient.js';
 import { synthesizeSpeech } from './tts/ttsClient.js';
 import {
@@ -207,6 +213,7 @@ import type {
   AudioSfx,
   Campaign,
   CampaignSnapshot,
+  ExtractedDocImage,
   InPersonMicMode,
   Language,
   PrepAutoProgress,
@@ -611,18 +618,80 @@ const docUpload = withUploadLimit(
   }).single('file')
 );
 
-/** Campagne con un caricamento documento in corso: al massimo uno per campagna (A4). */
-const documentIngestInProgress = new Set<number>();
+/**
+ * Caricamento di un file documento in corso: uno solo per tutto il server, qualunque sia la campagna
+ * (M1). Il gestore libera il blocco quando l'analisi nel processo figlio e le scritture nel database
+ * sono finite (o il figlio è stato ucciso), non quando si chiude la risposta. Se il gestore non parte
+ * (413 di multer, connessione chiusa durante l'invio) il blocco si libera alla chiusura della risposta.
+ * Il testo incollato (JSON) non avvia analisi e non prende il blocco. Nessuna coda: subito 409.
+ */
+let documentIngestHolder: object | null = null;
+
+function releaseDocumentIngest(token: object | undefined): void {
+  if (token && documentIngestHolder === token) documentIngestHolder = null;
+}
 
 function documentIngestLock(req: express.Request, res: express.Response, next: express.NextFunction): void {
-  const campaignId = Number(req.params.id);
-  if (documentIngestInProgress.has(campaignId)) {
+  if (!req.is('multipart/form-data')) {
+    next();
+    return;
+  }
+  if (documentIngestHolder) {
     res.status(409).json({ error: ht(req, 'err.documentBusy'), code: 'document_busy' });
     return;
   }
-  documentIngestInProgress.add(campaignId);
-  res.on('close', () => documentIngestInProgress.delete(campaignId));
+  const token = {};
+  documentIngestHolder = token;
+  res.locals.documentIngestToken = token;
+  res.on('close', () => {
+    if (!res.locals.documentIngestOwned) releaseDocumentIngest(token);
+  });
   next();
+}
+
+/** Byte di tutti i file sotto una cartella (ricorsivo); 0 se non esiste. */
+function directoryBytes(dir: string, filter: (name: string) => boolean = () => true): number {
+  let total = 0;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      total += directoryBytes(full, filter);
+    } else if (entry.isFile() && filter(entry.name)) {
+      try {
+        total += fs.statSync(full).size;
+      } catch {
+        // file appena rimosso
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Spazio occupato dai file caricati (B3): in /generated solo mappe caricate (map_upload_) e immagini
+ * estratte dai PDF (pdf_), riconoscibili dal prefisso; la cartella audio per intero, perché i file della
+ * libreria hanno il nome dello slot e non si distinguono da quelli copiati a mano.
+ */
+function uploadedMediaBytes(): number {
+  return (
+    directoryBytes(config.generatedDir, (name) => name.startsWith('map_upload_') || name.startsWith('pdf_')) +
+    directoryBytes(config.audioDir)
+  );
+}
+
+function uploadsQuotaExceeded(req: express.Request, res: express.Response, addBytes: number, freedBytes = 0): boolean {
+  if (uploadedMediaBytes() - freedBytes + addBytes <= config.maxUploadsTotalBytes) return false;
+  res.status(413).json({
+    error: ht(req, 'err.uploadsQuota', { limit: limitMb(config.maxUploadsTotalBytes) }),
+    code: 'uploads_quota',
+  });
+  return true;
 }
 
 /**
@@ -1066,6 +1135,16 @@ app.post('/api/audio/upload', audioUpload, (req, res) => {
   const dir = path.join(config.audioDir, category);
   fs.mkdirSync(dir, { recursive: true });
   const ext = detected.ext;
+  const sameSlot = fs.readdirSync(dir).filter((f) => path.basename(f, path.extname(f)) === slot);
+  // Quota totale dei file caricati (B3): il file dello stesso slot viene sostituito, quindi non conta.
+  const freed = sameSlot.reduce((sum, f) => {
+    try {
+      return sum + fs.statSync(path.join(dir, f)).size;
+    } catch {
+      return sum;
+    }
+  }, 0);
+  if (uploadsQuotaExceeded(req, res, req.file.size, freed)) return;
   // Rimuove eventuali vecchi file per lo stesso slot
   for (const existing of fs.readdirSync(dir)) {
     if (path.basename(existing, path.extname(existing)) === slot) {
@@ -1455,6 +1534,7 @@ app.post('/api/locations/:id/map-upload', imageUpload, (req, res) => {
     res.status(404).json({ error: ht(req, 'err.locationNotFound') });
     return;
   }
+  if (uploadsQuotaExceeded(req, res, req.file.size)) return;
   pushUndoSnapshot(existingCampId, ct(existingCampId, 'undo.mapUpload'));
   const ext = detected.ext;
   // Suffisso casuale: il nome non si ricava dal luogo e dall'ora (B4).
@@ -2198,14 +2278,27 @@ app.post('/api/tts/speak', asyncRoute(async (req, res) => {
 app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asyncRoute(async (req, res) => {
   const campaignId = Number(req.params.id);
   const uploadedPath = req.file?.path;
+  const ingestToken = res.locals.documentIngestToken as object | undefined;
+  // Da qui il blocco lo libera solo questo gestore, alla fine (M1).
+  res.locals.documentIngestOwned = true;
+  let stagingDir: string | null = null;
+  let movedImages: string[] = [];
   try {
+    if (ingestToken && documentIngestHolder !== ingestToken) {
+      // Blocco liberato prima dell'avvio del gestore (connessione chiusa): ripreso se libero.
+      if (documentIngestHolder) {
+        res.status(409).json({ error: ht(req, 'err.documentBusy'), code: 'document_busy' });
+        return;
+      }
+      documentIngestHolder = ingestToken;
+    }
     if (!checkMultipartIds(req, res)) return;
     let title = String(req.body?.title ?? '').trim();
     const language = getCampaignLanguage(campaignId);
     let filename = tr(language, 'prep.notesFilename');
     let mimeType = 'text/plain';
     let rawText = '';
-    let extractedImages: Awaited<ReturnType<typeof parseDocumentFromDisk>>['extractedImages'] = [];
+    let extractedImages: ExtractedDocImage[] = [];
     const textTooLarge = () =>
       res.status(413).json({
         error: ht(req, 'err.documentTextTooLarge', { limit: limitMb(config.maxDocumentTextBytes) }),
@@ -2221,26 +2314,49 @@ app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asy
       if (!title) title = path.basename(filename, path.extname(filename));
       // Il tipo lo decide il contenuto (A4); .md resta Markdown solo per l'etichetta salvata.
       const textMimeType = /\.(md|markdown)$/i.test(filename) ? 'text/markdown' : 'text/plain';
-      try {
-        const parsed = await parseDocumentFromDisk(uploadedPath, {
-          maxTextBytes: config.maxDocumentTextBytes,
-          generatedDir: config.generatedDir,
-          textMimeType,
-        });
-        rawText = parsed.text;
-        mimeType = parsed.mimeType;
-        extractedImages = parsed.extractedImages;
-      } catch (err) {
-        if (!(err instanceof DocumentError)) throw err;
-        if (err.code === 'textTooLarge') {
+      // Analisi in un processo figlio con tempo e memoria limitati (M1); la quota del testo si controlla
+      // prima di estrarre le immagini, che restano in una cartella temporanea fino al salvataggio (B3).
+      const docTitle = title;
+      const parsed = await parseDocumentInChild(uploadedPath, {
+        maxTextBytes: config.maxDocumentTextBytes,
+        textMimeType,
+        timeoutMs: config.docParseTimeoutMs,
+        maxRssBytes: config.docParseMaxRssBytes,
+        onText: (text) => {
+          const chunks = splitIntoChunks(text || tr(language, 'prep.scannedPdf'), docTitle);
+          const bytes = chunks.reduce((sum, c) => sum + Buffer.byteLength(c.content, 'utf8'), 0);
+          return getCampaignDocumentBytes(campaignId) + bytes <= config.maxCampaignDocumentsBytes;
+        },
+      });
+      if (!parsed.ok) {
+        if (parsed.code === 'textTooLarge') {
           textTooLarge();
-        } else if (err.code === 'unreadable') {
+        } else if (parsed.code === 'aborted') {
+          res.status(413).json({
+            error: ht(req, 'err.documentQuota', { limit: limitMb(config.maxCampaignDocumentsBytes) }),
+            code: 'document_quota',
+          });
+        } else if (parsed.code === 'tooHeavy') {
+          res.status(413).json({
+            error: ht(req, 'err.documentTooHeavy', { limit: limitMb(config.docParseMaxRssBytes) }),
+            code: 'document_too_heavy',
+          });
+        } else if (parsed.code === 'timeout') {
+          res.status(422).json({
+            error: ht(req, 'err.documentTimeout', { seconds: String(Math.round(config.docParseTimeoutMs / 100) / 10) }),
+            code: 'document_timeout',
+          });
+        } else if (parsed.code === 'unreadable') {
           res.status(422).json({ error: ht(req, 'err.documentUnreadable'), code: 'document_unreadable' });
         } else {
           res.status(415).json({ error: ht(req, 'err.documentUnsupported'), code: 'unsupported_type' });
         }
         return;
       }
+      stagingDir = parsed.stagingDir;
+      rawText = parsed.text;
+      mimeType = parsed.mimeType;
+      extractedImages = parsed.images;
       if (!rawText && extractedImages.length > 0) {
         rawText = tr(language, 'prep.scannedPdf');
       }
@@ -2270,11 +2386,18 @@ app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asy
       });
       return;
     }
+    if (stagingDir && extractedImages.length > 0) {
+      // Quota totale dei file caricati (B3), poi le immagini passano in /generated.
+      if (uploadsQuotaExceeded(req, res, stagedImagesBytes(stagingDir, extractedImages))) return;
+      movedImages = extractedImages.map((img) => path.join(config.generatedDir, path.basename(img.url)));
+      moveStagedImages(stagingDir, extractedImages, config.generatedDir);
+    }
     const created = createSourceDocument(
       campaignId,
       { title, filename, mimeType, charCount: rawText.length, extractedImages },
       parsedChunks
     );
+    movedImages = [];
 
     // Calcola embeddings dei primi 25 chunk in background per il Sourcebook RAG
     void (async () => {
@@ -2299,6 +2422,9 @@ app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asy
     console.error('[PrepUpload] Errore caricamento documento:', err);
     if (!res.headersSent) res.status(500).json({ error: ht(req, 'err.documentIngest') });
   } finally {
+    // Immagini spostate ma documento non salvato: niente file orfani (B3).
+    for (const file of movedImages) fs.rmSync(file, { force: true });
+    removeStagingDir(stagingDir);
     if (uploadedPath) {
       try {
         fs.rmSync(uploadedPath, { force: true });
@@ -2306,6 +2432,7 @@ app.post('/api/campaigns/:id/prep/documents', documentIngestLock, docUpload, asy
         console.warn('[PrepUpload] File temporaneo non rimosso:', rmErr);
       }
     }
+    releaseDocumentIngest(ingestToken);
   }
 }));
 

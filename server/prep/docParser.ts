@@ -149,10 +149,18 @@ async function extractPdfPagesCapped(pdf: PdfProxy, maxTextBytes: number): Promi
 /**
  * Documento caricato su disco: il tipo lo decide il contenuto (intestazione PDF, oppure testo UTF-8
  * senza byte nulli), non il nome né il tipo dichiarato. Il testo estratto non supera maxTextBytes.
+ * Va eseguito solo nel processo figlio (docParseWorker), mai nel server (M1).
+ * beforeImages: chiamato con il testo di un PDF prima di estrarne le immagini; false = niente immagini
+ * (il server controlla prima la quota, B3).
  */
 export async function parseDocumentFromDisk(
   filePath: string,
-  opts: { maxTextBytes: number; generatedDir: string; textMimeType: string }
+  opts: {
+    maxTextBytes: number;
+    generatedDir: string;
+    textMimeType: string;
+    beforeImages?: (text: string) => Promise<boolean>;
+  }
 ): Promise<{ mimeType: string; text: string; extractedImages: ExtractedDocImage[] }> {
   const size = fs.statSync(filePath).size;
   const head = readHead(filePath, 1024);
@@ -173,6 +181,9 @@ export async function parseDocumentFromDisk(
       }
       const text = pages.join('\n\n').replace(/\r\n/g, '\n').trim();
       let extractedImages: ExtractedDocImage[] = [];
+      if (opts.beforeImages && !(await opts.beforeImages(text))) {
+        return { mimeType: 'application/pdf', text, extractedImages };
+      }
       try {
         extractedImages = await extractPdfImagesFromProxy(pdf, opts.generatedDir, pages);
       } catch (imgErr) {
