@@ -364,6 +364,8 @@ ensureColumn('campaigns', 'language', "TEXT NOT NULL DEFAULT 'it'");
 ensureColumn('campaigns', 'join_code', "TEXT NOT NULL DEFAULT ''");
 // Epoca delle sessioni giocatore/TV: «fai uscire tutti» la incrementa e le sessioni più vecchie decadono.
 ensureColumn('campaigns', 'session_epoch', 'INTEGER NOT NULL DEFAULT 0');
+// «Aperta in casa»: giocatori e TV dalla rete di casa (TRUSTED_LAN_CIDRS) entrano senza codice. Spenta di default.
+ensureColumn('campaigns', 'lan_join', 'INTEGER NOT NULL DEFAULT 0');
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -967,6 +969,19 @@ export function getCampaignSessionEpoch(campaignId: number): number | null {
 export function bumpCampaignSessionEpoch(campaignId: number): number | null {
   const res = db.prepare('UPDATE campaigns SET session_epoch = session_epoch + 1 WHERE id = ?').run(campaignId);
   return res.changes > 0 ? getCampaignSessionEpoch(campaignId) : null;
+}
+
+/** True se il DM ha aperto la campagna agli ingressi senza codice dalla rete di casa. */
+export function getCampaignLanJoin(campaignId: number): boolean {
+  if (!Number.isInteger(campaignId) || campaignId <= 0) return false;
+  const row = db.prepare('SELECT lan_join FROM campaigns WHERE id = ?').get(campaignId) as Row | undefined;
+  return Boolean(row && Number(row.lan_join) === 1);
+}
+
+/** Accende o spegne l'ingresso senza codice dalla rete di casa. Ritorna false se la campagna non esiste. */
+export function setCampaignLanJoin(campaignId: number, enabled: boolean): boolean {
+  const res = db.prepare('UPDATE campaigns SET lan_join = ? WHERE id = ?').run(enabled ? 1 : 0, campaignId);
+  return res.changes > 0;
 }
 
 export interface LobbyCharacter {

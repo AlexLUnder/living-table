@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import cors from 'cors';
@@ -55,10 +56,28 @@ import {
   type RouteMatch,
 } from './authz.js';
 import { withRandomSuffix } from './fileNames.js';
-import { EXIT_CONFIG, loopbackHostsAllowed, parseTrustProxy } from './netConfig.js';
+import {
+  EXIT_CONFIG,
+  TEST_LAN_PEER_ENV,
+  cidrOverlapsDockerRange,
+  isTrustedLanPeer,
+  lanHostAllowed,
+  lanHostnameAllowlist,
+  loopbackHostsAllowed,
+  normalizePeerAddress,
+  parseInviteBaseUrls,
+  parseLanExcludeIps,
+  parseListenHosts,
+  parseTrustProxy,
+  parseTrustedLanCidrs,
+  testLanAliasFromEnv,
+  type InviteBaseUrl,
+} from './netConfig.js';
+import { TokenBucketLimiter } from './rateLimit.js';
 import {
   SESSION_COOKIE,
   clearSessionCookieHeader,
+  configFingerprint,
   dmPinFingerprint,
   loadSessionSecret,
   newSessionPayload,
@@ -115,6 +134,7 @@ import {
   getCampaignMonster,
   getCampaignDocumentBytes,
   getCampaignJoinCode,
+  getCampaignLanJoin,
   getCampaignSessionEpoch,
   getCampaignSnapshot,
   getCharacterBrief,
@@ -135,6 +155,7 @@ import {
   revealCampaignItem,
   seedDefaultCampaignIfEmpty,
   setActiveLocation,
+  setCampaignLanJoin,
   setCampaignItemImage,
   setCampaignMonsterImage,
   setCharacterFullBody,
@@ -252,6 +273,61 @@ if (!trustProxyParsed.ok) {
 }
 const trustProxy = trustProxyParsed.value;
 
+/** Errore di configurazione di rete: messaggio chiaro e uscita 78 (EX_CONFIG). */
+function exitConfig(message: string): never {
+  console.error(`[Living Table] ${message}`);
+  process.exit(EXIT_CONFIG);
+}
+
+// Rete di casa (ingresso senza codice per giocatori e TV): solo intervalli privati IPv4 scritti a mano.
+const lanCidrsParsed = parseTrustedLanCidrs(config.trustedLanCidrs);
+if (!lanCidrsParsed.ok) {
+  exitConfig(
+    `${lanCidrsParsed.error}. TRUSTED_LAN_CIDRS accepts only private IPv4 home-network ranges (RFC 1918) with a ` +
+      'prefix of /16 or narrower, e.g. TRUSTED_LAN_CIDRS=192.168.1.0/24. Leave it empty to require the join code everywhere.'
+  );
+}
+const trustedLanCidrs = lanCidrsParsed.value;
+const lanExcludeParsed = parseLanExcludeIps(config.lanExcludeIps);
+if (!lanExcludeParsed.ok) exitConfig(`${lanExcludeParsed.error}. Use a comma-separated list of IPv4 addresses (e.g. your router).`);
+const lanExcludeIps = lanExcludeParsed.value;
+// HOST: uno o più indirizzi; con la rete di casa attiva servono IP espliciti (mai 0.0.0.0 o ::).
+const listenHostsParsed = parseListenHosts(config.host, trustedLanCidrs.length > 0);
+if (!listenHostsParsed.ok) exitConfig(listenHostsParsed.error);
+const listenHosts = listenHostsParsed.value;
+// Indirizzi proposti nei QR code d'invito.
+const inviteUrlsParsed = parseInviteBaseUrls(config.inviteBaseUrls);
+if (!inviteUrlsParsed.ok) {
+  exitConfig(`${inviteUrlsParsed.error}. Example: INVITE_BASE_URLS=https://table.your-tailnet.ts.net,http://192.168.1.20:3001`);
+}
+const inviteBaseUrls: InviteBaseUrl[] = inviteUrlsParsed.value;
+// SOLO TEST: alias loopback trattato come rete di casa (ignorato fuori da NODE_ENV=test e dalla build di produzione).
+const testLanAlias = (() => {
+  const { alias, ignoredReason } = testLanAliasFromEnv(process.env, import.meta.url.endsWith('.ts'));
+  if (ignoredReason) console.warn(`[Living Table] ${TEST_LAN_PEER_ENV} ignored: ${ignoredReason}.`);
+  if (alias) {
+    console.warn(
+      `[Living Table] !!! TEST MODE: ${TEST_LAN_PEER_ENV}=${alias} treats this loopback address as the home network. ` +
+        'Never use this outside the automated tests. !!!'
+    );
+  }
+  return alias;
+})();
+if (trustedLanCidrs.length > 0) {
+  console.warn(
+    `[Living Table] Home-network join enabled for ${trustedLanCidrs.map((c) => c.text).join(', ')}` +
+      (lanExcludeIps.length ? ` (excluded: ${lanExcludeIps.join(', ')})` : '') +
+      ': players and the TV can join campaigns the DM opened to the home network without a code. ' +
+      'Make sure no port forwarding or UPnP exposes this port, and keep guests on a separate network.'
+  );
+  if (trustedLanCidrs.some(cidrOverlapsDockerRange)) {
+    console.warn(
+      '[Living Table] TRUSTED_LAN_CIDRS includes a 172.16.0.0/12 range: make sure it is your real home network ' +
+        'and not a Docker bridge network (with Docker, use network_mode: host).'
+    );
+  }
+}
+
 // SESSION_SECRET impostata a mano: almeno 32 caratteri, altrimenti avvio rifiutato (B6).
 const secretError = sessionSecretError(config.sessionSecret);
 if (secretError) {
@@ -268,6 +344,15 @@ ensureJoinCodes();
 const sessionSecret = loadSessionSecret(config.sessionSecret, config.dbPath);
 /** Impronta del DM_PIN in vigore: le sessioni DM firmate con un altro PIN non valgono più (B3). */
 const currentDmPinFp = dmPinFingerprint(sessionSecret, config.dmPin);
+/**
+ * Impronta della configurazione «rete di casa» (TRUSTED_LAN_CIDRS + LAN_EXCLUDE_IPS) in vigore: le
+ * sessioni `lan` firmate con un'altra configurazione non valgono più.
+ */
+const currentLanFp = configFingerprint(
+  sessionSecret,
+  'lan',
+  `${trustedLanCidrs.map((c) => c.text).sort().join(',')}|${[...lanExcludeIps].sort().join(',')}`
+);
 
 type I18nVars = Record<string, string | number>;
 
@@ -303,6 +388,31 @@ function peerIsTrustedProxy(remoteAddress: string | undefined): boolean {
   if (!trustProxy || !remoteAddress) return false;
   const fn = app.get('trust proxy fn') as ((addr: string, i: number) => boolean) | undefined;
   return typeof fn === 'function' && fn(remoteAddress, 0);
+}
+
+/** Nomi host ammessi nell'intestazione Host per l'ingresso senza codice (vedi lanHostnameAllowlist). */
+const lanHostnames = lanHostnameAllowlist(
+  config.allowedHosts,
+  listenHosts,
+  inviteBaseUrls.map((u) => u.hostname)
+);
+
+/**
+ * True se la richiesta (HTTP o handshake socket) arriva direttamente dalla rete di casa: peer TCP reale
+ * (mai req.ip) dentro TRUSTED_LAN_CIDRS, senza intestazioni di inoltro, non loopback, non un proxy di
+ * TRUST_PROXY, non in LAN_EXCLUDE_IPS, con Host ammesso e Origin (se c'è) coerente con Host.
+ */
+function lanRequestTrusted(headers: http.IncomingHttpHeaders, remoteAddress: string | undefined): boolean {
+  if (trustedLanCidrs.length === 0) return false;
+  const peerOk = isTrustedLanPeer({
+    remoteAddress,
+    headers,
+    cidrs: trustedLanCidrs,
+    excludeIps: lanExcludeIps,
+    isTrustedProxy: peerIsTrustedProxy,
+    testAlias: testLanAlias,
+  });
+  return peerOk && lanHostAllowed(headers.host, headers.origin, lanHostnames);
 }
 
 /** Host della richiesta: Host, più X-Forwarded-Host se la richiesta arriva da un proxy fidato. */
@@ -371,21 +481,35 @@ const sessionCache = new WeakMap<express.Request, SessionPayload | null>();
  * solo se la sua epoca non è più vecchia di quella della campagna (e la campagna esiste ancora).
  */
 function sessionNotRevoked(s: SessionPayload): boolean {
-  if (s.role === 'dm') return s.pinFp === currentDmPinFp;
+  if (s.role === 'dm') return s.kind === undefined && s.pinFp === currentDmPinFp;
   const epoch = getCampaignSessionEpoch(s.campaignId ?? 0);
-  return epoch !== null && (s.epoch ?? 0) >= epoch;
+  if (epoch === null || (s.epoch ?? 0) < epoch) return false;
+  // Sessione «lan»: stessa configurazione di rete della firma e campagna ancora aperta in casa.
+  if (s.kind === 'lan') return s.lanFp === currentLanFp && trustedLanCidrs.length > 0 && getCampaignLanJoin(s.campaignId ?? 0);
+  return true;
 }
 
-/** Verifica un cookie di sessione: firma, forma, scadenza e revoca. */
-function verifySessionCookie(cookieHeader: string | undefined): SessionPayload | null {
+/** Connessione da cui arriva il cookie (richiesta HTTP o handshake del socket). */
+interface RequestOrigin {
+  headers: http.IncomingHttpHeaders;
+  remoteAddress: string | undefined;
+}
+
+/**
+ * Verifica un cookie di sessione: firma, forma, scadenza e revoca. Una sessione `lan` vale solo se
+ * anche questa richiesta arriva direttamente dalla rete di casa (controllo ripetuto a ogni richiesta).
+ */
+function verifySessionCookie(cookieHeader: string | undefined, from: RequestOrigin): SessionPayload | null {
   const s = verifySession(readCookie(cookieHeader, SESSION_COOKIE), sessionSecret);
-  return s && sessionNotRevoked(s) ? s : null;
+  if (!s || !sessionNotRevoked(s)) return null;
+  if (s.kind === 'lan' && !lanRequestTrusted(from.headers, from.remoteAddress)) return null;
+  return s;
 }
 
 /** Sessione valida della richiesta (cookie lt_session firmato, non scaduto e non revocato), altrimenti null. */
 function getSession(req: express.Request): SessionPayload | null {
   if (sessionCache.has(req)) return sessionCache.get(req) ?? null;
-  const s = verifySessionCookie(req.headers.cookie);
+  const s = verifySessionCookie(req.headers.cookie, { headers: req.headers, remoteAddress: req.socket.remoteAddress });
   sessionCache.set(req, s);
   return s;
 }
@@ -394,9 +518,14 @@ function getSession(req: express.Request): SessionPayload | null {
 function issueSession(req: express.Request, res: express.Response, payload: SessionPayload): void {
   const stamped: SessionPayload =
     payload.role === 'dm'
-      ? { ...payload, pinFp: currentDmPinFp, epoch: undefined }
-      : { ...payload, pinFp: undefined, epoch: getCampaignSessionEpoch(payload.campaignId ?? 0) ?? 0 };
-  for (const k of ['pinFp', 'epoch'] as const) if (stamped[k] === undefined) delete stamped[k];
+      ? { ...payload, pinFp: currentDmPinFp, epoch: undefined, kind: undefined, lanFp: undefined }
+      : {
+          ...payload,
+          pinFp: undefined,
+          epoch: getCampaignSessionEpoch(payload.campaignId ?? 0) ?? 0,
+          ...(payload.kind === 'lan' ? { lanFp: currentLanFp } : { kind: undefined, lanFp: undefined }),
+        };
+  for (const k of ['pinFp', 'epoch', 'kind', 'lanFp'] as const) if (stamped[k] === undefined) delete stamped[k];
   const maxAge = stamped.exp - Math.floor(Date.now() / 1000);
   res.append('Set-Cookie', sessionCookieHeader(signSession(stamped, sessionSecret), maxAge, req.secure));
   sessionCache.set(req, stamped);
@@ -410,6 +539,7 @@ function publicSessionInfo(s: SessionPayload | null) {
     characterId: s.characterId ?? null,
     dmUnlocked: s.dmUnlocked ?? [],
     expiresAt: s.exp,
+    ...(s.kind === 'lan' ? { kind: 'lan' as const } : {}),
   };
 }
 
@@ -917,6 +1047,43 @@ async function buildEntityVisualGenRequest(params: {
   };
 }
 
+// --- Limiti di frequenza per giocatori e TV (costi dei provider cloud) ---
+const portraitLimiter = new TokenBucketLimiter(config.ratePortraitsPerHour, 60 * 60 * 1000);
+const sttLimiter = new TokenBucketLimiter(config.rateSttChunksPer10Min, 10 * 60 * 1000);
+
+/**
+ * Chiavi del limite per una sessione non DM: il posto al tavolo (campagna, ruolo, personaggio), così
+ * rientrare non azzera il conto; per le sessioni `lan` anche l'indirizzo del dispositivo, che sulla
+ * rete di casa è quello reale (senza proxy), così cambiare personaggio non lo azzera.
+ */
+function rateLimitKeys(req: express.Request, session: SessionPayload): string[] {
+  const keys = [`seat:${session.campaignId ?? 0}:${session.role}:${session.characterId ?? 0}`];
+  if (session.kind === 'lan') keys.push(`lan-peer:${normalizePeerAddress(req.socket.remoteAddress)}`);
+  return keys;
+}
+
+/** Consuma un gettone per una sessione non DM; se finiti risponde 429 localizzato. Ritorna false se ha risposto. */
+function passRateLimit(
+  limiter: TokenBucketLimiter,
+  kind: 'portrait' | 'stt',
+  req: express.Request,
+  res: express.Response,
+  session: SessionPayload | null
+): boolean {
+  if (!session || session.role === 'dm') return true;
+  const out = limiter.take(rateLimitKeys(req, session).map((k) => `${kind}:${k}`));
+  if (out.ok) return true;
+  res.setHeader('Retry-After', String(out.retryAfterSec));
+  res.status(429).json({
+    error: ht(req, kind === 'portrait' ? 'err.portraitRateLimited' : 'err.sttRateLimited', {
+      minutes: Math.max(1, Math.ceil(out.retryAfterSec / 60)),
+    }),
+    code: 'rate_limited',
+    retryAfter: out.retryAfterSec,
+  });
+  return false;
+}
+
 // --- Health, AI Runtime Settings & Campaigns ---
 app.get('/api/health', asyncRoute(async (req, res) => {
   const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req));
@@ -996,6 +1163,11 @@ function dmLoginMode(req: express.Request): 'pin' | 'loopback' | 'disabled' {
   return loopbackDmAllowed(req) ? 'loopback' : 'disabled';
 }
 
+/** True se questa richiesta può entrare senza codice nella campagna (rete di casa + campagna aperta in casa). */
+function lanJoinAvailable(req: express.Request, campaignId: number): boolean {
+  return lanRequestTrusted(req.headers, req.socket.remoteAddress) && getCampaignLanJoin(campaignId);
+}
+
 // --- Autenticazione: sessione DM (PIN globale), giocatori e TV (codice di accesso) ---
 app.post('/api/auth/dm', asyncRoute(async (req, res) => {
   const previous = getSession(req);
@@ -1047,19 +1219,26 @@ app.post('/api/auth/join', asyncRoute(async (req, res) => {
     characterId = pc.id;
   }
   // Chi ha già una sessione giocatore/TV di questa campagna può cambiare personaggio o passare alla TV.
+  // Una sessione `lan` resta `lan` (12 ore, solo dalla rete di casa): non diventa mai una sessione piena.
   const current = getSession(req);
   const sameTable = current && current.role !== 'dm' && current.campaignId === campaignId;
+  const code = String(req.body?.joinCode ?? '').trim().toUpperCase();
+  let lan = Boolean(sameTable && current?.kind === 'lan');
   if (!sameTable) {
-    if (!(await passPinLimiter('join', req, res))) return;
-    const code = String(req.body?.joinCode ?? '').trim().toUpperCase();
-    if (!safePinEqual(code, expectedCode)) {
-      recordPinFailure('join', clientIp(req));
-      sendAuthError(req, res, 401, 'err.joinCodeWrong', 'join_code_wrong');
-      return;
+    if (!code && lanJoinAvailable(req, campaignId)) {
+      // Rete di casa, campagna aperta in casa dal DM: ingresso senza codice come sessione `lan`.
+      lan = true;
+    } else {
+      if (!(await passPinLimiter('join', req, res))) return;
+      if (!safePinEqual(code, expectedCode)) {
+        recordPinFailure('join', clientIp(req));
+        sendAuthError(req, res, 401, 'err.joinCodeWrong', 'join_code_wrong');
+        return;
+      }
+      recordPinSuccess('join', clientIp(req));
     }
-    recordPinSuccess('join', clientIp(req));
   }
-  const payload = newSessionPayload(role, { campaignId, characterId });
+  const payload = newSessionPayload(role, { campaignId, characterId, ...(lan ? { lanFp: currentLanFp } : {}) });
   issueSession(req, res, payload);
   res.json({ ok: true, session: publicSessionInfo(payload) });
 }));
@@ -1109,11 +1288,20 @@ app.post('/api/ai/settings/test', asyncRoute(async (req, res) => {
   res.json(result);
 }));
 
-app.get('/api/campaigns', (_req, res) => {
+/**
+ * Elenco della Lobby per questa richiesta. `lanJoin` dice solo se QUESTA richiesta può entrare senza
+ * codice (rete di casa + campagna aperta in casa): mai gli intervalli configurati.
+ */
+function lobbyCampaignsFor(req: express.Request) {
+  const trusted = lanRequestTrusted(req.headers, req.socket.remoteAddress);
+  return listLobbyCampaigns().map((c) => ({ ...c, lanJoin: trusted && getCampaignLanJoin(c.id) }));
+}
+
+app.get('/api/campaigns', (req, res) => {
   // Elenco pubblico per la Lobby: niente segreti, niente codici di accesso. aiCloudHosts: gli stessi nomi
   // della parte non riservata di /api/ai/settings (provider noti o `custom`, mai un nome host
   // personalizzato), per l'avviso ai giocatori prima di entrare (A8, B1).
-  res.json({ campaigns: listLobbyCampaigns(), aiCloudHosts: getAiCloudProviderNames() });
+  res.json({ campaigns: lobbyCampaignsFor(req), aiCloudHosts: getAiCloudProviderNames() });
 });
 
 app.post('/api/campaigns', (req, res) => {
@@ -1178,7 +1366,8 @@ app.delete('/api/campaigns/:id', (req, res) => {
     return;
   }
   autoProgressByCampaign.delete(id);
-  res.json({ ok: true, campaigns: listLobbyCampaigns() });
+  tvInviteByCampaign.delete(id);
+  res.json({ ok: true, campaigns: lobbyCampaignsFor(req) });
 });
 
 // --- Audio Library & Upload ---
@@ -1403,7 +1592,136 @@ app.post('/api/campaigns/:id/join-code/regenerate', (req, res) => {
   }
   // Le sessioni già aperte restano valide: cambia solo il codice per i nuovi ingressi.
   io.to(`campaign:${campaignId}:dm`).emit('state:invalidate', { campaignId });
+  // QR d'invito sulla TV: mostra subito il link con il codice nuovo.
+  const shown = tvInviteByCampaign.get(campaignId);
+  if (shown) {
+    const invite = { ...shown, url: buildInviteUrl(shown.baseUrl, campaignId, joinCode) };
+    tvInviteByCampaign.set(campaignId, invite);
+    emitTvInvite(campaignId);
+  }
   res.json({ joinCode });
+});
+
+// --- Inviti: QR code del link d'invito, proiezione sulla TV, ingresso senza codice dalla rete di casa ---
+
+/** QR d'invito mostrato sulla TV (solo in memoria, come gli overlay). */
+interface TvInvite {
+  baseUrl: string;
+  url: string;
+  title: string;
+}
+const tvInviteByCampaign = new Map<number, TvInvite>();
+
+/** Link d'invito per i giocatori (stesso formato del pannello «Accesso al tavolo»). */
+function buildInviteUrl(baseUrl: string, campaignId: number, joinCode: string): string {
+  return `${baseUrl}/?campaign=${campaignId}&code=${encodeURIComponent(joinCode)}`;
+}
+
+/** Il QR d'invito va solo alla stanza TV della campagna (non ai giocatori). */
+function emitTvInvite(campaignId: number): void {
+  const invite = tvInviteByCampaign.get(campaignId);
+  io.to(`campaign:${campaignId}:tv`).emit('tv:invite_qr', {
+    invite: invite ? { url: invite.url, title: invite.title } : null,
+  });
+}
+
+/**
+ * Indirizzo di base scelto dal DM per il QR: uno di INVITE_BASE_URLS, oppure l'origine che il DM sta
+ * usando (stesso host e porta della richiesta). Null se non ammesso: la TV non mostra mai un URL qualsiasi.
+ */
+function acceptedInviteBase(req: express.Request, raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 300) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+  if (url.pathname !== '/' || url.search || url.hash) return null;
+  const origin = url.origin;
+  if (inviteBaseUrls.some((u) => u.url === origin)) return origin;
+  const hosts = requestHosts(req.headers, req.socket.remoteAddress).map((h) => h.trim().toLowerCase());
+  return hosts.includes(url.host.toLowerCase()) ? origin : null;
+}
+
+// Dati d'invito per il pannello del DM (solo DM: contiene il codice di accesso).
+app.get('/api/campaigns/:id/invite', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const joinCode = getCampaignJoinCode(campaignId);
+  if (!joinCode) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  res.json({
+    joinCode,
+    baseUrls: inviteBaseUrls.map((u) => ({ url: u.url, kind: u.kind })),
+    lan: { configured: trustedLanCidrs.length > 0, enabled: getCampaignLanJoin(campaignId) },
+    tvInvite: tvInviteByCampaign.has(campaignId),
+  });
+});
+
+// Mostra o nasconde sulla TV il QR code del link d'invito dei giocatori.
+app.post('/api/campaigns/:id/tv/invite-qr', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const camp = getCampaign(campaignId);
+  const joinCode = getCampaignJoinCode(campaignId);
+  if (!camp || !joinCode) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  if (req.body?.show !== true) {
+    tvInviteByCampaign.delete(campaignId);
+    emitTvInvite(campaignId);
+    res.json({ ok: true, tvInvite: false });
+    return;
+  }
+  const baseUrl = acceptedInviteBase(req, req.body?.baseUrl);
+  if (!baseUrl) {
+    res.status(400).json({ error: ht(req, 'err.inviteBaseNotAllowed'), code: 'invite_base_not_allowed' });
+    return;
+  }
+  tvInviteByCampaign.set(campaignId, {
+    baseUrl,
+    url: buildInviteUrl(baseUrl, campaignId, joinCode),
+    title: camp.title.slice(0, 120),
+  });
+  emitTvInvite(campaignId);
+  res.json({ ok: true, tvInvite: true });
+});
+
+/** Chiude i socket delle sessioni `lan` della campagna (opzione spenta dal DM). */
+function disconnectLanSockets(campaignId: number): number {
+  let closed = 0;
+  for (const s of io.of('/').sockets.values()) {
+    const sess = s.data.session as SessionPayload | undefined;
+    if (!sess || sess.kind !== 'lan' || sess.campaignId !== campaignId) continue;
+    s.emit('auth:error', { code: 'session_revoked' });
+    s.disconnect(true);
+    closed += 1;
+  }
+  return closed;
+}
+
+// «Aperta in casa»: ingresso senza codice dalla rete di casa (spento di default). Spegnerla chiude subito
+// le sessioni `lan` della campagna (vengono controllate a ogni richiesta).
+app.put('/api/campaigns/:id/lan-join', (req, res) => {
+  const campaignId = Number(req.params.id);
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== 'boolean') {
+    res.status(400).json({ error: ht(req, 'err.badRequest') });
+    return;
+  }
+  if (enabled && trustedLanCidrs.length === 0) {
+    res.status(400).json({ error: ht(req, 'err.lanNotConfigured'), code: 'lan_not_configured' });
+    return;
+  }
+  if (!setCampaignLanJoin(campaignId, enabled)) {
+    res.status(404).json({ error: ht(req, 'err.campaignNotFound') });
+    return;
+  }
+  const disconnected = enabled ? 0 : disconnectLanSockets(campaignId);
+  res.json({ ok: true, enabled, disconnected });
 });
 
 app.get('/api/campaigns/:id/export', (req, res) => {
@@ -1683,6 +2001,7 @@ app.post('/api/campaigns/:id/visuals/entity', asyncRoute(async (req, res) => {
     sendAuthError(req, res, 403, 'err.notYourCharacter', 'not_your_character');
     return;
   }
+  if (!passRateLimit(portraitLimiter, 'portrait', req, res, session)) return;
 
   const built = await buildEntityVisualGenRequest({
     campaignId,
@@ -3604,6 +3923,7 @@ app.post('/api/stt/transcribe', sttUpload, asyncRoute(async (req, res) => {
     res.status(415).json({ error: ht(req, 'err.sttAudioUnsupported'), code: 'unsupported_type' });
     return;
   }
+  if (!passRateLimit(sttLimiter, 'stt', req, res, session)) return;
 
   const camp = getCampaign(campaignId);
   if (camp?.sessionMode === 'in_person') {
@@ -3729,7 +4049,11 @@ const presenceByCampaign = new Map<number, Map<string, { displayName: string; ro
 
 // Connessione socket solo con un cookie di sessione valido nel handshake.
 io.use((socket, next) => {
-  const session = verifySessionCookie(socket.request.headers.cookie);
+  // Le sessioni `lan` valgono solo se anche questa connessione arriva direttamente dalla rete di casa.
+  const session = verifySessionCookie(socket.request.headers.cookie, {
+    headers: socket.request.headers,
+    remoteAddress: socket.request.socket.remoteAddress,
+  });
   if (!session) {
     next(new Error('unauthorized'));
     return;
@@ -3852,6 +4176,8 @@ io.on('connection', (socket) => {
       if (activeOverlay) {
         socket.emit('tv:overlay', { overlay: activeOverlay });
       }
+      const invite = role === 'tv' ? tvInviteByCampaign.get(campaignId) : undefined;
+      if (invite) socket.emit('tv:invite_qr', { invite: { url: invite.url, title: invite.title } });
     }
   );
 
@@ -4170,15 +4496,30 @@ io.on('connection', (socket) => {
   }
 }
 
+function describeListenAddress(addr: string | net.AddressInfo | null): string {
+  return addr && typeof addr === 'object'
+    ? addr.address === '::' || addr.address === '0.0.0.0'
+      ? `http://${addr.family === 'IPv6' ? '[::]' : '0.0.0.0'}:${addr.port} (tutte le interfacce)`
+      : `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`
+    : `porta ${config.port}`;
+}
 const onListening = () => {
-  const addr = server.address();
-  const shown =
-    addr && typeof addr === 'object'
-      ? addr.address === '::' || addr.address === '0.0.0.0'
-        ? `http://${addr.family === 'IPv6' ? '[::]' : '0.0.0.0'}:${addr.port} (tutte le interfacce)`
-        : `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`
-      : `porta ${config.port}`;
-  console.log(`[Living Table] Server in ascolto su ${shown}`);
+  console.log(`[Living Table] Server in ascolto su ${describeListenAddress(server.address())}`);
 };
-if (config.host) server.listen(config.port, config.host, onListening);
+const [primaryHost, ...extraHosts] = listenHosts;
+if (primaryHost) server.listen(config.port, primaryHost, onListening);
 else server.listen(config.port, onListening);
+// HOST con più indirizzi (es. loopback per il proxy locale + IP della rete di casa): ogni indirizzo in più
+// ha un listener TCP che passa le connessioni allo stesso server HTTP (stesse route, stesso Socket.IO, e
+// req.socket.remoteAddress resta quello reale del client).
+for (const extraHost of extraHosts) {
+  const listener = net.createServer((conn) => server.emit('connection', conn));
+  listener.on('error', (err) => {
+    console.error(`[Living Table] Cannot listen on ${extraHost}:${config.port}: ${err.message}`);
+    process.exit(1);
+  });
+  listener.listen(config.port, extraHost, () => {
+    console.log(`[Living Table] Server in ascolto su ${describeListenAddress(listener.address())}`);
+  });
+  server.on('close', () => listener.close());
+}

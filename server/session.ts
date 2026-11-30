@@ -7,6 +7,8 @@ import path from 'node:path';
 export const SESSION_COOKIE = 'lt_session';
 export const DM_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 export const TABLE_SESSION_TTL_SEC = 30 * 24 * 60 * 60;
+/** Sessioni «lan» (ingresso senza codice dalla rete di casa): 12 ore. */
+export const LAN_SESSION_TTL_SEC = 12 * 60 * 60;
 
 export type SessionRole = 'dm' | 'player' | 'tv';
 
@@ -22,6 +24,13 @@ export interface SessionPayload {
   pinFp?: string;
   /** Giocatore/TV: epoca delle sessioni della campagna alla firma («fai uscire tutti» la incrementa). */
   epoch?: number;
+  /**
+   * `lan`: giocatore/TV entrato senza codice dalla rete di casa. Vale solo finché le richieste arrivano
+   * ancora direttamente da un indirizzo fidato e solo con la configurazione LAN in vigore alla firma.
+   */
+  kind?: 'lan';
+  /** Sessione `lan`: impronta di TRUSTED_LAN_CIDRS + LAN_EXCLUDE_IPS alla firma (cambiarle fa uscire tutti). */
+  lanFp?: string;
   iat: number;
   exp: number;
 }
@@ -81,6 +90,11 @@ export function dmPinFingerprint(secret: Buffer, dmPin: string): string {
   return b64url(hmac(secret, `dm-pin:${dmPin}`).subarray(0, 9));
 }
 
+/** Impronta breve di un valore di configurazione legata al segreto di sessione (come dmPinFingerprint). */
+export function configFingerprint(secret: Buffer, label: string, value: string): string {
+  return b64url(hmac(secret, `${label}:${value}`).subarray(0, 9));
+}
+
 export function signSession(payload: SessionPayload, secret: Buffer): string {
   const body = b64url(Buffer.from(JSON.stringify(payload), 'utf8'));
   return `${body}.${b64url(hmac(secret, body))}`;
@@ -115,6 +129,10 @@ export function verifySession(token: string | undefined, secret: Buffer, nowSec 
   if (p.dmUnlocked !== undefined && (!Array.isArray(p.dmUnlocked) || !p.dmUnlocked.every(isPositiveInt))) return null;
   if (p.pinFp !== undefined && (typeof p.pinFp !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(p.pinFp))) return null;
   if (p.epoch !== undefined && (typeof p.epoch !== 'number' || !Number.isInteger(p.epoch) || p.epoch < 0)) return null;
+  if (p.kind !== undefined && p.kind !== 'lan') return null;
+  // Una sessione «lan» non è mai DM e porta sempre l'impronta della configurazione LAN.
+  if (p.kind === 'lan' && (p.role === 'dm' || typeof p.lanFp !== 'string')) return null;
+  if (p.lanFp !== undefined && (p.kind !== 'lan' || typeof p.lanFp !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(p.lanFp))) return null;
   return {
     role: p.role,
     ...(p.campaignId !== undefined ? { campaignId: p.campaignId as number } : {}),
@@ -122,6 +140,7 @@ export function verifySession(token: string | undefined, secret: Buffer, nowSec 
     ...(p.dmUnlocked !== undefined ? { dmUnlocked: p.dmUnlocked as number[] } : {}),
     ...(p.pinFp !== undefined ? { pinFp: p.pinFp as string } : {}),
     ...(p.epoch !== undefined ? { epoch: p.epoch as number } : {}),
+    ...(p.kind === 'lan' ? { kind: 'lan' as const, lanFp: p.lanFp as string } : {}),
     iat: p.iat,
     exp: p.exp,
   };
@@ -147,10 +166,20 @@ export function readCookie(header: string | undefined, name: string): string | u
 
 export function newSessionPayload(
   role: SessionRole,
-  fields: { campaignId?: number; characterId?: number; dmUnlocked?: number[]; pinFp?: string; epoch?: number } = {},
+  fields: {
+    campaignId?: number;
+    characterId?: number;
+    dmUnlocked?: number[];
+    pinFp?: string;
+    epoch?: number;
+    /** Solo giocatore/TV: sessione nata senza codice dalla rete di casa (12 ore). */
+    lanFp?: string;
+  } = {},
   nowSec = Math.floor(Date.now() / 1000)
 ): SessionPayload {
-  const ttl = role === 'dm' ? DM_SESSION_TTL_SEC : TABLE_SESSION_TTL_SEC;
+  if (role === 'dm' && fields.lanFp !== undefined) throw new Error('A DM session can never be a LAN session');
+  const isLan = fields.lanFp !== undefined;
+  const ttl = role === 'dm' ? DM_SESSION_TTL_SEC : isLan ? LAN_SESSION_TTL_SEC : TABLE_SESSION_TTL_SEC;
   return {
     role,
     ...(fields.campaignId !== undefined ? { campaignId: fields.campaignId } : {}),
@@ -158,6 +187,7 @@ export function newSessionPayload(
     ...(fields.dmUnlocked?.length ? { dmUnlocked: fields.dmUnlocked } : {}),
     ...(fields.pinFp !== undefined ? { pinFp: fields.pinFp } : {}),
     ...(fields.epoch !== undefined ? { epoch: fields.epoch } : {}),
+    ...(isLan ? { kind: 'lan' as const, lanFp: fields.lanFp } : {}),
     iat: nowSec,
     exp: nowSec + ttl,
   };
