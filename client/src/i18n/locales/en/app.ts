@@ -140,5 +140,5 @@ export default {
   clearHistory: 'Delete session history',
   clearHistoryHint: 'Removes the chat and voice transcripts of this campaign from the server.',
   clearHistoryConfirm:
-    "Delete this campaign's session history? Every chat message and voice transcript will be permanently removed from the server, for everyone at the table. Characters, maps, notes and recaps stay as they are. This can't be undone.",
+    "Delete this campaign's session history? Every chat message and voice transcript will be permanently erased from the server, for everyone at the table. These stay as they are: session recaps and Canon Timeline events (which may sum up what was said), characters, maps, notes and documents. This can't be undone.",
 } as const;

@@ -147,5 +147,5 @@ export default {
   clearHistory: 'Cancella cronologia sessione',
   clearHistoryHint: 'Elimina dal server la chat e le trascrizioni vocali di questa campagna.',
   clearHistoryConfirm:
-    'Cancellare la cronologia di sessione di questa campagna? Tutti i messaggi di chat e le trascrizioni vocali verranno eliminati definitivamente dal server, per tutto il tavolo. Personaggi, mappe, note e riepiloghi restano invariati. Non si può annullare.',
+    'Cancellare la cronologia di sessione di questa campagna? Tutti i messaggi di chat e le trascrizioni vocali verranno eliminati definitivamente dal server, per tutto il tavolo. Restano invece invariati: i riepiloghi delle sessioni e gli eventi della Timeline Canonica (che possono riassumere quanto detto), i personaggi, le mappe, le note e i documenti. Non si può annullare.',
 } as const;

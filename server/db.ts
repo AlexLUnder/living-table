@@ -2495,8 +2495,25 @@ export function getCampaignDocumentBytes(campaignId: number): number {
 }
 
 /** Cancella la cronologia della campagna: messaggi di chat e trascrizioni vocali (A8). */
+/**
+ * Cancella chat e trascrizioni di una campagna anche fisicamente (B2): con secure_delete il contenuto
+ * delle righe e le pagine liberate vengono sovrascritti con zeri, e il checkpoint TRUNCATE riporta le
+ * pagine nel database e azzera il file -wal, dove restavano le vecchie copie. Niente VACUUM: con
+ * secure_delete le pagine libere sono già azzerate, e VACUUM riscriverebbe l'intero database.
+ */
 export function deleteCampaignMessages(campaignId: number): number {
-  return Number(db.prepare('DELETE FROM messages WHERE campaign_id = ?').run(campaignId).changes);
+  const previous = (db.prepare('PRAGMA secure_delete').get() as { secure_delete: number }).secure_delete;
+  db.exec('PRAGMA secure_delete = ON;');
+  try {
+    const changes = Number(db.prepare('DELETE FROM messages WHERE campaign_id = ?').run(campaignId).changes);
+    const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number } | undefined;
+    if (checkpoint && checkpoint.busy !== 0) {
+      console.warn('[DB] Checkpoint del WAL incompleto dopo la cancellazione della cronologia');
+    }
+    return changes;
+  } finally {
+    db.exec(`PRAGMA secure_delete = ${previous ? 'ON' : 'OFF'};`);
+  }
 }
 
 export function deleteSourceDocument(docId: number): boolean {
