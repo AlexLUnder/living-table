@@ -79,8 +79,9 @@ Object.assign(process.env, {
 delete process.env.OLLAMA_THINK;
 delete process.env.OLLAMA_TOP_K;
 delete process.env.OLLAMA_TOP_P;
+delete process.env.OLLAMA_HEAVY_KEEP_ALIVE;
 
-const { config, parseOllamaSampling } = await import('../server/config.ts');
+const { config, parseOllamaKeepAlive, parseOllamaSampling } = await import('../server/config.ts');
 const { chatJson, stripThinkBlocks } = await import('../server/ai/ollamaClient.ts');
 
 after(async () => {
@@ -115,6 +116,36 @@ describe('Ollama: think and sampling options', () => {
       assert.equal(body.think, false);
       assert.equal(body.format, 'json');
       assert.deepEqual(body.options, { top_k: 20, top_p: 0.95, temperature });
+    }
+    // keep_alive esplicito solo sul modello pesante.
+    assert.equal(heavy.bodies[0].keep_alive, '5m');
+    assert.equal('keep_alive' in fast.bodies[0], false);
+  });
+
+  test('OLLAMA_HEAVY_KEEP_ALIVE: the configured value goes out on every heavy request', async () => {
+    const saved = config.ollamaHeavyKeepAlive;
+    try {
+      config.ollamaHeavyKeepAlive = { value: 600, ms: 600_000 };
+      await chatJson('heavy', 'SYSTEM', 'USER');
+      config.ollamaHeavyKeepAlive = { value: '1h30m', ms: 5_400_000 };
+      await chatJson('heavy', 'SYSTEM', 'USER');
+      assert.deepEqual(heavy.bodies.map((b) => b.keep_alive), [600, '1h30m']);
+    } finally {
+      config.ollamaHeavyKeepAlive = saved;
+    }
+  });
+
+  test('parseOllamaKeepAlive: default, seconds, Ollama durations and invalid values', () => {
+    assert.deepEqual(parseOllamaKeepAlive(undefined), { ok: true, value: { value: '5m', ms: 300_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('  '), { ok: true, value: { value: '5m', ms: 300_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('300'), { ok: true, value: { value: 300, ms: 300_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('0'), { ok: true, value: { value: 0, ms: 0 } });
+    assert.deepEqual(parseOllamaKeepAlive(' 90s '), { ok: true, value: { value: '90s', ms: 90_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('1h30m'), { ok: true, value: { value: '1h30m', ms: 5_400_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('1.5h'), { ok: true, value: { value: '1.5h', ms: 5_400_000 } });
+    assert.deepEqual(parseOllamaKeepAlive('1500ms'), { ok: true, value: { value: '1500ms', ms: 1500 } });
+    for (const raw of ['-1', '-5m', '5 m', '5min', 'm', '1d', 'forever', '0x10', '5m-', '1e3']) {
+      assert.equal(parseOllamaKeepAlive(raw).ok, false, raw);
     }
   });
 
@@ -190,7 +221,13 @@ describe('Ollama: think and sampling options', () => {
 });
 
 describe('Ollama: invalid env values stop the server', () => {
-  const invalid: Array<Record<string, string>> = [{ OLLAMA_THINK: 'maybe' }, { OLLAMA_TOP_K: '0' }, { OLLAMA_TOP_P: '1.5' }];
+  const invalid: Array<Record<string, string>> = [
+    { OLLAMA_THINK: 'maybe' },
+    { OLLAMA_TOP_K: '0' },
+    { OLLAMA_TOP_P: '1.5' },
+    { OLLAMA_HEAVY_KEEP_ALIVE: '-1' },
+    { OLLAMA_HEAVY_KEEP_ALIVE: 'forever' },
+  ];
   for (const env of invalid) {
     test(`${JSON.stringify(env)} -> exit 78`, async () => {
       const out = await runServerUntilExit(env);

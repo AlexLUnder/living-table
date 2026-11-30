@@ -16,6 +16,8 @@ const [worker, heavy, fast] = await Promise.all([
 
 const HEAVY_MODEL = 'heavy-test:27b';
 const FAST_MODEL = 'fast-test:4b';
+// Lo stesso file del modello pesante caricato da un altro programma con un altro nome.
+const HEAVY_ALIAS = 'hf.co/test/Heavy-Test-GGUF:Q4_K_M';
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living-table-gpu-unit-'));
 process.chdir(tmpDir);
 const CLOSED = 'http://127.0.0.1:9';
@@ -29,6 +31,7 @@ Object.assign(process.env, {
   FLUX_UNLOAD_OLLAMA: 'true',
   OLLAMA_HEAVY_URL: heavy.url,
   OLLAMA_HEAVY_MODEL: HEAVY_MODEL,
+  OLLAMA_HEAVY_MODEL_ALIASES: ` ${HEAVY_ALIAS} , ,`,
   OLLAMA_FAST_URL: fast.url,
   OLLAMA_FAST_MODEL: FAST_MODEL,
   WHISPER_URL: CLOSED,
@@ -43,11 +46,17 @@ Object.assign(process.env, {
   CLOUD_TTS_API_KEY: '',
 });
 delete process.env.GPU_BATCH_MAX_WAIT_MIN;
+delete process.env.OLLAMA_HEAVY_KEEP_ALIVE;
 
 const {
   GpuNodeArbiter,
   GpuWaitCancelledError,
   GpuWaitTimeoutError,
+  clearHeavyDigestCache,
+  clearHeavyOllamaUse,
+  decideHeavyUnload,
+  getOllamaModelDigest,
+  isOurHeavyModel,
   probeFluxState,
   probeOllamaState,
   runWithGpuBatchContext,
@@ -56,6 +65,7 @@ const {
 const { chatJson } = await import('../server/ai/ollamaClient.ts');
 const { generateSceneImage } = await import('../server/ai/visualAdapter.ts');
 const { tr } = await import('../server/i18n.ts');
+const { config } = await import('../server/config.ts');
 
 after(async () => {
   await Promise.all([worker.close(), heavy.close(), fast.close()]);
@@ -131,6 +141,11 @@ function resetFakes() {
   fast.loaded = [];
   heavy.chatReply = '{"answer":"heavy"}';
   fast.chatReply = '{"answer":"fast"}';
+  heavy.expiresAt = {};
+  heavy.digests = {};
+  config.fluxUnloadOllama = true;
+  clearHeavyOllamaUse();
+  clearHeavyDigestCache();
 }
 
 beforeEach(resetFakes);
@@ -155,7 +170,11 @@ describe('sonde del nodo GPU', () => {
     assert.equal((await probeOllamaState(heavy.url, 400)).state, 'busy');
     heavy.psMode = 'ok';
     heavy.loaded = ['other:7b'];
-    assert.deepEqual(await probeOllamaState(heavy.url, 400), { state: 'ok', models: ['other:7b'] });
+    assert.deepEqual(await probeOllamaState(heavy.url, 400), {
+      state: 'ok',
+      models: ['other:7b'],
+      entries: [{ name: 'other:7b', digest: '', expiresAt: null }],
+    });
     assert.equal((await probeOllamaState(CLOSED, 400)).state, 'offline');
   });
 });
@@ -431,4 +450,201 @@ describe('nodo GPU non condiviso (sempre libero)', () => {
       assert.equal(arbiter.getStatus(), 'idle');
     });
   }
+});
+
+describe('modello pesante condiviso: decideHeavyUnload', () => {
+  const NOW = Date.parse('2026-11-30T12:00:00.000Z');
+  const KEEP = 300_000;
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  test('usato per ultimo da noi: expires_at = nostra fine + keep_alive (± 10 s) -> si scarica', () => {
+    const last = NOW - 60_000;
+    for (const delta of [0, -9_000, 9_000]) {
+      const d = decideHeavyUnload({ entry: { expiresAt: at(last + KEEP + delta) }, lastFinishedAt: last, keepAliveMs: KEEP, now: NOW });
+      assert.deepEqual(d, { unload: true, reason: 'last-used-by-us' }, String(delta));
+    }
+  });
+
+  test('expires_at oltre la nostra finestra (o prima: keep_alive più corto di un altro) -> usato da un altro programma', () => {
+    const last = NOW - 60_000;
+    for (const delta of [11_000, 25 * 60_000, -11_000, -KEEP]) {
+      const d = decideHeavyUnload({ entry: { expiresAt: at(last + KEEP + delta) }, lastFinishedAt: last, keepAliveMs: KEEP, now: NOW });
+      assert.deepEqual(d, { unload: false, reason: 'used-by-another-program' }, String(delta));
+    }
+    // "Per sempre" di Ollama (anno 2318).
+    assert.equal(
+      decideHeavyUnload({ entry: { expiresAt: '2318-01-01T00:00:00Z' }, lastFinishedAt: last, keepAliveMs: KEEP, now: NOW }).unload,
+      false
+    );
+  });
+
+  test('la nostra sessione è già scaduta ma il modello è ancora caricato -> non nostro', () => {
+    const last = NOW - KEEP - 60_000;
+    const d = decideHeavyUnload({ entry: { expiresAt: at(last + KEEP) }, lastFinishedAt: last, keepAliveMs: KEEP, now: NOW });
+    assert.deepEqual(d, { unload: false, reason: 'used-by-another-program' });
+  });
+
+  test('mai usato da noi, oppure expires_at assente o illeggibile -> non si scarica', () => {
+    assert.deepEqual(
+      decideHeavyUnload({ entry: { expiresAt: at(NOW + KEEP) }, lastFinishedAt: null, keepAliveMs: KEEP, now: NOW }),
+      { unload: false, reason: 'never-used-by-us' }
+    );
+    for (const expiresAt of [null, '', 'soon', '2026-13-45T99:00:00Z']) {
+      assert.deepEqual(
+        decideHeavyUnload({ entry: { expiresAt }, lastFinishedAt: NOW - 1000, keepAliveMs: KEEP, now: NOW }),
+        { unload: false, reason: 'no-expiry' },
+        String(expiresAt)
+      );
+    }
+  });
+
+  test('expires_at di Ollama con nanosecondi e fuso orario', () => {
+    const last = Date.parse('2026-11-30T12:59:30.000Z');
+    const d = decideHeavyUnload({
+      entry: { expiresAt: '2026-11-30T14:04:30.837530123+01:00' },
+      lastFinishedAt: last,
+      keepAliveMs: KEEP,
+      now: last + 1000,
+    });
+    assert.equal(d.unload, true);
+  });
+});
+
+describe('modello pesante condiviso: alias e digest', () => {
+  test('isOurHeavyModel: nome esatto, alias configurato, stesso digest', () => {
+    const id = { model: 'qwen3.8-unsloth:27b-ud-q4', aliases: ['hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M'], digest: 'sha256:ABC123' };
+    assert.equal(isOurHeavyModel({ name: 'qwen3.8-unsloth:27b-ud-q4', digest: '' }, id), true);
+    assert.equal(isOurHeavyModel({ name: 'hf.co/unsloth/qwen3.8-27b-gguf:ud-q4_k_m', digest: '' }, id), true);
+    assert.equal(isOurHeavyModel({ name: 'renamed:latest', digest: 'abc123' }, id), true);
+    assert.equal(isOurHeavyModel({ name: 'renamed:latest', digest: 'def456' }, id), false);
+    assert.equal(isOurHeavyModel({ name: 'hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL', digest: '' }, id), false);
+    assert.equal(isOurHeavyModel({ name: 'other:7b', digest: '' }, { ...id, digest: null }), false);
+    assert.equal(isOurHeavyModel({ name: 'other:7b', digest: '' }, { ...id, digest: '' }), false);
+  });
+
+  test('digest da /api/tags in cache (una sola richiesta)', async () => {
+    heavy.digests = { [HEAVY_MODEL]: 'sha256:aaa' };
+    assert.equal(await getOllamaModelDigest(heavy.url, HEAVY_MODEL), 'sha256:aaa');
+    heavy.digests = { [HEAVY_MODEL]: 'sha256:bbb' };
+    assert.equal(await getOllamaModelDigest(heavy.url, HEAVY_MODEL), 'sha256:aaa');
+    assert.equal(heavy.calls.filter((c) => c === 'GET /api/tags').length, 1);
+  });
+
+  for (const [label, setup] of [
+    ['alias in OLLAMA_HEAVY_MODEL_ALIASES', () => (heavy.loaded = [HEAVY_ALIAS])],
+    [
+      'stesso digest con un altro nome',
+      () => {
+        heavy.digests = { [HEAVY_MODEL]: 'sha256:same', 'renamed-heavy:latest': 'sha256:same' };
+        heavy.loaded = ['renamed-heavy:latest'];
+      },
+    ],
+  ] as const) {
+    test(`${label}: conta come nostro (LLM sul nodo GPU), ma non si scarica (immagine dal vivo sul segnaposto)`, async () => {
+      setup();
+      const { arbiter } = makeArbiter();
+      const llm = await arbiter.runHeavyLlm(heavyCall);
+      assert.equal(llm.usedTier, 'heavy');
+      assert.equal(llm.gpuFallback, undefined);
+      const img = await arbiter.runFluxJob(imageCall);
+      assert.match(img, /\.svg$/);
+      assert.equal(arbiter.getStatus(), 'external_busy');
+      assert.ok(!heavy.calls.includes('POST /api/generate keep_alive=0'));
+      assert.deepEqual(worker.calls.filter((c) => c.startsWith('POST')), ['POST /unload']);
+    });
+  }
+
+  test('digest diverso con un altro nome: modello di un altro programma (LLM dal vivo sul modello locale)', async () => {
+    heavy.digests = { [HEAVY_MODEL]: 'sha256:same', 'renamed-heavy:latest': 'sha256:other' };
+    heavy.loaded = ['renamed-heavy:latest'];
+    const { arbiter } = makeArbiter();
+    const llm = await arbiter.runHeavyLlm(heavyCall);
+    assert.equal(llm.gpuFallback, true);
+    assert.deepEqual(heavyGenerateCalls(), []);
+  });
+});
+
+describe('modello pesante condiviso: scaricamento prima di FLUX', () => {
+  const unloadSent = () => heavy.calls.includes('POST /api/generate keep_alive=0');
+
+  test('caricato e usato per ultimo da noi, expires_at coerente: keep_alive 0 prima di FLUX', async () => {
+    const { arbiter } = makeArbiter();
+    assert.equal((await arbiter.runHeavyLlm(heavyCall)).usedTier, 'heavy');
+    assert.ok(heavy.expiresAt[HEAVY_MODEL]);
+    log.entries.length = 0;
+    assert.equal(await arbiter.runFluxJob(fluxCall), 200);
+    assert.deepEqual(
+      log.entries.filter((e) => e.includes('keep_alive=0') || e.endsWith('POST /generate')),
+      ['heavy POST /api/generate keep_alive=0', 'worker POST /generate']
+    );
+    assert.deepEqual(heavy.loaded, []);
+  });
+
+  test('expires_at oltre la nostra finestra: nessuno scaricamento; dal vivo segnaposto, il batch aspetta', async () => {
+    const { arbiter, clock } = makeArbiter();
+    await arbiter.runHeavyLlm(heavyCall);
+    // Un altro programma ha usato lo stesso modello dopo di noi con keep_alive 30m.
+    heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 30 * 60_000).toISOString();
+
+    const live = await arbiter.runFluxJob(imageCall);
+    assert.match(live, /\.svg$/);
+    assert.equal(arbiter.getStatus(), 'external_busy');
+
+    const batch = arbiter.runFluxJob(fluxCall, { priority: 'low' });
+    await waitFor(() => clock.sleeps.length >= 3);
+    assert.equal(arbiter.getStatusInfo().waitingJobs, 1);
+    assert.ok(!unloadSent());
+    assert.ok(!worker.calls.includes('POST /generate'));
+
+    // L'altro programma ha finito e Ollama ha scaricato il modello: il batch parte, sempre senza scaricare.
+    heavy.loaded = [];
+    assert.equal(await batch, 200);
+    assert.ok(!unloadSent());
+  });
+
+  test('expires_at assente: nessuno scaricamento, immagine dal vivo sul segnaposto', async () => {
+    const { arbiter } = makeArbiter();
+    await arbiter.runHeavyLlm(heavyCall);
+    heavy.expiresAt[HEAVY_MODEL] = null;
+    assert.match(await arbiter.runFluxJob(imageCall), /\.svg$/);
+    assert.ok(!unloadSent());
+  });
+
+  test('mai usato da noi da quando il processo è partito: nessuno scaricamento', async () => {
+    heavy.loaded = [HEAVY_MODEL];
+    heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 300_000).toISOString();
+    const { arbiter, clock } = makeArbiter();
+    assert.match(await arbiter.runFluxJob(imageCall), /\.svg$/);
+
+    const controller = new AbortController();
+    const batch = runWithGpuBatchContext({ signal: controller.signal }, () =>
+      arbiter.runFluxJob(fluxCall, { priority: 'low' })
+    );
+    await waitFor(() => clock.sleeps.length >= 2);
+    controller.abort();
+    await assert.rejects(batch, GpuWaitCancelledError);
+    assert.ok(!unloadSent());
+    assert.deepEqual(heavy.loaded, [HEAVY_MODEL]);
+    assert.ok(!worker.calls.includes('POST /generate'));
+  });
+
+  test('FLUX_UNLOAD_OLLAMA=false: mai scaricato, FLUX parte come prima', async () => {
+    config.fluxUnloadOllama = false;
+    const { arbiter } = makeArbiter();
+    await arbiter.runHeavyLlm(heavyCall);
+    assert.equal(await arbiter.runFluxJob(fluxCall), 200);
+    heavy.expiresAt[HEAVY_MODEL] = new Date(Date.now() + 30 * 60_000).toISOString();
+    assert.equal(await arbiter.runFluxJob(fluxCall, { priority: 'low' }), 200);
+    assert.ok(!unloadSent());
+    assert.deepEqual(heavy.loaded, [HEAVY_MODEL]);
+  });
+
+  test('le richieste al modello pesante portano keep_alive (predefinito 5m), quelle al modello veloce no', async () => {
+    const { arbiter } = makeArbiter();
+    await arbiter.runHeavyLlm(heavyCall);
+    await chatJson('fast', 'SYSTEM', 'USER');
+    assert.equal(config.ollamaHeavyKeepAlive.value, '5m');
+    assert.equal(heavy.bodies.find((b) => b.url === '/api/chat')?.body.keep_alive, '5m');
+    assert.equal('keep_alive' in (fast.bodies.find((b) => b.url === '/api/chat')?.body ?? {}), false);
+  });
 });
