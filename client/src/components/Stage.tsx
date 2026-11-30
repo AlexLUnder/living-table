@@ -320,7 +320,7 @@ export const Stage: React.FC<StageProps> = ({
             </h2>
           </div>
           {location?.description && (
-            <p className="truncate text-xs text-slate-400">{location.description}</p>
+            <p className="truncate text-xs text-slate-400 max-sm:hidden">{location.description}</p>
           )}
         </div>
 

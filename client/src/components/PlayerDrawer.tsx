@@ -15,6 +15,7 @@ import {
   Star,
   User,
 } from 'lucide-react';
+import { ChatText } from './ChatText';
 import type {
   CampaignItem,
   CanonicalEvent,
@@ -201,7 +202,7 @@ export const PlayerDrawer: React.FC<PlayerDrawerProps> = ({
                     </span>
                     <span className="uppercase">{isWhisper ? t('playerDrawer.whisperTag') : m.source}</span>
                   </div>
-                  <div className="text-slate-200 leading-relaxed">{m.content}</div>
+                  <div className="text-slate-200 leading-relaxed"><ChatText text={m.content} /></div>
                 </div>
               );
             })}
