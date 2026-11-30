@@ -6,6 +6,7 @@ import unittest
 
 from validation import (
     MAX_IMAGE_PIXELS,
+    MAX_PROMPT_CHARS,
     MAX_REFERENCE_IMAGES,
     ValidationError,
     body_size_status,
@@ -99,7 +100,9 @@ class LimitsTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 validate_guidance(bad)
         self.assertEqual(validate_prompt("a castle"), "a castle")
-        for bad in ["", "   ", "x" * 4001]:
+        self.assertEqual(MAX_PROMPT_CHARS, 12000)
+        self.assertEqual(validate_prompt("x" * 12000), "x" * 12000)
+        for bad in ["", "   ", "x" * 12001]:
             with self.assertRaises(ValidationError):
                 validate_prompt(bad)
 

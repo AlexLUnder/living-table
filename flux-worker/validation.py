@@ -21,7 +21,9 @@ MAX_SEED = 2**31 - 1
 # Il worker passa i riferimenti ad ai-toolkit come ctrl_img_1..ctrl_img_3.
 MAX_REFERENCE_IMAGES = 3
 MAX_REFERENCE_IMAGE_B64_CHARS = 12 * 1024 * 1024
-MAX_PROMPT_CHARS = 4000
+# Come il worker in produzione; il server Living Table accorcia i prompt a questo limite
+# (FLUX_MAX_PROMPT_CHARS in server/ai/visualAdapter.ts).
+MAX_PROMPT_CHARS = 12000
 MAX_GUIDANCE = 8.0
 # Immagini di riferimento decodificate con Pillow: oltre questo numero di pixel -> 400 (B4).
 MAX_IMAGE_PIXELS = 40_000_000
