@@ -7,8 +7,12 @@ d'ambiente, proprietario del lock GPU condiviso, scelta del LoRA, riconoscimento
 
 import hmac
 import ipaddress
+import json
+import math
 import os
 import re
+import stat
+import tempfile
 from typing import Optional
 
 MAX_SIDE = 1280
@@ -203,19 +207,175 @@ def parse_ollama_url(raw: Optional[str], default: str) -> str:
     return value
 
 
+def parse_non_negative_number(raw: Optional[str], default: float) -> float:
+    """Come parse_positive_number, ma 0 è ammesso (per esempio per disattivare un limite)."""
+    if (raw or "").strip() in ("0", "0.0"):
+        return 0.0
+    return parse_positive_number(raw, default)
+
+
 # ---------------- shared GPU lock ----------------
 
 LOCK_OWNER_PREFIX = "living-table"
+# `living-table-<pid>-<nonce>-<inizio, secondi Unix>`; le versioni precedenti non avevano l'inizio.
+_LOCK_OWNER_RE = re.compile(rf"^{LOCK_OWNER_PREFIX}-(\d+)-([0-9a-f]+)(?:-(\d+))?$")
 
 
-def make_lock_owner(pid: int, nonce: str) -> str:
-    """Contenuto del lock GPU scritto da questo worker: `living-table-<pid>-<nonce>`."""
-    return f"{LOCK_OWNER_PREFIX}-{pid}-{nonce}"
+def make_lock_owner(pid: int, nonce: str, started: float) -> str:
+    """Contenuto del lock GPU scritto da questo worker: `living-table-<pid>-<nonce>-<inizio>`."""
+    return f"{LOCK_OWNER_PREFIX}-{pid}-{nonce}-{int(started)}"
 
 
 def lock_owned_by(content: Optional[str], pid: int) -> bool:
     """True se il lock è stato preso dal processo `pid` di questo worker (e non da un altro lavoro GPU)."""
     return isinstance(content, str) and content.startswith(f"{LOCK_OWNER_PREFIX}-{pid}-")
+
+
+def parse_lock_owner(content: Optional[str]):
+    """(pid, inizio o None) da un lock scritto da questo worker; None per i lock di altri programmi."""
+    if not isinstance(content, str):
+        return None
+    match = _LOCK_OWNER_RE.match(content.strip())
+    if not match:
+        return None
+    started = int(match.group(3)) if match.group(3) is not None else None
+    return int(match.group(1)), started
+
+
+def stale_lock_reason(content: Optional[str], now: float, max_age: float, is_alive) -> Optional[str]:
+    """Perché il lock GPU è abbandonato (None se va rispettato).
+
+    Si toccano solo i lock scritti da questo worker: quelli di altri programmi (addestramenti che
+    durano ore) restano finché il loro proprietario non li cancella. Un lock nostro è abbandonato se il
+    processo che l'ha preso non esiste più (`is_alive(pid)` falso) oppure se è più vecchio di max_age
+    secondi (pid riutilizzato da un altro processo). Un lock con l'inizio nel futuro ha età 0.
+    """
+    owner = parse_lock_owner(content)
+    if owner is None:
+        return None
+    pid, started = owner
+    if not is_alive(pid):
+        return "owner process %d is gone" % pid
+    if started is not None and now - started > max_age:
+        return "older than %d s" % max_age
+    return None
+
+
+def pid_alive(pid: int) -> bool:
+    """True se il processo esiste su questa macchina; nel dubbio True (un lock non si toglie per errore)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return True
+    if os.name == "nt":
+        return _windows_pid_alive(pid)
+    try:
+        os.kill(pid, 0)  # segnale 0: controlla soltanto che il processo esista
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: esiste, ma è di un altro utente
+        return True
+    return True
+
+
+def _windows_pid_alive(pid: int) -> bool:
+    # Su Windows os.kill(pid, 0) termina il processo: si usa OpenProcess.
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        process_query_limited_information = 0x1000
+        error_invalid_parameter = 87
+        still_active = 259
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return ctypes.get_last_error() != error_invalid_parameter
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return True
+
+
+def ensure_private_dir(path: str) -> str:
+    """Crea (se manca) una cartella usabile solo da questo utente e la restituisce.
+
+    Su POSIX la cartella deve essere una vera cartella (non un symlink) di questo utente, con permessi
+    0700: se un altro utente l'ha creata prima, ValueError (meglio fermarsi che usare un lock suo).
+    """
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        return path
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError(f"{path} is not a directory owned by this user")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+# ---------------- parent/child result channel ----------------
+
+
+def write_json_atomic(path: str, data: dict) -> None:
+    """Scrive data come JSON in path in modo atomico: file temporaneo nella stessa cartella, poi rename."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def parse_result_message(text: Optional[str], expected_id: str) -> Optional[dict]:
+    """Messaggio del processo figlio (result.json / ready.json) se appartiene al lavoro expected_id.
+
+    None se il testo non è un oggetto JSON o se l'id non corrisponde (un risultato di un altro lavoro
+    non vale mai per questo). Ritorna {"ok": bool, "error": str} più "ready" se presente.
+    """
+    if not isinstance(text, str) or not expected_id:
+        return None
+    try:
+        message = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("id") != expected_id:
+        return None
+    result = {"ok": message.get("ok") is True, "error": str(message.get("error") or "")[:300]}
+    if message.get("ready") is True:
+        result["ready"] = True
+    return result
+
+
+# ---------------- LoRA switch rate ----------------
+
+
+def lora_switch_wait(restart: bool, last_switch: Optional[float], now: float, min_interval: float) -> int:
+    """Secondi da aspettare prima di poter cambiare LoRA (0 = si può servire subito).
+
+    Serve solo quando il processo caldo va riavviato per un LoRA diverso (restart): stesso LoRA,
+    nessun LoRA o processo freddo -> 0. Altrimenti, se l'ultimo cambio è di meno di min_interval
+    secondi fa, il tempo che manca (arrotondato per eccesso, almeno 1), da usare in Retry-After.
+    """
+    if not restart or last_switch is None or min_interval <= 0:
+        return 0
+    remaining = min_interval - (now - last_switch)
+    if remaining <= 0:
+        return 0
+    return max(1, math.ceil(remaining))
 
 
 # ---------------- LoRA choice for the warm process ----------------

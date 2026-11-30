@@ -2,15 +2,19 @@
 
 How it works
   The HTTP process (FastAPI) never imports torch. On the first /generate it starts a child process
-  (`server.py --serve [lora.safetensors]`) that loads FLUX and, if a LoRA is needed, applies it with
-  ai-toolkit's LoRASpecialNetwork; the child then stays loaded ("warm") and renders one job at a time.
+  (`server.py --serve <control dir> <load id> [lora.safetensors]`) that loads FLUX and, if a LoRA is
+  needed, applies it with ai-toolkit's LoRASpecialNetwork; the child then stays loaded ("warm") and
+  renders one job at a time. The child answers only through files written atomically (ready.json,
+  then result.json in each job folder) that carry the id chosen by the parent; its stdout is sent to
+  stderr, so nothing a library prints can pass for a result.
   A watchdog unloads it (kills the child, freeing all its VRAM) when:
     - it has been idle for FLUX_IDLE_UNLOAD_S seconds;
     - another program takes the shared GPU lock (see below);
     - Ollama has a model in memory (/api/ps) or is starting one (its runner process is running).
   POST /unload unloads it on request (Living Table calls it before loading its large LLM).
-  A request that needs a different LoRA from the one loaded restarts the child with that LoRA; a
-  request without a LoRA reuses a warm child with the LoRA multiplier at 0.
+  A request that needs a different LoRA from the one loaded restarts the child with that LoRA (at most
+  once every FLUX_LORA_SWITCH_MIN_S seconds; sooner -> 503 with Retry-After); a request without a LoRA
+  reuses a warm child with the LoRA multiplier at 0.
 
 Requirements (on the GPU node)
   - Python 3.10+, PyTorch with CUDA and an NVIDIA GPU (`nvidia-smi` on PATH);
@@ -37,8 +41,14 @@ Environment variables
                        `lora_name: null` or "" always means no LoRA.
   FLUX_LORA_RANK       rank/alpha of the LoRA files (default 32 / same as the rank).
   FLUX_LORA_ALPHA
-  FLUX_GPU_LOCK        shared GPU lock file (default `gpu.lock` in the system temp dir). It must be the
-                       same path used by every other GPU job on this machine (see the contract below).
+  FLUX_GPU_LOCK        shared GPU lock file (default `gpu.lock` in a folder of this user only, created with
+                       mode 0700: `living-table-gpu-<uid>` in the system temp dir, `living-table-gpu` on
+                       Windows). It must be the same path used by every other GPU job on this machine (see
+                       the contract below): jobs run by other users need a path they can all write.
+  FLUX_LOCK_STALE_S    age in seconds after which a lock written by this worker counts as abandoned
+                       (default 900).
+  FLUX_LORA_SWITCH_MIN_S  minimum seconds between two LoRA switches of the warm model (default 300;
+                       0 = no limit).
   FLUX_IDLE_UNLOAD_S   idle seconds before the warm model is unloaded (default 120).
   FLUX_TIMEOUT_S       seconds allowed for one generation (default 220; then the child is killed, 504).
   FLUX_LOAD_TIMEOUT_S  seconds allowed for loading the model (default 180).
@@ -61,8 +71,10 @@ Shared GPU lock contract
   the file when it is done, only if the content is still its own. If the file already exists, the GPU is
   busy: wait or give up. This worker writes `living-table-<pid>-<random>` and deletes only that content;
   /health reports `busy: true` while the file exists, /generate answers 503 if it cannot create it, and the
-  watchdog unloads the warm model as soon as the file is held by someone else. A lock left behind by a
-  crashed job must be removed by hand.
+  watchdog unloads the warm model as soon as the file is held by someone else. A lock this worker left
+  behind (`living-table-<pid>-<random>-<start time>`) is removed with a warning when that process no
+  longer exists or the lock is older than FLUX_LOCK_STALE_S; a lock left by another program after a
+  crash must be removed by hand.
 
 HTTP API
   GET  /health    {ok, busy} (+ warm, lora, model, default_lora with the token or when no token is set);
@@ -73,8 +85,9 @@ HTTP API
                   Limits: width/height multiples of 16 between 256 and 1280, at most 1280x768 pixels,
                   steps 1-32, guidance 0-8, prompt up to 12000 characters, one image per request,
                   reference images as base64 only (up to 40 megapixels each; decompression bombs are
-                  refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active or
-                  output not verifiable -> 503; timeout -> 504; other failures -> 500. Error details go
+                  refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active, LoRA
+                  switched too recently or output not verifiable -> 503; timeout -> 504; other
+                  failures -> 500. Error details go
                   to the worker log only, never to the caller.
 """
 
@@ -84,8 +97,8 @@ import io
 import json
 import logging
 import os
-import queue
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -109,18 +122,24 @@ from validation import (
     body_size_status,
     check_image_pixels,
     is_loopback_bind,
+    ensure_private_dir,
     lock_owned_by,
+    lora_switch_wait,
     make_lock_owner,
     ollama_runner_listed,
     parse_gpu_usage,
     parse_max_body_bytes,
+    parse_non_negative_number,
     parse_ollama_url,
     parse_port,
     parse_positive_int,
     parse_positive_number,
+    parse_result_message,
+    pid_alive,
     plan_lora,
     resolve_lora_path,
     select_lora,
+    stale_lock_reason,
     token_matches,
     validate_batch,
     validate_guidance,
@@ -130,6 +149,7 @@ from validation import (
     validate_seed,
     validate_side,
     validate_steps,
+    write_json_atomic,
 )
 
 logger = logging.getLogger("flux-worker")
@@ -148,9 +168,14 @@ FLUX_LORA_ALPHA = parse_positive_int(os.environ.get("FLUX_LORA_ALPHA"), FLUX_LOR
 # Absolute: the child process changes directory to ai-toolkit.
 LORA_DIR = os.path.abspath(os.environ.get("LORA_DIR", "").strip() or "./loras")
 DEFAULT_LORA = os.environ.get("DEFAULT_LORA", "").strip()
-FLUX_GPU_LOCK = Path(os.path.abspath(
-    os.environ.get("FLUX_GPU_LOCK", "").strip() or os.path.join(tempfile.gettempdir(), "gpu.lock")
-))
+_lock_env = os.environ.get("FLUX_GPU_LOCK", "").strip()
+# Default: a folder of this user only (0700 on POSIX), created by main(); never a file in a shared /tmp
+# that any local user could create first.
+DEFAULT_LOCK_DIR = os.path.join(
+    tempfile.gettempdir(), "living-table-gpu" + (f"-{os.getuid()}" if hasattr(os, "getuid") else ""))
+FLUX_GPU_LOCK = Path(os.path.abspath(_lock_env or os.path.join(DEFAULT_LOCK_DIR, "gpu.lock")))
+LOCK_STALE_SECONDS = parse_positive_number(os.environ.get("FLUX_LOCK_STALE_S"), 900)
+LORA_SWITCH_MIN_SECONDS = parse_non_negative_number(os.environ.get("FLUX_LORA_SWITCH_MIN_S"), 300)
 IDLE_UNLOAD_SECONDS = parse_positive_number(os.environ.get("FLUX_IDLE_UNLOAD_S"), 120)
 TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TIMEOUT_S"), 220)
 LOAD_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_LOAD_TIMEOUT_S"), 180)
@@ -164,7 +189,12 @@ FLUX_MAX_BODY_BYTES = parse_max_body_bytes(os.environ.get("FLUX_MAX_BODY_MB"))
 GPU_BUSY_MEMORY_MIB = 4096
 GPU_BUSY_UTILIZATION = 50
 
-RESULT = "@@RESULT "
+# Child -> parent messages: files written atomically (temp file + rename), never stdout. ready.json in the
+# child's private control folder once the model is loaded, result.json in each job's folder; both carry
+# the id the parent chose, and a message with another id is ignored.
+READY_FILE = "ready.json"
+RESULT_FILE = "result.json"
+RESULT_POLL_SECONDS = 0.2
 
 
 class GenerateRequest(BaseModel):
@@ -221,10 +251,6 @@ def gpu_usage():
 # ---------------- child process: keeps the model in VRAM ----------------
 
 
-def emit(message):
-    print(RESULT + json.dumps(message), flush=True)
-
-
 def load_model(lora_path):
     model_ref = os.path.abspath(FLUX_MODEL) if os.path.exists(FLUX_MODEL) else FLUX_MODEL
     sys.path.insert(0, FLUX_TOOLKIT_DIR)
@@ -265,15 +291,28 @@ def load_model(lora_path):
     return model
 
 
-def serve_child(lora_path):
+def serve_child(control_dir, load_id, lora_path):
+    # Results never travel on stdout: whatever torch or ai-toolkit print goes to stderr (the parent
+    # also gives the child its stderr as stdout). Done before importing torch.
+    try:
+        sys.stdout.flush()
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        pass
+    sys.stdout = sys.stderr
     import torch
 
     with torch.no_grad():
         model = load_model(lora_path)
         from toolkit.config_modules import GenerateImageConfig
-        emit({"ready": True})
+        write_json_atomic(os.path.join(control_dir, READY_FILE), {"id": load_id, "ready": True, "ok": True})
         for line in sys.stdin:
-            directory = Path(line.strip())
+            try:
+                request = json.loads(line)
+                job_id, directory = request["id"], Path(request["dir"])
+            except (ValueError, KeyError, TypeError):
+                logger.error("unreadable job request from the parent")
+                continue
             try:
                 job = json.loads((directory / "job.json").read_text(encoding="utf-8"))
                 refs = {f"ctrl_img_{index}": str(directory / name)
@@ -285,20 +324,32 @@ def serve_child(lora_path):
                     output_path=str(directory / "output.png"), **refs,
                 )
                 model.generate_images([config], sampler="flowmatch")
-                emit({"ok": True})
+                result = {"id": job_id, "ok": True}
             except Exception as exc:  # report and keep serving
                 logger.exception("render failed")
-                emit({"ok": False, "error": str(exc)[:300]})
+                result = {"id": job_id, "ok": False, "error": str(exc)[:300]}
+            try:
+                write_json_atomic(str(directory / RESULT_FILE), result)
+            except OSError:
+                logger.exception("could not write the result of a job")
 
 
 # ---------------- parent: HTTP API, lock, warm-model lifecycle ----------------
 
 
+def _child_stdout():
+    try:
+        return sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):  # no console (e.g. a Windows service)
+        return subprocess.DEVNULL
+
+
 class WarmRenderer:
     def __init__(self):
         self.child = None
+        self.control_dir = None
         self.loaded_lora = None
-        self.results = queue.Queue()
+        self.last_lora_switch = None
         self.guard = threading.RLock()
         self.rendering = False
         self.last_used = 0.0
@@ -307,19 +358,26 @@ class WarmRenderer:
     def warm(self):
         return self.child is not None and self.child.poll() is None
 
-    @staticmethod
-    def _pump(child, results):
-        # Each child has its own queue: a killed child can't leave a stale result for the next one.
-        for raw in child.stdout:
-            line = raw.rstrip("\r\n")
-            if line.startswith(RESULT):
-                try:
-                    results.put(json.loads(line[len(RESULT):]))
-                except ValueError:
-                    results.put({"ok": False, "error": "unreadable message from the FLUX process"})
-            else:
-                print(line, flush=True)
-        results.put({"ok": False, "error": "FLUX process exited"})
+    def _wait_message(self, path, expected_id, on_tick):
+        """Waits for the child's message for expected_id in `path` (written atomically by the child).
+
+        Polls the file; once a second calls on_tick() (timeouts, Ollama), which may raise. A file
+        with another id is ignored; RuntimeError if the child exits without answering.
+        """
+        last_tick = time.monotonic()
+        while True:
+            try:
+                message = parse_result_message(path.read_text(encoding="utf-8"), expected_id)
+            except FileNotFoundError:
+                message = None
+            if message is not None:
+                return message
+            if self.child is None or self.child.poll() is not None:
+                raise RuntimeError("FLUX process exited")
+            time.sleep(RESULT_POLL_SECONDS)
+            if time.monotonic() - last_tick >= 1:
+                last_tick = time.monotonic()
+                on_tick()
 
     def _start(self, lora_name):
         lora_path = resolve_lora_path(lora_name, LORA_DIR) if lora_name else None
@@ -327,32 +385,31 @@ class WarmRenderer:
         env.setdefault("HF_HUB_OFFLINE", "1")
         env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         env.pop("FLUX_WORKER_TOKEN", None)
-        self.results = queue.Queue()
-        command = [sys.executable, "-u", str(Path(__file__).resolve()), "--serve"]
+        # Private folder (0700) where this child reports that the model is loaded.
+        self.control_dir = tempfile.mkdtemp(prefix="flux-worker-child-")
+        load_id = secrets.token_hex(8)
+        command = [sys.executable, "-u", str(Path(__file__).resolve()), "--serve", self.control_dir, load_id]
         if lora_path:
             command.append(lora_path)
+        # The child's stdout goes to our stderr: it is only a log, never a result channel.
         self.child = subprocess.Popen(
-            command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,
+            command, env=env, stdin=subprocess.PIPE, stdout=_child_stdout(), stderr=None,
             text=True, encoding="utf-8",
         )
-        threading.Thread(target=self._pump, args=(self.child, self.results), daemon=True).start()
         started = time.monotonic()
+
+        def check():
+            if time.monotonic() - started > LOAD_TIMEOUT_SECONDS:
+                raise RuntimeError("FLUX load timed out")
+            if not ollama_idle():
+                raise HTTPException(status_code=503, detail="Ollama has a model loaded")
+
         try:
-            while True:
-                try:
-                    message = self.results.get(timeout=1)
-                except queue.Empty:
-                    message = None
-                if message and message.get("ready"):
-                    self.loaded_lora = lora_name
-                    logger.info("FLUX loaded in %.1f s (LoRA: %s)", time.monotonic() - started, lora_name or "none")
-                    return
-                if message:
-                    raise RuntimeError("FLUX process failed while loading: %s" % message.get("error"))
-                if time.monotonic() - started > LOAD_TIMEOUT_SECONDS:
-                    raise RuntimeError("FLUX load timed out")
-                if not ollama_idle():
-                    raise HTTPException(status_code=503, detail="Ollama has a model loaded")
+            message = self._wait_message(Path(self.control_dir) / READY_FILE, load_id, check)
+            if not message.get("ready"):
+                raise RuntimeError("FLUX process failed while loading: %s" % message.get("error"))
+            self.loaded_lora = lora_name
+            logger.info("FLUX loaded in %.1f s (LoRA: %s)", time.monotonic() - started, lora_name or "none")
         except BaseException:
             self.unload("load failed or Ollama became active")
             raise
@@ -360,14 +417,18 @@ class WarmRenderer:
     def unload(self, reason):
         with self.guard:
             child, self.child = self.child, None
+            control_dir, self.control_dir = self.control_dir, None
             self.loaded_lora = None
+            unloaded = False
             if child is not None and child.poll() is None:
                 child.kill()
                 child.wait()
                 self.unload_reason = reason
                 logger.info("FLUX unloaded from VRAM: %s", reason)
-                return True
-            return False
+                unloaded = True
+            if control_dir:
+                shutil.rmtree(control_dir, ignore_errors=True)
+            return unloaded
 
     def render(self, directory, job, requested_lora, deadline):
         with self.guard:
@@ -376,24 +437,31 @@ class WarmRenderer:
                 lora_to_load, restart, use_lora = plan_lora(
                     self.warm(), self.loaded_lora, requested_lora, DEFAULT_LORA)
                 if restart:
+                    wait = lora_switch_wait(True, self.last_lora_switch, time.monotonic(), LORA_SWITCH_MIN_SECONDS)
+                    if wait:
+                        # Alternating LoRAs would reload the model on every image: serve the loaded one for a while.
+                        raise HTTPException(status_code=503, detail="image model busy, retry later",
+                                            headers={"Retry-After": str(wait)})
+                    self.last_lora_switch = time.monotonic()
                     self.unload("a different LoRA was requested")
                 if not self.warm():
                     self._start(lora_to_load)
-                (directory / "job.json").write_text(json.dumps(dict(job, use_lora=use_lora)), encoding="utf-8")
+                job_id = secrets.token_hex(8)
+                (directory / "job.json").write_text(
+                    json.dumps(dict(job, use_lora=use_lora, job_id=job_id)), encoding="utf-8")
+
+                def check():
+                    if time.monotonic() >= deadline:
+                        self.unload("timeout")
+                        raise HTTPException(status_code=504, detail="generation timed out")
+                    if not ollama_idle():
+                        self.unload("Ollama loaded a model during generation")
+                        raise HTTPException(status_code=503, detail="Ollama loaded a model")
+
                 try:
-                    self.child.stdin.write(str(directory) + "\n")
+                    self.child.stdin.write(json.dumps({"id": job_id, "dir": str(directory)}) + "\n")
                     self.child.stdin.flush()
-                    while True:
-                        try:
-                            message = self.results.get(timeout=1)
-                            break
-                        except queue.Empty:
-                            if time.monotonic() >= deadline:
-                                self.unload("timeout")
-                                raise HTTPException(status_code=504, detail="generation timed out")
-                            if not ollama_idle():
-                                self.unload("Ollama loaded a model during generation")
-                                raise HTTPException(status_code=503, detail="Ollama loaded a model")
+                    message = self._wait_message(directory / RESULT_FILE, job_id, check)
                 except HTTPException:
                     raise
                 except BaseException:
@@ -452,6 +520,46 @@ def release_lock(owner):
             FLUX_GPU_LOCK.unlink()
     except OSError:
         logger.exception("could not remove the GPU lock %s", FLUX_GPU_LOCK)
+
+
+# Serializes "remove an abandoned lock, then create ours" between the requests of this process, so one
+# request can never delete the lock another one has just created.
+_lock_take_guard = threading.Lock()
+
+
+def remove_stale_lock():
+    """Removes the GPU lock if this worker wrote it and its owner is gone or it is too old; True if removed."""
+    content = read_lock()
+    reason = stale_lock_reason(content, time.time(), LOCK_STALE_SECONDS, pid_alive)
+    if reason is None:
+        return False
+    try:
+        if read_lock() != content:  # changed meanwhile: it belongs to someone else now
+            return False
+        FLUX_GPU_LOCK.unlink()
+    except OSError:
+        logger.exception("could not remove the abandoned GPU lock %s", FLUX_GPU_LOCK)
+        return False
+    logger.warning("removed an abandoned GPU lock %s (%s): %r", FLUX_GPU_LOCK, reason, content)
+    return True
+
+
+def take_lock(owner):
+    """Creates the GPU lock (exclusive create) with `owner`; if an abandoned one is in the way, removes it
+    and tries once more. False if the GPU is busy or the lock cannot be created."""
+    with _lock_take_guard:
+        for attempt in range(2):
+            try:
+                with FLUX_GPU_LOCK.open("x", encoding="utf-8") as lock:
+                    lock.write(owner)
+                return True
+            except FileExistsError:
+                if attempt or not remove_stale_lock():
+                    return False
+            except OSError:
+                logger.exception("could not create the GPU lock %s", FLUX_GPU_LOCK)
+                return False
+        return False
 
 
 renderer = WarmRenderer()
@@ -581,15 +689,9 @@ def generate(req: GenerateRequest):
     if not assets_ready():
         raise HTTPException(status_code=503, detail="worker not ready")
 
-    owner = make_lock_owner(os.getpid(), secrets.token_hex(8))
-    try:
-        with FLUX_GPU_LOCK.open("x", encoding="utf-8") as lock:
-            lock.write(owner)
-    except FileExistsError:
-        raise HTTPException(status_code=503, detail="GPU busy") from None
-    except OSError:
-        logger.exception("could not create the GPU lock %s", FLUX_GPU_LOCK)
-        raise HTTPException(status_code=503, detail="GPU busy") from None
+    owner = make_lock_owner(os.getpid(), secrets.token_hex(8), time.time())
+    if not take_lock(owner):
+        raise HTTPException(status_code=503, detail="GPU busy")
 
     try:
         if not ollama_idle():
@@ -638,12 +740,17 @@ def generate(req: GenerateRequest):
 
 
 def main():
-    if len(sys.argv) >= 2 and sys.argv[1] == "--serve":
-        serve_child(sys.argv[2] if len(sys.argv) > 2 else None)
+    if len(sys.argv) >= 4 and sys.argv[1] == "--serve":
+        serve_child(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
         return
 
     import uvicorn
 
+    if not _lock_env:
+        try:
+            ensure_private_dir(DEFAULT_LOCK_DIR)
+        except (OSError, ValueError) as exc:  # e.g. another user created the folder first
+            raise SystemExit("cannot use the default GPU lock folder (%s): set FLUX_GPU_LOCK" % exc) from None
     if DEFAULT_LORA:
         resolve_lora_path(DEFAULT_LORA, LORA_DIR)  # invalid name: stop at startup, not on the first request
     if not toolkit_ready():
