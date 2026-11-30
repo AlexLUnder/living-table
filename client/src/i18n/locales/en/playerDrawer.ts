@@ -39,4 +39,7 @@ export default {
   'itemType.oggetto_magico': 'magic item',
   'itemType.indizio': 'clue',
   'itemType.tesoro': 'treasure',
+  hpMinus: 'Lose 1 HP',
+  hpPlus: 'Heal 1 HP',
+  tapToRollHint: 'Tap an ability to roll a d20 check.',
 } as const;

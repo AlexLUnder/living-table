@@ -333,8 +333,8 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border border-amber-500/30 bg-[#0b101b] text-slate-100 shadow-2xl overflow-hidden">
+    <div className="sheet-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="sheet-panel w-full max-w-3xl max-h-[90dvh] flex flex-col rounded-2xl border border-amber-500/30 bg-[#0b101b] text-slate-100 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-4 bg-slate-950/70">
           <div className="flex items-center gap-2.5">
@@ -351,7 +351,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+            className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center max-sm:min-h-11 max-sm:min-w-11 max-sm:flex max-sm:items-center max-sm:justify-center" aria-label={t('common.close')}
             title={t('common.close')}
           >
             <X className="h-4 w-4" />

@@ -40,4 +40,7 @@ export default {
   'itemType.oggetto_magico': 'oggetto magico',
   'itemType.indizio': 'indizio',
   'itemType.tesoro': 'tesoro',
+  hpMinus: 'Togli 1 HP',
+  hpPlus: 'Recupera 1 HP',
+  tapToRollHint: 'Tocca una caratteristica per tirare una prova con d20.',
 } as const;

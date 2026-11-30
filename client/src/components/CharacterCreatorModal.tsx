@@ -296,11 +296,11 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+      className="sheet-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="grimoire-panel w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-700 shadow-2xl overflow-hidden animate-fade-slide"
+        className="sheet-panel grimoire-panel w-full max-w-3xl max-h-[92dvh] flex flex-col rounded-2xl border border-slate-700 shadow-2xl overflow-hidden animate-fade-slide"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 bg-slate-950/75">
@@ -313,7 +313,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center max-sm:min-h-11 max-sm:min-w-11 max-sm:flex max-sm:items-center max-sm:justify-center" aria-label={t('common.close')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -647,8 +647,8 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-slate-950/90 px-5 py-3 text-xs">
-          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-slate-950/90 px-5 py-3 text-xs max-sm:px-4 max-sm:text-sm">
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer max-sm:min-h-11">
             <input
               type="checkbox"
               checked={generatePortrait}
@@ -659,11 +659,11 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
             <span>{t('characterCreator.generatePortrait')}</span>
           </label>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-sm:w-full max-sm:grid max-sm:grid-cols-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 font-semibold text-slate-300 hover:text-white cursor-pointer"
+              className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 font-semibold text-slate-300 hover:text-white cursor-pointer max-sm:min-h-11 pointer-coarse:min-h-11"
             >
               {t('common.cancel')}
             </button>
@@ -671,7 +671,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
               type="button"
               disabled={saving}
               onClick={() => void handleSubmit(false)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50 max-sm:min-h-11 pointer-coarse:min-h-11"
             >
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               {t('characterCreator.createCharacter')}
@@ -681,7 +681,7 @@ export const CharacterCreatorModal: React.FC<CharacterCreatorModalProps> = ({
                 type="button"
                 disabled={saving}
                 onClick={() => void handleSubmit(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 font-bold text-slate-950 cursor-pointer disabled:opacity-50 max-sm:min-h-11 max-sm:col-span-2 max-sm:order-first pointer-coarse:min-h-11"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('characterCreator.createAndPlay')}

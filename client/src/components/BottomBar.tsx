@@ -57,7 +57,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   const pttForced = role === 'player' && micLockedMode === 'ptt_only';
 
   return (
-    <footer className="border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 flex flex-wrap items-center gap-3">
+    <footer className="touch-toolbar border-t border-slate-800 bg-slate-900/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex flex-wrap items-center gap-3">
       {/* Voice Controls */}
       <div className="flex items-center gap-1.5">
         <button
@@ -139,7 +139,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
               ? t('bottomBar.chatPlaceholderDm')
               : t('bottomBar.chatPlaceholderPlayer')
           }
-          className="flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+          className="flex-1 min-w-0 rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
         />
         <button
           type="button"

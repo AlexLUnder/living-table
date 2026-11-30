@@ -18,7 +18,7 @@ export const LanguageToggle: React.FC<{ className?: string }> = ({ className = '
           onClick={() => setLang(l)}
           aria-pressed={lang === l}
           title={l === 'it' ? t('common.langIt') : t('common.langEn')}
-          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase cursor-pointer transition ${
+          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase cursor-pointer transition pointer-coarse:min-h-10 pointer-coarse:min-w-11 pointer-coarse:text-xs ${
             lang === l ? 'bg-amber-500/20 text-amber-200' : 'text-slate-400 hover:text-slate-200'
           }`}
         >

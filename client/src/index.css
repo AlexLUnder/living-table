@@ -22,6 +22,36 @@
   }
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Touch screens: text fields at 16px or more so iOS Safari does not zoom in on focus.
+   Unlayered on purpose, so it wins over the text-xs / text-[11px] utilities. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
+  }
+
+  button,
+  [role='button'],
+  a,
+  select,
+  input,
+  label {
+    -webkit-tap-highlight-color: rgba(245, 158, 11, 0.18);
+  }
+}
+
+/* The map canvas handles its own pan / pinch: no browser scroll or zoom on that surface only. */
+.map-touch-surface {
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
 .font-display {
   font-family: 'Cinzel', Georgia, 'Times New Roman', serif;
   letter-spacing: 0.02em;
@@ -71,4 +101,40 @@
 
 .animate-fade-slide {
   animation: fadeSlideUp 0.25s ease-out;
+}
+
+/* DM booth on a tablet: the top bar buttons become real touch targets (the bar wraps instead of overflowing). */
+@media (pointer: coarse) {
+  .touch-toolbar button {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+}
+
+/* Phones: modals become full-screen sheets. Header stays on top (the body scrolls inside),
+   and header/footer keep clear of the notch and the home indicator. */
+@media (max-width: 639px) {
+  .sheet-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+  .sheet-panel,
+  .sheet-panel.sheet-fixed-h {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    border-radius: 0;
+    border-width: 0;
+  }
+  .sheet-panel > :first-child {
+    flex-shrink: 0;
+    padding-top: calc(0.75rem + env(safe-area-inset-top));
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+  }
+  .sheet-panel > :last-child:not(:first-child) {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
 }

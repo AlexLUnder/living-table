@@ -66,6 +66,9 @@ export default {
   navTable: 'Tavolo',
   navChatDice: 'Chat & Dadi',
   navDiary: 'Diario',
+  mobileChatLabel: 'Messaggio, azione o tiro di dado',
+  sendMessage: 'Invia',
+  mobileNavLabel: 'Sezioni del giocatore',
 
   // Header studio
   toggleLeftSidebar: 'Mostra/Nascondi barra sinistra (Scena, World, Audio)',
