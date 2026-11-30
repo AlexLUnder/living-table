@@ -5,9 +5,10 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // Senza Docker: legge il Dockerfile e controlla che nello stadio finale ogni file dell'app copiato
-// con COPY diventi leggibile dall'utente `node` (COPY --chmod che dà la lettura a tutti, oppure un
-// RUN chmod a+r / a+rX successivo che copre il percorso). Da un contesto di build con umask 077 COPY
-// porterebbe file 600 e cartelle 700, illeggibili per `node` (ERR_INVALID_PACKAGE_CONFIG).
+// con COPY diventi leggibile dall'utente `node` e non resti scrivibile da gruppo o altri (COPY --chmod,
+// oppure un RUN chmod successivo che copre il percorso, per esempio u=rwX,go=rX). Da un contesto di
+// build con umask 077 COPY porterebbe file 600 e cartelle 700, illeggibili per `node`
+// (ERR_INVALID_PACKAGE_CONFIG); da uno con umask 000 file scrivibili da tutti.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -44,16 +45,57 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${esc}$`);
 }
 
-/** Un modo chmod che dà la lettura agli altri (a+r, o+r, +r, ottale con cifra finale >= 4). */
-function grantsOthersRead(mode: string): boolean {
-  if (/^0?[0-7]{3,4}$/.test(mode)) return (Number(mode.at(-1)) & 4) === 4;
-  return mode.split(',').some((part) => /^[ao]*\+[rwxX]*r/.test(part) && !/^[ug]+\+/.test(part));
+/** Stato di un permesso dopo un chmod: dato, tolto, oppure invariato/sconosciuto (quello di partenza). */
+type Bit = boolean | undefined;
+
+interface ModeEffect {
+  groupWrite: Bit;
+  othersRead: Bit;
+  othersWrite: Bit;
 }
 
-/** Un modo chmod che dà la scrittura agli altri (vietato). */
-function grantsOthersWrite(mode: string): boolean {
-  if (/^0?[0-7]{3,4}$/.test(mode)) return (Number(mode.at(-1)) & 2) === 2;
-  return mode.split(',').some((part) => /^([ao]*)\+[rwxX]*w/.test(part) && !/^[ug]+\+/.test(part));
+/**
+ * Effetto di un modo chmod (ottale o simbolico, es. `u=rwX,go=rX`, `a+rX,go-w`) sui permessi di gruppo
+ * e altri. Un permesso copiato da un'altra classe (`go=u`) o un modo illeggibile resta sconosciuto.
+ */
+function modeEffect(mode: string): ModeEffect {
+  if (/^0?[0-7]{3,4}$/.test(mode)) {
+    const group = Number(mode.at(-2));
+    const others = Number(mode.at(-1));
+    return { groupWrite: (group & 2) === 2, othersRead: (others & 4) === 4, othersWrite: (others & 2) === 2 };
+  }
+  const state: Record<'g' | 'o', { r: Bit; w: Bit }> = { g: { r: undefined, w: undefined }, o: { r: undefined, w: undefined } };
+  for (const clause of mode.split(',')) {
+    const m = /^([ugoa]*)((?:[-+=][rwxXstugo]*)+)$/.exec(clause);
+    if (!m) return { groupWrite: undefined, othersRead: undefined, othersWrite: undefined };
+    // Senza classi (`+w`) vale per tutti, salvo umask: per prudenza si considera `a`.
+    const who = m[1] === '' || m[1].includes('a') ? 'go' : m[1];
+    for (const [, op, perms] of m[2].matchAll(/([-+=])([rwxXstugo]*)/g)) {
+      const copied = /[ugo]/.test(perms);
+      for (const cls of ['g', 'o'] as const) {
+        if (!who.includes(cls)) continue;
+        for (const bit of ['r', 'w'] as const) {
+          const named = perms.includes(bit);
+          if (op === '=') state[cls][bit] = copied ? undefined : named;
+          else if (copied) state[cls][bit] = undefined;
+          else if (named) state[cls][bit] = op === '+';
+        }
+      }
+    }
+  }
+  return { groupWrite: state.g.w, othersRead: state.o.r, othersWrite: state.o.w };
+}
+
+/** Il modo rende il file leggibile da `node` e toglie con certezza la scrittura a gruppo e altri. */
+function fixesPermissions(mode: string): boolean {
+  const e = modeEffect(mode);
+  return e.othersRead === true && e.groupWrite === false && e.othersWrite === false;
+}
+
+/** Un modo chmod che dà la scrittura a gruppo o altri (vietato). */
+function grantsGroupOrOthersWrite(mode: string): boolean {
+  const e = modeEffect(mode);
+  return e.groupWrite === true || e.othersWrite === true;
 }
 
 interface ChmodCall {
@@ -95,8 +137,8 @@ function unreadableCopies(dockerfile: string): string[] {
       const dest = paths.pop()!;
       const chmodFlag = flags.find((f) => f.startsWith('--chmod='))?.slice('--chmod='.length);
       if (chmodFlag) {
-        if (grantsOthersWrite(chmodFlag)) problems.push(`${ins.op} ${ins.args}: world-writable`);
-        if (grantsOthersRead(chmodFlag)) return;
+        if (grantsGroupOrOthersWrite(chmodFlag)) problems.push(`${ins.op} ${ins.args}: group/world-writable`);
+        if (fixesPermissions(chmodFlag)) return;
       }
       const destAbs = resolveIn(workdir, dest);
       const intoDir = dest.endsWith('/') || dest === '.' || paths.length > 1;
@@ -111,7 +153,7 @@ function unreadableCopies(dockerfile: string): string[] {
     if (ins.op === 'RUN') {
       const calls = chmodCalls(ins.args, workdir);
       for (const c of calls) {
-        if (grantsOthersWrite(c.mode)) problems.push(`RUN chmod ${c.mode}: world-writable`);
+        if (grantsGroupOrOthersWrite(c.mode)) problems.push(`RUN chmod ${c.mode}: group/world-writable`);
       }
       later.push({ index, calls });
     }
@@ -119,7 +161,7 @@ function unreadableCopies(dockerfile: string): string[] {
   for (const copy of copies) {
     for (const file of copy.files) {
       const fixed = later.some(
-        (r) => r.index > copy.index && r.calls.some((c) => grantsOthersRead(c.mode) && c.targets.some((t) => covers(t, file)))
+        (r) => r.index > copy.index && r.calls.some((c) => fixesPermissions(c.mode) && c.targets.some((t) => covers(t, file)))
       );
       if (!fixed) problems.push(file);
     }
@@ -178,10 +220,41 @@ RUN chmod -R u+r /app/server
     assert.deepEqual(unreadableCopies('FROM x\nWORKDIR /app\nCOPY --chmod=0644 package.json ./\n'), []);
     assert.deepEqual(unreadableCopies('FROM x\nWORKDIR /app\nCOPY --chmod=0600 package.json ./\n'), ['/app/package.json']);
     assert.deepEqual(unreadableCopies('FROM x\nWORKDIR /app\nCOPY dist ./dist\nRUN chmod -R a+rwX /app/dist\n'), [
-      'RUN chmod a+rwX: world-writable',
+      'RUN chmod a+rwX: group/world-writable',
+      '/app/dist',
     ]);
     assert.deepEqual(unreadableCopies('FROM x\nWORKDIR /app\nCOPY --chmod=0666 package.json ./\n'), [
-      'COPY --chmod=0666 package.json ./: world-writable',
+      'COPY --chmod=0666 package.json ./: group/world-writable',
+      '/app/package.json',
     ]);
+  });
+
+  test('a chmod that only adds read leaves group/other write possible and does not count', () => {
+    for (const mode of ['a+rX', 'a+r', 'o+r', '+r', 'go+rX', 'u=rwX,go+rX', 'a+rX,o-w', 'go=u']) {
+      assert.deepEqual(
+        unreadableCopies(`FROM x\nWORKDIR /app\nCOPY dist ./dist\nRUN chmod -R ${mode} /app/dist\n`),
+        ['/app/dist'],
+        mode
+      );
+    }
+    assert.deepEqual(unreadableCopies('FROM x\nWORKDIR /app\nCOPY --chmod=0664 package.json ./\n'), [
+      'COPY --chmod=0664 package.json ./: group/world-writable',
+      '/app/package.json',
+    ]);
+  });
+
+  test('modes that set read for everyone and remove group/other write are accepted', () => {
+    for (const mode of ['u=rwX,go=rX', 'a+rX,go-w', 'go-w,a+r', 'a=rX,u+w', '0755', '644', 'go=r']) {
+      assert.deepEqual(
+        unreadableCopies(`FROM x\nWORKDIR /app\nCOPY dist ./dist\nRUN chmod -R ${mode} /app/dist\n`),
+        [],
+        mode
+      );
+    }
+  });
+
+  test('a later chmod that gives group or others write is refused', () => {
+    const df = 'FROM x\nWORKDIR /app\nCOPY dist ./dist\nRUN chmod -R u=rwX,go=rX /app/dist && chmod g+w /app/dist\n';
+    assert.deepEqual(unreadableCopies(df), ['RUN chmod g+w: group/world-writable']);
   });
 });
