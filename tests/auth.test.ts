@@ -134,7 +134,9 @@ describe('autenticazione e ruoli (senza DM_PIN, DM da loopback)', () => {
     const text = JSON.stringify(res.body);
     assert.ok(!text.includes(joinCode), 'nessun codice di accesso nella Lobby');
     const camp = (res.body.campaigns as Array<Record<string, unknown>>)[0];
-    assert.deepEqual(Object.keys(camp).sort(), ['characters', 'hasDmPin', 'id', 'language', 'setting', 'title']);
+    // lanJoin: solo un booleano calcolato per questa richiesta (ingresso senza codice dalla rete di casa).
+    assert.deepEqual(Object.keys(camp).sort(), ['characters', 'hasDmPin', 'id', 'lanJoin', 'language', 'setting', 'title']);
+    assert.equal(camp.lanJoin, false);
     const pc = (camp.characters as Array<Record<string, unknown>>)[0];
     assert.deepEqual(Object.keys(pc).sort(), ['charClass', 'id', 'level', 'name', 'portraitUrl', 'race']);
   });
