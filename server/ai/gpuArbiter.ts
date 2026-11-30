@@ -386,6 +386,69 @@ export function decideHeavyUnloadNow(entry: OllamaPsEntry): HeavyUnloadDecision 
   });
 }
 
+// --- Log della decisione sul modello pesante prima di FLUX ---
+
+/** Codice del motivo nel log `[gpu] heavy-model` (solo per gli operatori; non cambia la decisione). */
+export type HeavyUnloadLogReason =
+  | 'last-use-ours'
+  | 'used-by-other-after-us'
+  | 'never-used-by-us'
+  | 'expires-at-missing'
+  | 'alias-instance'
+  | 'unload-disabled'
+  | 'not-loaded';
+
+const HEAVY_LOG_REASON: Record<HeavyUnloadDecision['reason'], HeavyUnloadLogReason> = {
+  'last-used-by-us': 'last-use-ours',
+  'used-by-another-program': 'used-by-other-after-us',
+  'never-used-by-us': 'never-used-by-us',
+  'no-expiry': 'expires-at-missing',
+};
+
+export interface HeavyUnloadLogRecord {
+  decision: 'unload' | 'keep';
+  reason: HeavyUnloadLogReason;
+  /** Istanza in VRAM considerata (null = nessuna). */
+  entry: OllamaPsEntry | null;
+}
+
+/** Motivo per il log: un alias o un digest uguale con un altro nome non è mai stato chiesto da noi con quel nome. */
+export function heavyUnloadLogRecord(
+  entry: OllamaPsEntry,
+  decision: HeavyUnloadDecision,
+  heavyModel: string
+): HeavyUnloadLogRecord {
+  const reason: HeavyUnloadLogReason =
+    decision.reason === 'never-used-by-us' && !sameOllamaModel(entry.name, heavyModel)
+      ? 'alias-instance'
+      : HEAVY_LOG_REASON[decision.reason];
+  return { decision: decision.unload ? 'unload' : 'keep', reason, entry };
+}
+
+function isoOrDash(ms: number | null): string {
+  return ms === null ? '-' : new Date(ms).toISOString();
+}
+
+/**
+ * Una riga per ogni decisione sul modello pesante prima di FLUX: decisione, motivo, modello e tempi
+ * (fine della nostra ultima richiesta, nostro keep_alive, `expires_at` di Ollama e lo scarto in secondi).
+ */
+export function logHeavyUnloadDecision(rec: HeavyUnloadLogRecord, heavyModel: string): void {
+  const name = rec.entry?.name ?? heavyModel;
+  const lastFinish = rec.entry ? getHeavyOllamaLastUse(rec.entry.name) : null;
+  const keepAliveMs = config.ollamaHeavyKeepAlive.ms;
+  const expiresAt = rec.entry ? parseOllamaTime(rec.entry.expiresAt) : null;
+  const delta =
+    lastFinish !== null && expiresAt !== null
+      ? `${((expiresAt - (lastFinish + keepAliveMs)) / 1000).toFixed(1)}s`
+      : '-';
+  console.info(
+    `[gpu] heavy-model decision=${rec.decision} reason=${rec.reason} model=${name}` +
+      ` last_finish=${isoOrDash(lastFinish)} keep_alive=${Math.round(keepAliveMs / 1000)}s` +
+      ` expires_at=${isoOrDash(expiresAt)} delta=${delta}`
+  );
+}
+
 // --- Digest del modello pesante (da /api/tags, in cache per 10 minuti) ---
 
 const DIGEST_CACHE_MS = 10 * 60_000;
@@ -636,6 +699,10 @@ interface ExternalCheck {
   reason: GpuExternalReason | null;
   /** Modelli in VRAM sull'Ollama pesante (null se non noti). */
   ollamaModels: OllamaPsEntry[] | null;
+  /** Solo per il log: perché il nodo è occupato da un altro programma. */
+  cause?: 'image-worker-busy' | 'ollama-unresponsive' | 'foreign-model' | 'heavy-model-kept';
+  /** Solo per il log: decisione sul modello pesante prima di un'immagine. */
+  heavy?: HeavyUnloadLogRecord;
 }
 
 export class GpuNodeArbiter extends EventEmitter {
@@ -728,10 +795,10 @@ export class GpuNodeArbiter extends EventEmitter {
   private async checkExternal(kind: 'llm' | 'flux'): Promise<ExternalCheck> {
     const [flux, ollama] = await Promise.all([this.deps.probeFlux(), this.deps.probeHeavyOllama()]);
     if (flux === 'busy' && this.ownFluxJobs === 0) {
-      return { busy: true, reason: 'flux', ollamaModels: null };
+      return { busy: true, reason: 'flux', ollamaModels: null, cause: 'image-worker-busy' };
     }
     if (ollama.state === 'busy') {
-      return { busy: true, reason: 'ollama', ollamaModels: null };
+      return { busy: true, reason: 'ollama', ollamaModels: null, cause: 'ollama-unresponsive' };
     }
     const entries = ollama.state === 'ok' ? ollama.entries : [];
     const { ours, foreign } = await splitHeavyOllamaEntries(
@@ -741,16 +808,32 @@ export class GpuNodeArbiter extends EventEmitter {
       this.deps.heavyDigest
     );
     if (foreign.length > 0) {
-      return { busy: true, reason: 'ollama', ollamaModels: null };
+      return { busy: true, reason: 'ollama', ollamaModels: null, cause: 'foreign-model' };
     }
-    if (
-      kind === 'flux' &&
-      this.deps.unloadHeavyEnabled() &&
-      ours.some((e) => !this.deps.decideHeavyUnload(e).unload)
-    ) {
-      return { busy: true, reason: 'ollama', ollamaModels: null };
+    if (kind !== 'flux') return { busy: false, reason: null, ollamaModels: entries };
+
+    const heavyModel = this.deps.heavyModel();
+    let heavy: HeavyUnloadLogRecord;
+    if (ours.length === 0) {
+      heavy = { decision: 'keep', reason: 'not-loaded', entry: null };
+    } else if (!this.deps.unloadHeavyEnabled()) {
+      heavy = { decision: 'keep', reason: 'unload-disabled', entry: ours[0] };
+    } else {
+      const records = ours.map((e) => heavyUnloadLogRecord(e, this.deps.decideHeavyUnload(e), heavyModel));
+      const kept = records.find((r) => r.decision === 'keep');
+      if (kept) {
+        logHeavyUnloadDecision(kept, heavyModel);
+        return { busy: true, reason: 'ollama', ollamaModels: null, cause: 'heavy-model-kept' };
+      }
+      heavy = records[0];
     }
-    return { busy: false, reason: null, ollamaModels: entries };
+    return { busy: false, reason: null, ollamaModels: entries, heavy };
+  }
+
+  private logImageBusy(action: 'placeholder' | 'wait', check: ExternalCheck) {
+    console.info(
+      `[gpu] image-job ${action}: GPU node busy with another program reason=${check.cause ?? check.reason ?? 'unknown'}`
+    );
   }
 
   /** Esegue il lavoro sul nodo GPU, già verificato libero da altri programmi. */
@@ -773,6 +856,7 @@ export class GpuNodeArbiter extends EventEmitter {
       const recentFluxBatch =
         this.lastGpuWorkload === 'flux' && this.deps.now() - this.lastFluxFinishedAt < 90_000;
       if (!recentFluxBatch) {
+        if (check.heavy) logHeavyUnloadDecision(check.heavy, this.deps.heavyModel());
         await this.deps.unloadHeavyOllama(check.ollamaModels ?? undefined);
       }
       this.lastGpuWorkload = 'flux';
@@ -819,6 +903,7 @@ export class GpuNodeArbiter extends EventEmitter {
         const check = await this.checkExternal(kind);
         if (check.busy) {
           reason = check.reason ?? 'flux';
+          if (kind === 'flux') this.logImageBusy('placeholder', check);
           return FALLBACK;
         }
         return this.runOnGpu(kind, fn, check);
@@ -861,6 +946,7 @@ export class GpuNodeArbiter extends EventEmitter {
             const check = await this.checkExternal(kind);
             if (check.busy) {
               reason = check.reason;
+              if (kind === 'flux' && !waited) this.logImageBusy('wait', check);
               return RETRY;
             }
             if (waited) {
