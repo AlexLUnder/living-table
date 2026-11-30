@@ -90,6 +90,23 @@ export interface FakeOllama extends FakeHttpServer {
   bodies: Array<{ url: string; body: Record<string, unknown> }>;
   /** Contenuto JSON (stringa) restituito da /api/chat. */
   chatReply: string;
+  /**
+   * `expires_at` per modello, come Ollama: fine dell'ultima richiesta + il suo keep_alive (predefinito 5m).
+   * I test possono impostarlo (stringa) o toglierlo (null = campo assente); senza voce il campo manca.
+   */
+  expiresAt: Record<string, string | null>;
+  /** `digest` per modello, restituito da /api/ps e /api/tags (senza voce: campo assente / modello non elencato). */
+  digests: Record<string, string>;
+}
+
+/** keep_alive come lo interpreta Ollama: numero = secondi, stringa = durata Go; assente = 5 minuti. */
+function keepAliveMs(value: unknown): number {
+  if (typeof value === 'number') return value * 1000;
+  if (typeof value !== 'string' || !value) return 300_000;
+  const units: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+  let ms = 0;
+  for (const m of value.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/g)) ms += Number(m[1]) * units[m[2]];
+  return ms;
 }
 
 /** Ollama finto: GET /api/ps, POST /api/chat e /api/generate (anche keep_alive: 0) registrati. */
@@ -100,6 +117,11 @@ export async function startFakeOllama(name: string, log?: CallLog, host = '127.0
     calls: [] as string[],
     bodies: [] as FakeOllama['bodies'],
     chatReply: '{}',
+    expiresAt: {} as Record<string, string | null>,
+    digests: {} as Record<string, string>,
+  };
+  const touch = (model: string, keepAlive: unknown) => {
+    state.expiresAt[model] = new Date(Date.now() + keepAliveMs(keepAlive)).toISOString();
   };
   const srv = await startFakeHttp(async (req, res) => {
     const raw = await readBody(req);
@@ -118,17 +140,34 @@ export async function startFakeOllama(name: string, log?: CallLog, host = '127.0
     if (req.method === 'GET' && req.url === '/api/ps') {
       if (state.psMode === 'hang') return;
       if (state.psMode === 'error') return sendJson(res, 500, { error: 'boom' });
-      return sendJson(res, 200, { models: state.loaded.map((m) => ({ name: m, model: m })) });
+      return sendJson(res, 200, {
+        models: state.loaded.map((m) => ({
+          name: m,
+          model: m,
+          ...(state.digests[m] ? { digest: state.digests[m] } : {}),
+          ...(state.expiresAt[m] ? { expires_at: state.expiresAt[m] } : {}),
+        })),
+      });
     }
-    if (req.method === 'GET' && req.url === '/api/tags') return sendJson(res, 200, { models: [] });
+    if (req.method === 'GET' && req.url === '/api/tags') {
+      return sendJson(res, 200, {
+        models: Object.entries(state.digests).map(([m, digest]) => ({ name: m, model: m, digest })),
+      });
+    }
     if (req.method === 'POST' && req.url === '/api/chat') {
       const model = String(body.model ?? '');
       if (model && !state.loaded.includes(model)) state.loaded.push(model);
+      if (model) touch(model, body.keep_alive);
       return sendJson(res, 200, { message: { role: 'assistant', content: state.chatReply } });
     }
     if (req.method === 'POST' && req.url === '/api/generate') {
       const model = String(body.model ?? '');
-      if (body.keep_alive === 0) state.loaded = state.loaded.filter((m) => m !== model);
+      if (body.keep_alive === 0) {
+        state.loaded = state.loaded.filter((m) => m !== model);
+        delete state.expiresAt[model];
+      } else if (model) {
+        touch(model, body.keep_alive);
+      }
       return sendJson(res, 200, { done: true });
     }
     return sendJson(res, 404, { error: 'not found' });
