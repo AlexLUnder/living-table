@@ -22,13 +22,25 @@ the file `living-table-turn-<pid>-<unix time>` atomically and deletes it once th
 again. If the worker dies without its exit handler, the marker survives: the next worker finds it at
 startup and, when the process that wrote it is gone, runs the start command (after waiting for the shared
 GPU lock to be free), waits for the health URL and deletes the marker. A marker whose writer is still
-running is never touched.
+running is never touched, so the marker's folder must be writable only by the worker's user (checked at
+startup on POSIX by marker_dir_problem).
+
+Fair share with the LLM server (other programs use it too):
+  min_llm_s (FLUX_TURN_MIN_LLM_S)  after a turn ends and the LLM server is healthy again, no new turn starts
+                                   for this many seconds: /generate answers 503 + Retry-After (the seconds
+                                   left) and the response carries `X-Turn-Wait: cooldown`;
+  max_turn_s (FLUX_TURN_MAX_S)     a turn ends at most this long after it started (plus the image being
+                                   rendered at that moment), even if requests keep coming; later requests
+                                   get 503 + Retry-After until the min-LLM window has passed.
+So a steady stream of images keeps the LLM server up at least min_llm_s / (min_llm_s + max_turn_s + the
+time it needs to start) of the time. 0 turns either limit off.
 """
 
 import math
 import os
 import re
 import shlex
+import stat
 import tempfile
 import threading
 from typing import Callable, List, Optional
@@ -43,6 +55,20 @@ RETRY_WHILE_PREPARING_S = 15
 # After a failed preparation, wait this long before trying to stop the LLM server again.
 COOLDOWN_SLOT_BUSY_S = 30
 COOLDOWN_STOP_FAILED_S = 120
+
+# Why acquire() refused (sent to Living Table as the X-Turn-Wait header).
+WAIT_PREPARING = "preparing"  # a turn is being prepared (or retried after a failed preparation)
+WAIT_RESTORING = "restoring"  # the LLM server is starting again
+WAIT_COOLDOWN = "cooldown"    # the LLM server has the GPU for its guaranteed share (min_llm_s)
+
+# Environment of the stop/start commands: only what Windows and POSIX programs need to run. Nothing
+# else of the worker's environment (FLUX_WORKER_TOKEN, keys, ...) reaches them.
+TURN_COMMAND_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP")
+
+
+def turn_command_env(environ) -> dict:
+    """Minimal environment for FLUX_TURN_STOP_CMD / FLUX_TURN_START_CMD (only TURN_COMMAND_ENV_KEYS)."""
+    return {key: environ[key] for key in TURN_COMMAND_ENV_KEYS if key in environ}
 
 
 def parse_command(raw: Optional[str], windows: bool = os.name == "nt") -> List[str]:
@@ -116,6 +142,39 @@ def marker_action(content: Optional[str], own_pid: int, is_alive: Callable[[int]
     if pid == own_pid or not is_alive(pid):
         return MARKER_START
     return MARKER_LEAVE
+
+
+def marker_dir_problem(path: str, uid: Optional[int] = None, stat_fn=os.stat) -> Optional[str]:
+    """POSIX check of FLUX_TURN_MARKER_FILE at startup; None if safe, else what is wrong.
+
+    Whoever can write the marker's folder can plant a marker with the PID of a live process and so turn
+    off the recovery of an LLM server left stopped. The folder (and the marker, if it exists) must belong
+    to this user or root and must not be writable by group or others. Not used on Windows, where the
+    folder's ACL must be set by hand (writable only by the worker's user and administrators).
+    """
+    uid = os.getuid() if uid is None else uid
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        info = stat_fn(directory)
+    except OSError as exc:
+        return "cannot read the folder %s (%s)" % (directory, type(exc).__name__)
+    if not stat.S_ISDIR(info.st_mode):
+        return "%s is not a folder" % directory
+    if info.st_uid not in (uid, 0):
+        return "the folder %s belongs to another user" % directory
+    if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+        return "the folder %s is writable by group or others" % directory
+    try:
+        info = stat_fn(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return "cannot read the marker %s (%s)" % (path, type(exc).__name__)
+    if info.st_uid not in (uid, 0):
+        return "the marker %s belongs to another user" % path
+    if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+        return "the marker %s is writable by group or others" % path
+    return None
 
 
 class TurnMarker:
@@ -202,6 +261,7 @@ class TurnManager:
     clock()/sleep(s)  monotonic clock and sleep.
     spawn(fn)         runs fn in the background (a thread in production, immediately in tests).
     marker            optional TurnMarker: written after a successful stop, deleted after a successful start.
+    min_llm_s         guaranteed LLM time after each turn (0 = off); max_turn_s longest turn (0 = no limit).
     """
 
     def __init__(self, *, llm_up: Callable[[], bool], slot_busy: Callable[[], bool],
@@ -211,7 +271,7 @@ class TurnManager:
                  spawn: Optional[Callable[[Callable[[], None]], None]] = None, log=None,
                  wait_idle_s: float = 180, stop_timeout_s: float = 60, start_timeout_s: float = 300,
                  idle_s: float = 120, cold_mib: int = 4096, poll_s: float = 1.0,
-                 marker: Optional[TurnMarker] = None):
+                 marker: Optional[TurnMarker] = None, min_llm_s: float = 600, max_turn_s: float = 600):
         self._llm_up = llm_up
         self._slot_busy = slot_busy
         self._gpu_memory_mib = gpu_memory_mib
@@ -229,6 +289,8 @@ class TurnManager:
         self.idle_s = idle_s
         self.cold_mib = cold_mib
         self.poll_s = poll_s
+        self.min_llm_s = min_llm_s
+        self.max_turn_s = max_turn_s
         self._lock = threading.Lock()
         self.state = IDLE
         # True while the LLM server is down because this worker stopped it (it must be started again).
@@ -236,6 +298,10 @@ class TurnManager:
         self.active = 0
         self.last_activity = clock()
         self.cooldown_until = 0.0
+        self.cooldown_reason = WAIT_PREPARING
+        # When the current turn started (state FLUX), and whether the running restore ends a turn.
+        self.turn_started = 0.0
+        self._restore_after_turn = False
         self._end_pending: Optional[str] = None
 
     # ---------------- logging ----------------
@@ -256,19 +322,33 @@ class TurnManager:
 
     def acquire(self) -> Optional[int]:
         """Called by /generate before rendering. None = render now (call release() afterwards);
-        otherwise the Retry-After seconds for a 503 (a turn is being prepared or the LLM is restarting)."""
+        otherwise the Retry-After seconds for a 503 (see acquire_reason for why)."""
+        return self.acquire_reason()[0]
+
+    def acquire_reason(self):
+        """Like acquire(), as (Retry-After or None, WAIT_* reason or None)."""
+        over_limit = False
         with self._lock:
-            if self.state == FLUX:
-                self.active += 1
-                self.last_activity = self._clock()
-                return None
-            if self.state in (PREPARING, RESTORING):
-                return RETRY_WHILE_PREPARING_S
             now = self._clock()
-            if now < self.cooldown_until:
-                return max(1, math.ceil(self.cooldown_until - now))
-            self.state = PREPARING
-            self._end_pending = None
+            if self.state == FLUX:
+                if not self._over_max(now):
+                    self.active += 1
+                    self.last_activity = now
+                    return None, None
+                over_limit = True
+            elif self.state == PREPARING:
+                return RETRY_WHILE_PREPARING_S, WAIT_PREPARING
+            elif self.state == RESTORING:
+                return self._retry_while_restoring()
+            elif now < self.cooldown_until:
+                return max(1, math.ceil(self.cooldown_until - now)), self.cooldown_reason
+            else:
+                self.state = PREPARING
+                self._end_pending = None
+        if over_limit:
+            self.end_turn("the turn reached %d s (FLUX_TURN_MAX_S)" % self.max_turn_s)
+            with self._lock:
+                return self._retry_after_turn_end()
         self._info("an image was requested: preparing a turn")
         self._spawn(self._prepare)
         with self._lock:
@@ -276,10 +356,30 @@ class TurnManager:
             if self.state == FLUX:
                 self.active += 1
                 self.last_activity = self._clock()
-                return None
+                return None, None
             if self.state == IDLE and self._clock() < self.cooldown_until:
-                return max(1, math.ceil(self.cooldown_until - self._clock()))
-        return RETRY_WHILE_PREPARING_S
+                return max(1, math.ceil(self.cooldown_until - self._clock())), self.cooldown_reason
+        return RETRY_WHILE_PREPARING_S, WAIT_PREPARING
+
+    def _over_max(self, now: float) -> bool:
+        return self.max_turn_s > 0 and now - self.turn_started >= self.max_turn_s
+
+    def _retry_while_restoring(self):
+        if self._restore_after_turn and self.min_llm_s > 0:
+            # The LLM server is starting; then it keeps the GPU for min_llm_s.
+            return max(RETRY_WHILE_PREPARING_S, math.ceil(self.min_llm_s)), WAIT_COOLDOWN
+        return RETRY_WHILE_PREPARING_S, WAIT_RESTORING
+
+    def _retry_after_turn_end(self):
+        """Lock held. Retry-After for a request refused because the turn reached max_turn_s."""
+        if self.state == RESTORING:
+            return self._retry_while_restoring()
+        now = self._clock()
+        if self.state == IDLE and now < self.cooldown_until:
+            return max(1, math.ceil(self.cooldown_until - now)), self.cooldown_reason
+        if self.state == FLUX:  # a render is still running: the turn ends right after it
+            return max(RETRY_WHILE_PREPARING_S, math.ceil(self.min_llm_s)), WAIT_COOLDOWN
+        return RETRY_WHILE_PREPARING_S, WAIT_PREPARING
 
     def release(self) -> None:
         """End of a render (successful or not) that acquire() allowed."""
@@ -301,15 +401,21 @@ class TurnManager:
                 self._end_pending = reason
                 return
             self.state = RESTORING
+            self._restore_after_turn = True
         self._info("turn ends (%s)", reason)
-        self._spawn(self._restore)
+        self._spawn(lambda: self._restore(after_turn=True))
 
     def tick(self, flux_warm: bool) -> None:
-        """Called about once a second: ends a turn nobody uses (FLUX not loaded, no request for idle_s)."""
+        """Called about once a second: ends a turn nobody uses (FLUX not loaded, no request for idle_s)
+        and a turn that reached max_turn_s (even with FLUX warm; deferred while a render runs)."""
         with self._lock:
+            now = self._clock()
             idle = (self.state == FLUX and self.active == 0 and not flux_warm
-                    and self._clock() - self.last_activity >= self.idle_s)
-        if idle:
+                    and now - self.last_activity >= self.idle_s)
+            too_long = self.state == FLUX and self._end_pending is None and self._over_max(now)
+        if too_long:
+            self.end_turn("the turn reached %d s (FLUX_TURN_MAX_S)" % self.max_turn_s)
+        elif idle:
             self.end_turn("no image requested for %d s" % self.idle_s)
 
     def shutdown(self) -> None:
@@ -341,6 +447,7 @@ class TurnManager:
             if ok:
                 self.state = FLUX
                 self.last_activity = self._clock()
+                self.turn_started = self.last_activity
                 return
         if self.stopped_by_us:
             # The stop command ran but the server or its VRAM did not go away: start it again.
@@ -350,6 +457,7 @@ class TurnManager:
         with self._lock:
             self.state = IDLE
             self.cooldown_until = self._clock() + cooldown
+            self.cooldown_reason = WAIT_PREPARING
 
     def _stop_llm(self):
         """(True, 0) if the LLM server is down and the VRAM is free; else (False, cooldown seconds)."""
@@ -390,7 +498,8 @@ class TurnManager:
         except Exception:
             return None
 
-    def _restore(self) -> None:
+    def _restore(self, after_turn: bool = False) -> None:
+        healthy = False
         try:
             self._unload_flux()
         except Exception:
@@ -401,6 +510,7 @@ class TurnManager:
                 if self._run_start() and self._wait_healthy():
                     self._info("LLM server is back after %.0f s", self._clock() - started)
                     self.stopped_by_us = False
+                    healthy = True
                     if self._marker is not None:
                         self._marker.clear()
                     break
@@ -413,6 +523,13 @@ class TurnManager:
             self._info("the LLM server was not stopped by this worker: not starting it")
         with self._lock:
             self.state = IDLE
+            self._restore_after_turn = False
+            if after_turn and healthy and self.min_llm_s > 0:
+                # The LLM server's guaranteed share before the next turn.
+                self.cooldown_until = max(self.cooldown_until, self._clock() + self.min_llm_s)
+                self.cooldown_reason = WAIT_COOLDOWN
+        if after_turn and healthy and self.min_llm_s > 0:
+            self._info("no new turn for %d s (FLUX_TURN_MIN_LLM_S)", self.min_llm_s)
 
     def recover_abandoned_turn(self, own_pid: int, is_alive: Callable[[int], bool],
                                gpu_lock_free: Callable[[], bool]) -> str:

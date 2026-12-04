@@ -86,12 +86,25 @@ Turns with an LLM server on the same GPU (optional, off by default; see turns.py
                        loss), the next worker finds it at startup: if the process that wrote it is gone, it
                        waits for the shared GPU lock to be free, runs the start command, waits up to
                        FLUX_TURN_START_TIMEOUT_S for the health URL and deletes it. A marker whose writer is
-                       still running is left alone.
+                       still running is left alone, so the folder must be writable only by the worker's user:
+                       on POSIX the worker refuses to start (exit code 78) if the folder or the marker
+                       belongs to another user or is writable by group or others; on Windows set the
+                       folder's permissions by hand (only the worker's user and Administrators may write).
+  FLUX_TURN_MIN_LLM_S  after a turn ends and the LLM server is healthy again, no new turn starts for this many
+                       seconds (default 600; 0 = off): /generate answers 503 + Retry-After (seconds left) and
+                       `X-Turn-Wait: cooldown`.
+  FLUX_TURN_MAX_S      a turn ends at most this many seconds after it started, plus the image being rendered
+                       then, even if images keep coming (default 600; 0 = no limit); later requests get 503 +
+                       Retry-After until the FLUX_TURN_MIN_LLM_S window has passed. With a steady stream of
+                       images the LLM server is up about MIN_LLM / (MIN_LLM + MAX + its start time) of the
+                       time: longer turns mean fewer restarts but longer gaps for the other LLM users.
   How a turn goes: the first /generate on a cold worker answers 503 + Retry-After at once and prepares the
   turn in the background (wait for the slot, stop the LLM server, wait for the VRAM); retried requests
   then render as usual. FLUX stays warm for FLUX_IDLE_UNLOAD_S so a batch runs in one turn; when it is
   unloaded (idle, /unload, error, watchdog) the LLM server is started again. On exit the worker starts the
   LLM server if it stopped it. Requests to the LLM server from other programs fail or queue during a turn.
+  The stop/start commands get only PATH, SYSTEMROOT, WINDIR, COMSPEC, TEMP and TMP from the worker's
+  environment (never FLUX_WORKER_TOKEN).
   Other programs that stop the LLM server for their own GPU jobs must use the same stop/start commands
   and hold the shared GPU lock (below) for the whole job, so the worker never restarts the LLM server in
   the middle of their job.
@@ -118,7 +131,8 @@ HTTP API
                   steps 1-32, guidance 0-8, prompt up to 12000 characters, one image per request,
                   reference images as base64 only (up to 40 megapixels each; decompression bombs are
                   refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active, LoRA
-                  switched too recently, LLM-server turn being prepared (with Retry-After) or output
+                  switched too recently, LLM-server turn being prepared or LLM share after a turn (with
+                  Retry-After and X-Turn-Wait = preparing | restoring | cooldown) or output
                   not verifiable -> 503; timeout -> 504; other
                   failures -> 500. Error details go
                   to the worker log only, never to the caller.
@@ -186,7 +200,15 @@ from validation import (
     validate_steps,
     write_json_atomic,
 )
-from turns import TurnManager, TurnMarker, command_name, parse_command, parse_turn_url
+from turns import (
+    TurnManager,
+    TurnMarker,
+    command_name,
+    marker_dir_problem,
+    parse_command,
+    parse_turn_url,
+    turn_command_env,
+)
 
 logger = logging.getLogger("flux-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -229,6 +251,8 @@ TURN_START_CMD = parse_command(os.environ.get("FLUX_TURN_START_CMD"))
 TURN_WAIT_IDLE_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_WAIT_IDLE_S"), 180)
 TURN_STOP_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_STOP_TIMEOUT_S"), 60)
 TURN_START_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_START_TIMEOUT_S"), 300)
+TURN_MIN_LLM_SECONDS = parse_non_negative_number(os.environ.get("FLUX_TURN_MIN_LLM_S"), 600)
+TURN_MAX_SECONDS = parse_non_negative_number(os.environ.get("FLUX_TURN_MAX_S"), 600)
 TURN_COMMAND_TIMEOUT_SECONDS = 60
 _turn_marker_env = os.environ.get("FLUX_TURN_MARKER_FILE", "").strip()
 TURN_MARKER_FILE = os.path.abspath(_turn_marker_env) if _turn_marker_env else ""
@@ -323,11 +347,13 @@ def llm_slot_busy():
 
 
 def run_turn_command(argv):
-    """Runs an operator command (no shell, no request data); True if it exits with 0. Logs only its name."""
+    """Runs an operator command (no shell, no request data, minimal environment without the token); True if
+    it exits with 0. Logs only its name."""
     name = command_name(argv)
     try:
         result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=TURN_COMMAND_TIMEOUT_SECONDS, check=False)
+                                stderr=subprocess.DEVNULL, timeout=TURN_COMMAND_TIMEOUT_SECONDS, check=False,
+                                env=turn_command_env(os.environ))
     except (OSError, subprocess.SubprocessError) as exc:
         logger.error("[turn] could not run %s: %s", name, type(exc).__name__)
         return False
@@ -679,6 +705,7 @@ turns = TurnManager(
     wait_idle_s=TURN_WAIT_IDLE_SECONDS, stop_timeout_s=TURN_STOP_TIMEOUT_SECONDS,
     start_timeout_s=TURN_START_TIMEOUT_SECONDS, idle_s=IDLE_UNLOAD_SECONDS, cold_mib=GPU_BUSY_MEMORY_MIB,
     marker=TurnMarker(TURN_MARKER_FILE, os.getpid(), pid_alive, time.time, log=logger) if TURN_MARKER_FILE else None,
+    min_llm_s=TURN_MIN_LLM_SECONDS, max_turn_s=TURN_MAX_SECONDS,
 ) if TURNS_ENABLED else None
 
 
@@ -817,13 +844,14 @@ def generate(req: GenerateRequest):
     if not assets_ready():
         raise HTTPException(status_code=503, detail="worker not ready")
 
-    # Turns: while the LLM server is being stopped (or restarted) answer 503 + Retry-After at once;
-    # the turn is prepared in the background and the retried request renders.
+    # Turns: while the LLM server is being stopped (or restarted), or has its guaranteed share after a
+    # turn, answer 503 + Retry-After at once; the turn is prepared in the background and the retried
+    # request renders.
     if turns is not None:
-        retry_after = turns.acquire()
+        retry_after, wait_reason = turns.acquire_reason()
         if retry_after is not None:
             raise HTTPException(status_code=503, detail="LLM server turn in progress, retry later",
-                                headers={"Retry-After": str(retry_after)})
+                                headers={"Retry-After": str(retry_after), "X-Turn-Wait": wait_reason})
 
     owner = make_lock_owner(os.getpid(), secrets.token_hex(8), time.time())
     if not take_lock(owner):
@@ -900,12 +928,24 @@ def main():
     if TURNS_ENABLED:
         if not TURN_STOP_CMD or not TURN_START_CMD:
             raise SystemExit("turns are on: set FLUX_TURN_STOP_CMD and FLUX_TURN_START_CMD")
-        logger.info("turns with the LLM server on: health %s, stop with %s, start with %s",
-                    TURN_HEALTH_URL, command_name(TURN_STOP_CMD), command_name(TURN_START_CMD))
+        logger.info("turns with the LLM server on: health %s, stop with %s, start with %s, "
+                    "turns of at most %s s, then at least %s s for the LLM server",
+                    TURN_HEALTH_URL, command_name(TURN_STOP_CMD), command_name(TURN_START_CMD),
+                    "%g" % TURN_MAX_SECONDS if TURN_MAX_SECONDS else "unlimited", "%g" % TURN_MIN_LLM_SECONDS)
         atexit.register(turns.shutdown)  # also when uvicorn stops without running the lifespan end
         if TURN_MARKER_FILE:
             if not os.path.isdir(os.path.dirname(TURN_MARKER_FILE)):
                 raise SystemExit("FLUX_TURN_MARKER_FILE: the folder %s does not exist" % os.path.dirname(TURN_MARKER_FILE))
+            if os.name == "nt":
+                logger.warning("FLUX_TURN_MARKER_FILE: make sure only this worker's user and Administrators can "
+                               "write the folder %s (permissions are not checked on Windows)",
+                               os.path.dirname(TURN_MARKER_FILE))
+            else:
+                problem = marker_dir_problem(TURN_MARKER_FILE)
+                if problem:
+                    logger.error("FLUX_TURN_MARKER_FILE: %s. Use a folder only this user can write (e.g. chmod "
+                                 "700), never a shared folder such as /tmp", problem)
+                    raise SystemExit(78)  # EX_CONFIG
             logger.info("turn marker file %s", TURN_MARKER_FILE)
     logger.info("model %s (%s), LoRA dir %s, default LoRA %s, GPU lock %s, Ollama check %s",
                 FLUX_MODEL, FLUX_ARCH, LORA_DIR, DEFAULT_LORA or "none", FLUX_GPU_LOCK, OLLAMA_URL or "off")
