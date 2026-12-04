@@ -61,6 +61,7 @@ const {
   GpuWaitCancelledError,
   GpuWaitTimeoutError,
   probeFluxState,
+  parseTurnWaitReason,
   probeHeavyServerState,
   runWithGpuBatchContext,
 } = await import('../server/ai/gpuArbiter.ts');
@@ -182,6 +183,7 @@ beforeEach(() => {
   worker.mode = 'idle';
   worker.turn503 = 0;
   worker.retryAfter = '1';
+  worker.turnWait = '';
   worker.pngBase64 = REAL_PNG;
   fast.chatReply = '{"answer":"fast"}';
   config.heavyLlm.model = HEAVY_MODEL;
@@ -451,6 +453,86 @@ describe('HEAVY_LLM_PROVIDER=openai: worker 503 + Retry-After while a turn is pr
       delete process.env.GPU_BATCH_MAX_WAIT_MIN;
     }
     assert.ok(generatePosts().length >= 2);
+  });
+});
+
+describe('HEAVY_LLM_PROVIDER=openai: worker 503 during the LLM share after a turn (X-Turn-Wait: cooldown)', () => {
+  test('parseTurnWaitReason', () => {
+    assert.equal(parseTurnWaitReason('cooldown'), 'cooldown');
+    assert.equal(parseTurnWaitReason(' Preparing '), 'preparing');
+    assert.equal(parseTurnWaitReason('restoring'), 'restoring');
+    assert.equal(parseTurnWaitReason('something'), null);
+    assert.equal(parseTurnWaitReason(null), null);
+  });
+
+  test('live: a Retry-After longer than FLUX_TURN_LIVE_WAIT_S gives the placeholder at once', async () => {
+    worker.turn503 = 100;
+    worker.retryAfter = '540';
+    worker.turnWait = 'cooldown';
+    const { arbiter } = makeArbiter();
+    const started = Date.now();
+    const { result, lines } = await captureInfo(() => arbiter.runFluxJob(imageCall));
+    assert.match(result, /\.svg$/);
+    assert.ok(Date.now() - started < 2000, `waited ${Date.now() - started} ms`);
+    assert.equal(generatePosts().length, 1);
+    assert.equal(arbiter.getStatus(), 'external_busy');
+    assert.ok(lines.includes('[gpu] image-job wait reason=llm-turn-cooldown retry_after=540s'), lines.join('\n'));
+    assert.ok(
+      lines.some((l) => /^\[gpu\] image-job placeholder: .* reason=llm-turn-cooldown waited=\d+s$/.test(l)),
+      lines.join('\n')
+    );
+  });
+
+  test('live: a short cooldown is waited for, then the real image', async () => {
+    worker.turn503 = 1;
+    worker.retryAfter = '1';
+    worker.turnWait = 'cooldown';
+    const { arbiter } = makeArbiter();
+    const { result, lines } = await captureInfo(() => arbiter.runFluxJob(imageCall));
+    assert.match(result, /\.png$/);
+    assert.equal(generatePosts().length, 2);
+    assert.ok(lines.includes('[gpu] image-job wait reason=llm-turn-cooldown retry_after=1s'), lines.join('\n'));
+  });
+
+  test('batch: honours a Retry-After of minutes without asking the worker again, shows the waiting state, cancel works', async () => {
+    worker.turn503 = 100;
+    worker.retryAfter = '600';
+    worker.turnWait = 'cooldown';
+    const { arbiter } = makeArbiter();
+    const waits: Array<{ waiting: boolean; reason: string | null }> = [];
+    const controller = new AbortController();
+    const { lines } = await captureInfo(async () => {
+      const batch = runWithGpuBatchContext({ signal: controller.signal, onWait: (i) => waits.push(i) }, () =>
+        arbiter.runFluxJob(imageCall, { priority: 'low' })
+      );
+      await waitFor(() => waits.length > 0);
+      await new Promise((r) => setTimeout(r, 1500));
+      // One request, then a quiet wait: no polling of the worker every second.
+      assert.equal(generatePosts().length, 1);
+      assert.ok(waits.every((w) => w.waiting && w.reason === 'llm-server'), JSON.stringify(waits));
+      controller.abort();
+      await assert.rejects(batch, GpuWaitCancelledError);
+    });
+    assert.ok(lines.includes('[gpu] image-job wait reason=llm-turn-cooldown retry_after=600s'), lines.join('\n'));
+    assert.equal(generatePosts().length, 1);
+  });
+
+  test('batch: GPU_BATCH_MAX_WAIT_MIN still bounds a long Retry-After', async () => {
+    worker.turn503 = 100;
+    worker.retryAfter = '600';
+    worker.turnWait = 'cooldown';
+    process.env.GPU_BATCH_MAX_WAIT_MIN = String(1 / 60); // 1 s
+    try {
+      const { arbiter } = makeArbiter();
+      const started = Date.now();
+      await captureInfo(() =>
+        assert.rejects(arbiter.runFluxJob(imageCall, { priority: 'low' }), GpuWaitTimeoutError)
+      );
+      assert.ok(Date.now() - started < 4000, `waited ${Date.now() - started} ms`);
+    } finally {
+      delete process.env.GPU_BATCH_MAX_WAIT_MIN;
+    }
+    assert.equal(generatePosts().length, 2);
   });
 });
 
