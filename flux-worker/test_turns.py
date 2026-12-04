@@ -4,6 +4,10 @@ import os
 import tempfile
 import unittest
 
+import math
+import stat
+from types import SimpleNamespace
+
 from turns import (
     COOLDOWN_SLOT_BUSY_S,
     COOLDOWN_STOP_FAILED_S,
@@ -14,9 +18,13 @@ from turns import (
     MARKER_START,
     RESTORING,
     RETRY_WHILE_PREPARING_S,
+    WAIT_COOLDOWN,
+    WAIT_PREPARING,
     TurnManager,
     TurnMarker,
     make_marker_owner,
+    marker_dir_problem,
+    turn_command_env,
     marker_action,
     parse_marker_pid,
     command_name,
@@ -82,7 +90,8 @@ class FakeNode:
 
 
 def make(node, **kwargs):
-    options = dict(wait_idle_s=180, stop_timeout_s=60, start_timeout_s=300, idle_s=120, cold_mib=4096, poll_s=1.0)
+    options = dict(wait_idle_s=180, stop_timeout_s=60, start_timeout_s=300, idle_s=120, cold_mib=4096, poll_s=1.0,
+                   min_llm_s=0, max_turn_s=0)
     options.update(kwargs)
     return TurnManager(
         llm_up=node.llm_up, slot_busy=node.slot_busy, gpu_memory_mib=node.gpu_memory_mib,
@@ -261,6 +270,277 @@ class TurnTests(unittest.TestCase):
         turns = make(node)
         turns.shutdown()
         self.assertEqual(node.events, [])
+
+
+MIN_LLM_S = 600
+MAX_TURN_S = 600
+RENDER_S = 12
+HOUR = 3600
+
+
+class MeteredNode(FakeNode):
+    """FakeNode that measures how long the LLM server is down and how long each turn lasts."""
+
+    def __init__(self):
+        super().__init__()
+        self.down_since = None
+        self.down_total = 0.0
+        self.turn_lengths = []   # from the stop command to FLUX being unloaded for the restart
+        self.stopped_at = None
+
+    def llm_up(self):
+        was_running = self.llm_running
+        up = super().llm_up()
+        if up and not was_running and self.down_since is not None:
+            self.down_total += self.now - self.down_since
+            self.down_since = None
+        return up
+
+    def run_stop(self):
+        result = super().run_stop()
+        if not self.llm_running and self.down_since is None:
+            self.down_since = self.now
+            self.stopped_at = self.now
+        return result
+
+    def unload_flux(self):
+        if self.stopped_at is not None:
+            self.turn_lengths.append(self.now - self.stopped_at)
+            self.stopped_at = None
+        super().unload_flux()
+
+    def down_until(self, end):
+        return self.down_total + (end - self.down_since if self.down_since is not None else 0.0)
+
+
+def simulate(every_s, duration_s=HOUR, **kwargs):
+    """A caller asks for one image every `every_s` seconds for `duration_s`, with the worker's watchdog
+    (tick once a second, FLUX unloaded after idle_s without renders). A 503 drops that image.
+    Returns (node, turns, retries) where retries lists the (Retry-After, reason) of each 503."""
+    node = MeteredNode()
+    options = dict(min_llm_s=MIN_LLM_S, max_turn_s=MAX_TURN_S)
+    options.update(kwargs)
+    turns = make(node, **options)
+    start = node.now
+    end = start + duration_s
+    next_request = start
+    last_render = None
+    retries = []
+    while node.now < end:
+        if node.now >= next_request:
+            next_request += every_s
+            retry, reason = turns.acquire_reason()
+            if retry is None:
+                assert not node.llm_running, "rendering while the LLM server runs"
+                node.flux_loaded = True
+                node.events.append("render")
+                node.now += RENDER_S
+                last_render = node.now
+                turns.release()
+            else:
+                retries.append((retry, reason))
+        # watchdog
+        turns.tick(flux_warm=node.flux_loaded)
+        if node.flux_loaded and last_render is not None and node.now - last_render >= turns.idle_s:
+            node.unload_flux()
+            turns.end_turn("idle")
+        node.now += 1
+    return node, turns, retries, end
+
+
+class FairShareTests(unittest.TestCase):
+    """FLUX_TURN_MIN_LLM_S and FLUX_TURN_MAX_S: a stream of images can no longer keep the LLM server down."""
+
+    def check_share(self, every_s, duration_s=HOUR):
+        node, turns, retries, end = simulate(every_s, duration_s)
+        down = node.down_until(end)
+        up = 1 - down / duration_s
+        cycles = node.events.count("stop")
+        self.assertGreaterEqual(cycles, 2)
+        # Each cycle is at least a turn's worth of images plus MIN_LLM_S of LLM time.
+        self.assertLessEqual(cycles, math.ceil(duration_s / (MIN_LLM_S + RENDER_S)))
+        # Each cycle keeps the LLM server down for at most a turn (+ the render in progress) and its restart.
+        self.assertLessEqual(down, cycles * (MAX_TURN_S + RENDER_S + node.start_delay + 2))
+        for length in node.turn_lengths:
+            # Never longer than FLUX_TURN_MAX_S, plus the image being rendered when the limit is reached.
+            self.assertLessEqual(length, MAX_TURN_S + RENDER_S + 1)
+        self.assertTrue(any(reason == WAIT_COOLDOWN for _, reason in retries))
+        return up, cycles, node
+
+    def test_image_every_130_s_for_an_hour(self):
+        # Before the limits: 22 turns and the LLM server down 71% of the hour (render 12 s + 118 s of
+        # idle keeps FLUX warm, so every turn now runs into FLUX_TURN_MAX_S).
+        up, cycles, node = self.check_share(130)
+        self.assertLessEqual(cycles, math.ceil(HOUR / (MIN_LLM_S + MAX_TURN_S)))
+        # The LLM server's own restart (20 s here) is down time too, and the hour starts with a turn.
+        self.assertGreaterEqual(up, MIN_LLM_S / (MIN_LLM_S + MAX_TURN_S + node.start_delay + 1) - 0.01)
+        self.assertGreater(up, 0.45)
+
+    def test_long_run_share(self):
+        for every_s in (130, 60, RENDER_S):
+            up, _, node = self.check_share(every_s, duration_s=10 * HOUR)
+            self.assertGreaterEqual(
+                up, MIN_LLM_S / (MIN_LLM_S + MAX_TURN_S + RENDER_S + node.start_delay + 2), every_s)
+
+    def test_image_every_60_s_ends_at_max_turn(self):
+        # Under the idle timeout: without FLUX_TURN_MAX_S the LLM server would never come back.
+        _, _, node = self.check_share(60)
+        self.assertTrue(any(length >= MAX_TURN_S for length in node.turn_lengths))
+
+    def test_images_back_to_back(self):
+        self.check_share(RENDER_S)
+
+    def test_without_limits_the_llm_never_comes_back(self):
+        # The problem the limits solve (FLUX_TURN_MIN_LLM_S=0 and FLUX_TURN_MAX_S=0).
+        node, _, _, end = simulate(60, min_llm_s=0, max_turn_s=0)
+        self.assertEqual(node.events.count("stop"), 1)
+        self.assertGreater(node.down_until(end), HOUR - 5)
+
+    def test_cooldown_answers_503_with_the_seconds_left(self):
+        node = FakeNode()
+        turns = make(node, min_llm_s=MIN_LLM_S, max_turn_s=MAX_TURN_S)
+        self.assertIsNone(render(node, turns))
+        idle_unload(node, turns, 120)
+        self.assertEqual(turns.state, IDLE)
+        self.assertTrue(node.llm_up())
+        back = node.now
+        self.assertEqual(turns.acquire_reason(), (MIN_LLM_S, WAIT_COOLDOWN))
+        node.now = back + 250.5
+        self.assertEqual(turns.acquire_reason(), (math.ceil(MIN_LLM_S - 250.5), WAIT_COOLDOWN))
+        self.assertEqual(node.events.count("stop"), 1)
+        node.now = back + MIN_LLM_S
+        self.assertIsNone(render(node, turns))
+        self.assertEqual(node.events.count("stop"), 2)
+
+    def test_requests_after_max_turn_wait_for_the_cooldown(self):
+        node = FakeNode()
+        turns = make(node, min_llm_s=MIN_LLM_S, max_turn_s=MAX_TURN_S)
+        self.assertIsNone(render(node, turns))
+        node.now = turns.turn_started + MAX_TURN_S
+        retry, reason = turns.acquire_reason()  # ends the turn (the LLM server starts again)
+        self.assertEqual(reason, WAIT_COOLDOWN)
+        self.assertGreaterEqual(retry, 1)
+        self.assertEqual(turns.state, IDLE)
+        self.assertEqual(node.events[-1], "start")
+        self.assertTrue(node.llm_up())
+        self.assertEqual(retry, MIN_LLM_S)  # the LLM server is back: the full window is left
+
+    def test_max_turn_waits_for_the_render_in_progress(self):
+        node = FakeNode()
+        turns = make(node, min_llm_s=MIN_LLM_S, max_turn_s=MAX_TURN_S)
+        self.assertIsNone(turns.acquire())
+        node.now += MAX_TURN_S
+        turns.tick(flux_warm=True)
+        self.assertEqual(turns.state, FLUX)  # never interrupts a render
+        retry, reason = turns.acquire_reason()
+        self.assertEqual((retry, reason), (MIN_LLM_S, WAIT_COOLDOWN))
+        turns.release()
+        self.assertEqual(turns.state, IDLE)
+        self.assertEqual(node.events, ["stop", "start"])
+
+    def test_restoring_after_a_turn_announces_the_cooldown(self):
+        node = FakeNode()
+        spawned = []
+        turns = TurnManager(
+            llm_up=node.llm_up, slot_busy=node.slot_busy, gpu_memory_mib=node.gpu_memory_mib,
+            run_stop=node.run_stop, run_start=node.run_start, unload_flux=node.unload_flux,
+            clock=node.clock, sleep=node.sleep, spawn=spawned.append)
+        self.assertEqual(turns.acquire_reason(), (RETRY_WHILE_PREPARING_S, WAIT_PREPARING))
+        spawned.pop()()
+        self.assertIsNone(turns.acquire())
+        turns.release()
+        turns.end_turn("idle")
+        self.assertEqual(turns.state, RESTORING)
+        self.assertEqual(turns.acquire_reason(), (600, WAIT_COOLDOWN))  # defaults: 600 s each
+        spawned.pop()()
+        self.assertEqual(turns.acquire_reason()[1], WAIT_COOLDOWN)
+
+    def test_no_cooldown_when_the_restart_fails(self):
+        node = FakeNode()
+        turns = make(node, min_llm_s=MIN_LLM_S, max_turn_s=MAX_TURN_S, start_timeout_s=50)
+        render(node, turns)
+        node.start_works = False
+        idle_unload(node, turns, 120)
+        self.assertNotEqual(turns.acquire_reason()[1], WAIT_COOLDOWN)
+
+    def test_limits_off_with_zero(self):
+        node = FakeNode()
+        turns = make(node, min_llm_s=0, max_turn_s=0)
+        render(node, turns)
+        node.now += 10_000
+        turns.tick(flux_warm=True)
+        self.assertEqual(turns.state, FLUX)
+        idle_unload(node, turns, 120)
+        self.assertIsNone(render(node, turns))
+
+
+class TurnCommandEnvTests(unittest.TestCase):
+    def test_only_the_minimal_keys(self):
+        environ = {"PATH": "/usr/bin", "SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows",
+                   "COMSPEC": r"C:\Windows\system32\cmd.exe", "TEMP": "/tmp/a", "TMP": "/tmp/b",
+                   "FLUX_WORKER_TOKEN": "secret", "HEAVY_LLM_API_KEY": "k", "HOME": "/home/x",
+                   "LD_PRELOAD": "/evil.so", "PYTHONPATH": "/x"}
+        self.assertEqual(turn_command_env(environ), {
+            "PATH": "/usr/bin", "SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows",
+            "COMSPEC": r"C:\Windows\system32\cmd.exe", "TEMP": "/tmp/a", "TMP": "/tmp/b"})
+
+    def test_missing_keys_are_skipped(self):
+        self.assertEqual(turn_command_env({"PATH": "/bin", "FLUX_WORKER_TOKEN": "t"}), {"PATH": "/bin"})
+        self.assertEqual(turn_command_env({}), {})
+
+
+def fake_stat(entries):
+    def stat_fn(path):
+        if path not in entries:
+            raise FileNotFoundError(path)
+        mode, uid = entries[path]
+        return SimpleNamespace(st_mode=mode, st_uid=uid)
+    return stat_fn
+
+
+class MarkerDirTests(unittest.TestCase):
+    """B2: a folder others can write lets them plant a marker that turns off the recovery."""
+    UID = 1000
+    DIR = "/srv/flux"
+    PATH = "/srv/flux/turn.marker"
+
+    def problem(self, entries):
+        return marker_dir_problem(self.PATH, uid=self.UID, stat_fn=fake_stat(entries))
+
+    def test_private_folder_is_accepted(self):
+        self.assertIsNone(self.problem({self.DIR: (stat.S_IFDIR | 0o700, self.UID)}))
+        self.assertIsNone(self.problem({self.DIR: (stat.S_IFDIR | 0o755, self.UID)}))
+        self.assertIsNone(self.problem({self.DIR: (stat.S_IFDIR | 0o755, 0),
+                                        self.PATH: (stat.S_IFREG | 0o644, self.UID)}))
+
+    def test_folder_writable_by_group_or_others_is_refused(self):
+        self.assertIn("group or others", self.problem({self.DIR: (stat.S_IFDIR | 0o770, self.UID)}))
+        self.assertIn("group or others", self.problem({self.DIR: (stat.S_IFDIR | 0o757, self.UID)}))
+        # A shared /tmp (sticky bit) is refused too.
+        self.assertIn("group or others", self.problem({self.DIR: (stat.S_IFDIR | 0o1777, 0)}))
+
+    def test_marker_writable_by_others_or_owned_by_another_user_is_refused(self):
+        folder = {self.DIR: (stat.S_IFDIR | 0o700, self.UID)}
+        self.assertIn("group or others",
+                      self.problem(dict(folder, **{self.PATH: (stat.S_IFREG | 0o666, self.UID)})))
+        self.assertIn("another user", self.problem(dict(folder, **{self.PATH: (stat.S_IFREG | 0o600, 1001)})))
+
+    def test_folder_of_another_user_or_missing_is_refused(self):
+        self.assertIn("another user", self.problem({self.DIR: (stat.S_IFDIR | 0o755, 1001)}))
+        self.assertIn("cannot read", self.problem({}))
+        self.assertIn("not a folder", self.problem({self.DIR: (stat.S_IFREG | 0o600, self.UID)}))
+
+    def test_real_folder(self):
+        directory = tempfile.mkdtemp(prefix="living-table-marker-dir-")
+        try:
+            path = os.path.join(directory, "turn.marker")
+            os.chmod(directory, 0o700)
+            self.assertIsNone(marker_dir_problem(path))
+            os.chmod(directory, 0o777)
+            self.assertIsNotNone(marker_dir_problem(path))
+        finally:
+            os.chmod(directory, 0o700)
+            os.rmdir(directory)
 
 
 OWN_PID = 4242
