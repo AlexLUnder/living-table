@@ -9,7 +9,7 @@ import { withRandomSuffix } from '../fileNames.js';
 import { isLoopbackUrl } from '../localUrl.js';
 import { tr } from '../i18n.js';
 import type { AudioMusic } from '../types.js';
-import { fluxWorkerHeaders, getGpuFallback } from './gpuArbiter.js';
+import { fluxWorkerHeaders, getGpuFallback, isGpuWaitError, parseRetryAfterMs, waitForImageTurn } from './gpuArbiter.js';
 import { getAiRuntimeSettings, logUpstreamError, resolveEffectiveKey } from './runtimeConfig.js';
 
 const execFileAsync = promisify(execFile);
@@ -335,6 +335,8 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
   const fluxHeaders = fluxWorkerHeaders({ 'Content-Type': 'application/json' });
   let skipLoraAfterBlack = false;
   let timeoutRetried = false;
+  // Turno del server LLM sul nodo GPU (HEAVY_LLM_PROVIDER=openai): 503 + Retry-After mentre il worker lo prepara.
+  let turn: { firstSeenAt: number; logged?: boolean } | null = null;
 
   for (let attemptIdx = 0; attemptIdx <= retryDelays.length; attemptIdx++) {
     const controller = new AbortController();
@@ -355,6 +357,16 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
         signal: controller.signal,
       });
       clearTimeout(timer);
+
+      const retryAfterMs = res.status === 503 ? parseRetryAfterMs(res.headers.get('retry-after')) : null;
+      if (retryAfterMs !== null && config.heavyLlm.provider === 'openai') {
+        await res.body?.cancel().catch(() => {});
+        turn ??= { firstSeenAt: Date.now() };
+        if ((await waitForImageTurn(retryAfterMs, turn)) === 'give-up') return generateViaMock(req, id);
+        // L'attesa del turno non consuma i tentativi normali.
+        attemptIdx -= 1;
+        continue;
+      }
 
       if ((res.status === 503 || res.status === 429) && attemptIdx < retryDelays.length) {
         const delayMs = retryDelays[attemptIdx];
@@ -388,6 +400,8 @@ async function generateViaHttp(req: VisualGenRequest, id: string): Promise<strin
       return `/generated/${filename}`;
     } catch (err) {
       clearTimeout(timer);
+      // Batch annullato o oltre GPU_BATCH_MAX_WAIT_MIN durante l'attesa del turno: lo gestisce Prep Studio.
+      if (isGpuWaitError(err)) throw err;
       const isAbort = err instanceof Error && err.name === 'AbortError';
       if (isAbort && !timeoutRetried) {
         timeoutRetried = true;

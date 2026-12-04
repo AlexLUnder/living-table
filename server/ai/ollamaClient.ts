@@ -9,10 +9,12 @@ import {
   gpuArbiter,
   noteHeavyOllamaUse,
   probeFluxBusy,
+  probeHeavyServerState,
   probeOllamaPs,
   safeUnloadHeavyOllama,
   sameOllamaModel,
   sleep,
+  type HeavyServerProbe,
   type QueuePriority,
 } from './gpuArbiter.js';
 import {
@@ -58,14 +60,24 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
   const rt = getAiRuntimeSettings();
   const checkLocalFast = rt.llmProvider === 'local';
   const checkLocalHeavy = rt.llmProvider === 'local';
+  // Modello pesante su un server OpenAI-compatibile: /health e /slots invece di Ollama.
+  const heavyOpenAi = config.heavyLlm.provider === 'openai';
   const checkLocalWhisper = rt.sttProvider === 'local';
   const checkLocalTts = rt.ttsProvider === 'local';
   const checkLocalFlux = rt.imageProvider === 'local';
 
+  let heavyServer: HeavyServerProbe | null = null;
   const [miniOk, gpuNodeOk, whisperOk, fluxHttpOk, ttsOk, miniPs, gpuNodePs, fluxExternalBusy] =
     await Promise.all([
       checkLocalFast ? pingJson(`${config.ollamaFastUrl}/api/tags`) : Promise.resolve(false),
-      checkLocalHeavy ? pingJson(`${config.ollamaHeavyUrl}/api/tags`) : Promise.resolve(false),
+      checkLocalHeavy
+        ? heavyOpenAi
+          ? probeHeavyServerState(config.heavyLlm, 1500).then((p) => {
+              heavyServer = p;
+              return p.state !== 'unavailable';
+            })
+          : pingJson(`${config.ollamaHeavyUrl}/api/tags`)
+        : Promise.resolve(false),
       checkLocalWhisper ? pingJson(`${config.whisperUrl}/health`) : Promise.resolve(false),
       checkLocalFlux
         ? config.visualAdapter === 'http'
@@ -74,7 +86,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
         : Promise.resolve(false),
       checkLocalTts ? pingJson(`${config.ttsUrl}/health`) : Promise.resolve(false),
       checkLocalFast ? probeOllamaPs(config.ollamaFastUrl) : Promise.resolve([] as string[]),
-      checkLocalHeavy ? probeOllamaPs(config.ollamaHeavyUrl) : Promise.resolve([] as string[]),
+      checkLocalHeavy && !heavyOpenAi ? probeOllamaPs(config.ollamaHeavyUrl) : Promise.resolve([] as string[]),
       // Occupato "da altri": se la generazione in corso è di questo server non conta.
       checkLocalFlux
         ? probeFluxBusy().then((busy) => busy && !gpuArbiter.isRunningOwnFluxJob())
@@ -120,7 +132,19 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
             label: `Cloud Heavy (${rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || t('health.none')})`,
             detail: cloudLlmReady ? t('health.byokReady') : t('health.keyMissing'),
           }
-        : {
+        : heavyOpenAi
+          ? {
+              online: gpuNodeOk,
+              label: t('health.gpuNodeServerLabel', { model: config.heavyLlm.model }),
+              detail: !gpuNodeOk
+                ? t('health.heavyServerUnavailable')
+                : gpuNodePending > 0
+                  ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: config.heavyLlm.model })
+                  : (heavyServer as HeavyServerProbe | null)?.state === 'busy'
+                    ? t('health.heavyServerBusy')
+                    : t('health.gpuNodeOnline'),
+            }
+          : {
             online: gpuNodeOk,
             label: t('health.gpuNodeLabel', { model: config.ollamaHeavyModel }),
             detail: !gpuNodeOk
@@ -379,6 +403,17 @@ function extractOpenAiContent(payload: unknown): string {
   return '';
 }
 
+/** Campi che un endpoint locale (HEAVY_LLM_*) ha rifiutato con 400: per tutta la vita del processo non li riceve più. */
+const heavyRejectedFields = new Set<string>();
+
+/**
+ * Modello pesante su un endpoint locale OpenAI-compatibile (HEAVY_LLM_*): chiave facoltativa,
+ * `chat_template_kwargs` inviato, campi rifiutati con 400 ricordati, ragionamento `<think>` tolto.
+ */
+interface LocalHeavyChatOptions {
+  chatTemplateKwargs?: Record<string, unknown>;
+}
+
 async function callOpenAiCompatChat(
   baseUrl: string,
   apiKey: string,
@@ -386,16 +421,19 @@ async function callOpenAiCompatChat(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs: number,
-  genOptions?: { temperature?: number; seed?: number; maxTokens?: number }
+  genOptions?: { temperature?: number; seed?: number; maxTokens?: number },
+  localHeavy?: LocalHeavyChatOptions
 ): Promise<string> {
   if (!baseUrl) {
     throw new OllamaOfflineError('URL provider Cloud LLM non configurato');
   }
-  if (!apiKey && !isLoopbackUrl(baseUrl)) {
+  if (!apiKey && !isLoopbackUrl(baseUrl) && !localHeavy) {
     throw new OllamaOfflineError('API key Cloud LLM mancante (configurala in Lobby → Configura AI)');
   }
 
   const endpoint = buildOpenAiEndpoint(baseUrl, '/chat/completions');
+  const label = localHeavy ? 'Heavy LLM' : 'Cloud LLM';
+  const fieldKey = (field: string) => `${endpoint} ${model} ${field}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
   if (baseUrl.toLowerCase().includes('openrouter.ai')) {
@@ -403,7 +441,10 @@ async function callOpenAiCompatChat(
     headers['X-Title'] = 'Living Table';
   }
 
-  let useJsonResponseFormat = true;
+  let useJsonResponseFormat = !(localHeavy && heavyRejectedFields.has(fieldKey('response_format')));
+  let useTemplateKwargs = Boolean(
+    localHeavy?.chatTemplateKwargs && !heavyRejectedFields.has(fieldKey('chat_template_kwargs'))
+  );
   const retryDelays = [2000, 5000];
   let lastError: unknown;
 
@@ -421,6 +462,7 @@ async function callOpenAiCompatChat(
         ],
       };
       if (useJsonResponseFormat) body.response_format = { type: 'json_object' };
+      if (useTemplateKwargs) body.chat_template_kwargs = localHeavy?.chatTemplateKwargs;
       if (genOptions?.seed !== undefined) body.seed = genOptions.seed;
       if (genOptions?.maxTokens !== undefined) body.max_tokens = genOptions.maxTokens;
 
@@ -433,19 +475,33 @@ async function callOpenAiCompatChat(
       });
       clearTimeout(timer);
 
-      if (res.status === 400 && useJsonResponseFormat) {
+      if (res.status === 400 && (useJsonResponseFormat || useTemplateKwargs)) {
         const errBody = await res.text().catch(() => '');
-        if (errBody.toLowerCase().includes('response_format') || errBody.toLowerCase().includes('json_object')) {
-          useJsonResponseFormat = false;
+        const lower = errBody.toLowerCase();
+        if (useTemplateKwargs && (lower.includes('chat_template_kwargs') || lower.includes('enable_thinking'))) {
+          // Endpoint locale che non accetta chat_template_kwargs: una sola nuova richiesta senza, e lo si ricorda.
+          useTemplateKwargs = false;
+          heavyRejectedFields.add(fieldKey('chat_template_kwargs'));
+          console.warn(`[${label}] ${model} rejected chat_template_kwargs: sending requests without it from now on.`);
+          attemptIdx -= 1;
           continue;
         }
-        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
-        throw new Error(`Cloud LLM ${model} HTTP 400`);
+        if (useJsonResponseFormat && (lower.includes('response_format') || lower.includes('json_object'))) {
+          useJsonResponseFormat = false;
+          if (localHeavy) {
+            heavyRejectedFields.add(fieldKey('response_format'));
+            console.warn(`[${label}] ${model} rejected response_format: sending requests without it from now on.`);
+            attemptIdx -= 1;
+          }
+          continue;
+        }
+        logUpstreamError(label, res.status, errBody, apiKey);
+        throw new Error(`${label} ${model} HTTP 400`);
       }
       if (res.status === 429 || res.status === 503) {
         const errBody = await res.text().catch(() => '');
-        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
-        lastError = new Error(`Cloud LLM ${model} rate/busy (${res.status})`);
+        logUpstreamError(label, res.status, errBody, apiKey);
+        lastError = new Error(`${label} ${model} rate/busy (${res.status})`);
         if (attemptIdx < retryDelays.length) {
           await sleep(retryDelays[attemptIdx]);
           continue;
@@ -454,18 +510,41 @@ async function callOpenAiCompatChat(
       }
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
-        logUpstreamError('Cloud LLM', res.status, errBody, apiKey);
-        throw new Error(`Cloud LLM ${model} HTTP ${res.status}`);
+        logUpstreamError(label, res.status, errBody, apiKey);
+        throw new Error(`${label} ${model} HTTP ${res.status}`);
       }
       const payload = await res.json();
-      return extractOpenAiContent(payload);
+      // Solo `content`: `reasoning_content` viene ignorato; dal modello pesante locale si toglie anche <think>.
+      const content = extractOpenAiContent(payload);
+      return localHeavy ? stripThinkBlocks(content) : content;
     } catch (err) {
       clearTimeout(timer);
       lastError = err;
       throw err;
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Cloud LLM request failed');
+  throw lastError instanceof Error ? lastError : new Error(`${label} request failed`);
+}
+
+/** Modello pesante sull'endpoint locale OpenAI-compatibile (HEAVY_LLM_PROVIDER=openai). */
+function callHeavyOpenAiChat(
+  systemPrompt: string,
+  userPrompt: string,
+  timeoutMs: number,
+  genOptions?: { temperature?: number; seed?: number; maxTokens?: number }
+): Promise<string> {
+  const h = config.heavyLlm;
+  // Stesso significato di OLLAMA_THINK: false (predefinito) spegne il ragionamento, true lo accende,
+  // omit non invia il campo. top_k/top_p non si inviano: il server usa i propri.
+  const think = config.ollamaSampling.think;
+  return callOpenAiCompatChat(h.baseUrl, h.apiKey, h.model, systemPrompt, userPrompt, timeoutMs, genOptions, {
+    chatTemplateKwargs: think === 'omit' ? undefined : { enable_thinking: think === 'true' },
+  });
+}
+
+/** Nome del modello pesante locale (Ollama o endpoint OpenAI-compatibile). */
+function localHeavyModelName(): string {
+  return config.heavyLlm.provider === 'openai' ? config.heavyLlm.model : config.ollamaHeavyModel;
 }
 
 export async function chatJson<T>(
@@ -547,6 +626,13 @@ export async function chatJson<T>(
         ? (options?.heavyTimeoutMs ?? 35000)
         : (options?.fastTimeoutMs ?? 14000);
     const exec = async () => {
+      if (t === 'heavy' && config.heavyLlm.provider === 'openai') {
+        const content = await callHeavyOpenAiChat(systemPrompt, userPrompt, timeout, {
+          temperature: options?.temperature,
+          seed: options?.seed,
+        });
+        return JSON.parse(stripMarkdownFences(content)) as T;
+      }
       let content: string;
       try {
         content = await callOllamaChat(
@@ -601,7 +687,7 @@ export async function chatJson<T>(
         return { data, usedTier: 'fast' };
       } catch (err2) {
         throw new OllamaOfflineError(
-          `Né il nodo GPU (${config.ollamaHeavyModel}) né il server locale (${config.ollamaFastModel}) sono raggiungibili: ${
+          `Né il nodo GPU (${localHeavyModelName()}) né il server locale (${config.ollamaFastModel}) sono raggiungibili: ${
             err2 instanceof Error ? err2.message : String(err2)
           }`
         );
@@ -793,7 +879,9 @@ export async function testAiConnection(
   if (effective.llmProvider === 'local') {
     const [fastOk, heavyOk] = await Promise.all([
       pingJson(`${config.ollamaFastUrl}/api/tags`, 2500),
-      pingJson(`${config.ollamaHeavyUrl}/api/tags`, 2500),
+      config.heavyLlm.provider === 'openai'
+        ? probeHeavyServerState(config.heavyLlm, 2500).then((p) => p.state !== 'unavailable')
+        : pingJson(`${config.ollamaHeavyUrl}/api/tags`, 2500),
     ]);
     const latencyMs = Date.now() - started;
     if (fastOk || heavyOk) {
@@ -801,7 +889,7 @@ export async function testAiConnection(
         ok: true,
         latencyMs,
         detail: tr(language, 'aiTest.localReachable', { fast: fastOk ? 'ON' : 'OFF', heavy: heavyOk ? 'ON' : 'OFF' }),
-        model: fastOk ? config.ollamaFastModel : config.ollamaHeavyModel,
+        model: fastOk ? config.ollamaFastModel : localHeavyModelName(),
       };
     }
     return {
