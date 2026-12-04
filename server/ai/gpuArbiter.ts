@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
-import { config } from '../config.js';
+import { config, type HeavyLlmProvider } from '../config.js';
 import type { GpuNodeStatus } from '../types.js';
 import { getAiRuntimeSettings } from './runtimeConfig.js';
 
@@ -253,6 +253,57 @@ export async function probeOllamaState(baseUrl: string, timeoutMs = 1800): Promi
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Server LLM pesante OpenAI-compatibile (HEAVY_LLM_PROVIDER=openai, es. llama-server con un solo slot):
+ * - 'idle': /health ok e nessuno slot in elaborazione;
+ * - 'busy': uno slot è in elaborazione (lo usa un altro programma) o la sonda non risponde in tempo;
+ * - 'unavailable': /health non ok (in caricamento) o server irraggiungibile (anche connessione rifiutata:
+ *   durante un turno immagini il server viene fermato apposta).
+ */
+export interface HeavyServerProbe {
+  state: 'idle' | 'busy' | 'unavailable';
+  cause: 'ok' | 'slot-busy' | 'unresponsive' | 'health-not-ok' | 'unreachable';
+}
+
+export async function probeHeavyServerState(
+  opts: { healthUrl: string; slotsUrl: string; apiKey?: string },
+  timeoutMs = 1800
+): Promise<HeavyServerProbe> {
+  const headers: Record<string, string> = opts.apiKey ? { Authorization: `Bearer ${opts.apiKey}` } : {};
+  const get = async (url: string): Promise<{ res: Response; body: unknown } | { error: 'busy' | 'offline' }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { headers, redirect: 'error', signal: controller.signal });
+      const body = await res.json().catch(() => null);
+      return { res, body };
+    } catch (err) {
+      return { error: classifyProbeError(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const health = await get(opts.healthUrl);
+  if ('error' in health) {
+    return health.error === 'busy' ? { state: 'busy', cause: 'unresponsive' } : { state: 'unavailable', cause: 'unreachable' };
+  }
+  const status = (health.body as { status?: unknown } | null)?.status;
+  if (!health.res.ok || (typeof status === 'string' && status.toLowerCase() !== 'ok')) {
+    return { state: 'unavailable', cause: 'health-not-ok' };
+  }
+  if (!opts.slotsUrl) return { state: 'idle', cause: 'ok' };
+
+  const slots = await get(opts.slotsUrl);
+  if ('error' in slots) {
+    return slots.error === 'busy' ? { state: 'busy', cause: 'unresponsive' } : { state: 'unavailable', cause: 'unreachable' };
+  }
+  // /slots non disponibile (es. disattivato sul server): non si può sapere se è occupato, si procede.
+  if (!slots.res.ok || !Array.isArray(slots.body)) return { state: 'idle', cause: 'ok' };
+  const processing = slots.body.some((s) => (s as { is_processing?: unknown } | null)?.is_processing === true);
+  return processing ? { state: 'busy', cause: 'slot-busy' } : { state: 'idle', cause: 'ok' };
 }
 
 export async function probeOllamaPs(baseUrl: string, timeoutMs = 1800): Promise<string[]> {
@@ -591,7 +642,8 @@ export function isGpuWaitError(err: unknown): err is GpuWaitTimeoutError | GpuWa
   return err instanceof GpuWaitTimeoutError || err instanceof GpuWaitCancelledError;
 }
 
-export type GpuExternalReason = 'flux' | 'ollama';
+/** 'llm-server': il server LLM pesante OpenAI-compatibile è occupato o non disponibile (es. turno immagini). */
+export type GpuExternalReason = 'flux' | 'ollama' | 'llm-server';
 
 export interface GpuWaitInfo {
   /** true mentre il lavoro aspetta il nodo GPU; false quando riparte. */
@@ -628,6 +680,85 @@ export function getGpuFallback(): GpuFallbackContext | null {
   return fallbackStore.getStore() ?? null;
 }
 
+/** Contesto del lavoro in corso sul nodo GPU: priorità e segnalazione "occupato da un altro programma". */
+export interface GpuJobContext {
+  priority: QueuePriority;
+  /** Solo dal vivo: il lavoro ha ripiegato (segnaposto) perché il nodo GPU era occupato. */
+  markExternalBusy: () => void;
+}
+
+const jobContextStore = new AsyncLocalStorage<GpuJobContext>();
+
+export function getGpuJobContext(): GpuJobContext | null {
+  return jobContextStore.getStore() ?? null;
+}
+
+function readFluxTurnLiveWaitMs(): number {
+  const seconds = Number((process.env.FLUX_TURN_LIVE_WAIT_S ?? '').trim() || 240);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 240_000;
+}
+
+/** Retry-After (secondi interi o data HTTP) in ms; null se assente o illeggibile. */
+export function parseRetryAfterMs(raw: string | null, now = Date.now()): number | null {
+  const value = (raw ?? '').trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+/**
+ * Il worker immagini ha risposto 503 con Retry-After mentre prepara un turno (ferma il server LLM).
+ * Dal vivo si aspetta al massimo FLUX_TURN_LIVE_WAIT_S (240 s) dalla prima risposta, poi segnaposto
+ * ('give-up'); un batch riprova con le regole di attesa di sempre (annullamento e GPU_BATCH_MAX_WAIT_MIN,
+ * che lanciano GpuWaitCancelledError / GpuWaitTimeoutError). Ritorna 'retry' dopo aver aspettato.
+ */
+export async function waitForImageTurn(
+  retryAfterMs: number,
+  turn: { firstSeenAt: number; logged?: boolean }
+): Promise<'retry' | 'give-up'> {
+  const job = getGpuJobContext();
+  const elapsed = Date.now() - turn.firstSeenAt;
+  const delay = Math.min(Math.max(retryAfterMs, 250), 30_000);
+  const logWait = () => {
+    if (turn.logged) return;
+    turn.logged = true;
+    console.info(`[gpu] image-job wait: image worker is preparing a turn retry_after=${Math.round(delay / 1000)}s`);
+  };
+  if (job?.priority === 'low') {
+    const ctx = batchContextStore.getStore();
+    const maxWait = readMaxBatchWaitMs();
+    if (ctx?.signal?.aborted) throw new GpuWaitCancelledError();
+    if (maxWait > 0 && elapsed >= maxWait) {
+      console.info(`[gpu] image-job stop: image worker turn not ready after ${Math.round(elapsed / 1000)}s`);
+      throw new GpuWaitTimeoutError(maxWait / 60_000);
+    }
+    const notify = (waiting: boolean) => {
+      try {
+        ctx?.onWait?.({ waiting, elapsedMs: Date.now() - turn.firstSeenAt, reason: 'llm-server' });
+      } catch {
+        // la notifica non deve interrompere il lavoro
+      }
+    };
+    logWait();
+    notify(true);
+    await sleepCancellable(maxWait > 0 ? Math.min(delay, Math.max(1, maxWait - elapsed)) : delay, ctx?.signal);
+    notify(false);
+    return 'retry';
+  }
+  const limit = readFluxTurnLiveWaitMs();
+  if (elapsed >= limit) {
+    console.info(
+      `[gpu] image-job placeholder: GPU node busy with another program reason=llm-turn-not-ready waited=${Math.round(elapsed / 1000)}s`
+    );
+    job?.markExternalBusy();
+    return 'give-up';
+  }
+  logWait();
+  await sleep(Math.min(delay, Math.max(1, limit - elapsed)));
+  return 'retry';
+}
+
 export interface GpuStatusInfo {
   status: GpuNodeStatus;
   /** 'local' se un lavoro dal vivo è appena passato al modello locale / segnaposto. */
@@ -660,6 +791,10 @@ export interface GpuArbiterDeps {
   maxBatchWaitMs: () => number;
   now: () => number;
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** HEAVY_LLM_PROVIDER: con 'openai' il modello pesante non è su Ollama (mai scaricato né sondato via /api/ps). */
+  heavyProvider: () => HeavyLlmProvider;
+  /** Sonda del server LLM pesante OpenAI-compatibile (/health e /slots). */
+  probeHeavyServer: () => Promise<HeavyServerProbe>;
 }
 
 function readMaxBatchWaitMs(): number {
@@ -683,6 +818,8 @@ function defaultDeps(): GpuArbiterDeps {
     maxBatchWaitMs: readMaxBatchWaitMs,
     now: () => Date.now(),
     sleep: sleepCancellable,
+    heavyProvider: () => config.heavyLlm.provider,
+    probeHeavyServer: () => probeHeavyServerState(config.heavyLlm),
   };
 }
 
@@ -700,7 +837,12 @@ interface ExternalCheck {
   /** Modelli in VRAM sull'Ollama pesante (null se non noti). */
   ollamaModels: OllamaPsEntry[] | null;
   /** Solo per il log: perché il nodo è occupato da un altro programma. */
-  cause?: 'image-worker-busy' | 'ollama-unresponsive' | 'foreign-model' | 'heavy-model-kept';
+  cause?:
+    | 'image-worker-busy'
+    | 'ollama-unresponsive'
+    | 'foreign-model'
+    | 'heavy-model-kept'
+    | `llm-server-${HeavyServerProbe['cause']}`;
   /** Solo per il log: decisione sul modello pesante prima di un'immagine. */
   heavy?: HeavyUnloadLogRecord;
 }
@@ -793,6 +935,7 @@ export class GpuNodeArbiter extends EventEmitter {
    * scaricare perché un altro programma l'ha usato dopo di noi (o non l'abbiamo mai usato noi).
    */
   private async checkExternal(kind: 'llm' | 'flux'): Promise<ExternalCheck> {
+    if (this.deps.heavyProvider() === 'openai') return this.checkExternalOpenAi(kind);
     const [flux, ollama] = await Promise.all([this.deps.probeFlux(), this.deps.probeHeavyOllama()]);
     if (flux === 'busy' && this.ownFluxJobs === 0) {
       return { busy: true, reason: 'flux', ollamaModels: null, cause: 'image-worker-busy' };
@@ -830,6 +973,43 @@ export class GpuNodeArbiter extends EventEmitter {
     return { busy: false, reason: null, ollamaModels: entries, heavy };
   }
 
+  /**
+   * Modello pesante su un server OpenAI-compatibile: per le immagini conta solo il worker (è lui a fermare
+   * e riavviare il server LLM nei turni); per l'LLM il server deve essere pronto e con lo slot libero.
+   * Non disponibile (anche connessione rifiutata, es. turno immagini in corso) = occupato.
+   */
+  private async checkExternalOpenAi(kind: 'llm' | 'flux'): Promise<ExternalCheck> {
+    const [flux, server] = await Promise.all([
+      this.deps.probeFlux(),
+      kind === 'llm' ? this.deps.probeHeavyServer() : Promise.resolve(null),
+    ]);
+    if (flux === 'busy' && this.ownFluxJobs === 0) {
+      return { busy: true, reason: 'flux', ollamaModels: null, cause: 'image-worker-busy' };
+    }
+    if (server && server.state !== 'idle') {
+      return { busy: true, reason: 'llm-server', ollamaModels: null, cause: `llm-server-${server.cause}` };
+    }
+    return { busy: false, reason: null, ollamaModels: null };
+  }
+
+  /** Con 'openai': il server LLM è fermo e l'ultimo lavoro sul nodo GPU era una nostra immagine. */
+  private ownImageTurnBlocksLlm(check: ExternalCheck): boolean {
+    return (
+      this.deps.heavyProvider() === 'openai' &&
+      this.lastGpuWorkload === 'flux' &&
+      this.ownFluxJobs === 0 &&
+      (check.cause === 'llm-server-unreachable' || check.cause === 'llm-server-health-not-ok')
+    );
+  }
+
+  private logLlmBusy(action: 'fallback' | 'wait', check: ExternalCheck) {
+    if (this.deps.heavyProvider() !== 'openai') return;
+    console.info(
+      `[gpu] llm-job ${action}: heavy LLM not available reason=${check.cause ?? check.reason ?? 'unknown'}` +
+        (action === 'fallback' ? ' (using the fast model)' : '')
+    );
+  }
+
   private logImageBusy(action: 'placeholder' | 'wait', check: ExternalCheck) {
     console.info(
       `[gpu] image-job ${action}: GPU node busy with another program reason=${check.cause ?? check.reason ?? 'unknown'}`
@@ -855,7 +1035,10 @@ export class GpuNodeArbiter extends EventEmitter {
     try {
       const recentFluxBatch =
         this.lastGpuWorkload === 'flux' && this.deps.now() - this.lastFluxFinishedAt < 90_000;
-      if (!recentFluxBatch) {
+      if (this.deps.heavyProvider() === 'openai') {
+        // Il modello pesante non è su Ollama: niente scaricamento, il worker gestisce il turno del server LLM.
+        if (!recentFluxBatch) console.info('[gpu] image-job start: the image worker takes its turn on the GPU (LLM server)');
+      } else if (!recentFluxBatch) {
         if (check.heavy) logHeavyUnloadDecision(check.heavy, this.deps.heavyModel());
         await this.deps.unloadHeavyOllama(check.ollamaModels ?? undefined);
       }
@@ -885,11 +1068,13 @@ export class GpuNodeArbiter extends EventEmitter {
       if (this.status === 'idle' || this.status === 'external_busy') this.setStatus('queued');
     }
 
+    const job: GpuJobContext = { priority, markExternalBusy: () => this.markFallback() };
+    const run = () => jobContextStore.run(job, fn);
     const onNode = kind === 'llm' ? this.deps.llmOnGpuNode() : this.deps.fluxOnGpuNode();
     if (!onNode) {
-      return this.queue.enqueue(() => this.runOffNode(kind, fn), priority, kind);
+      return this.queue.enqueue(() => this.runOffNode(kind, run), priority, kind);
     }
-    return priority === 'high' ? this.runLive(kind, fn) : this.runBatch(kind, fn);
+    return priority === 'high' ? this.runLive(kind, run) : this.runBatch(kind, run);
   }
 
   /**
@@ -904,6 +1089,7 @@ export class GpuNodeArbiter extends EventEmitter {
         if (check.busy) {
           reason = check.reason ?? 'flux';
           if (kind === 'flux') this.logImageBusy('placeholder', check);
+          else this.logLlmBusy('fallback', check);
           return FALLBACK;
         }
         return this.runOnGpu(kind, fn, check);
@@ -928,6 +1114,7 @@ export class GpuNodeArbiter extends EventEmitter {
     let delay = BATCH_POLL_START_MS;
     let reason: GpuExternalReason | null = null;
     let waited = false;
+    let endTurnAsked = false;
 
     const notify = (waiting: boolean) => {
       try {
@@ -947,6 +1134,13 @@ export class GpuNodeArbiter extends EventEmitter {
             if (check.busy) {
               reason = check.reason;
               if (kind === 'flux' && !waited) this.logImageBusy('wait', check);
+              if (kind === 'llm' && !waited) this.logLlmBusy('wait', check);
+              if (kind === 'llm' && !endTurnAsked && this.ownImageTurnBlocksLlm(check)) {
+                // Le ultime immagini erano nostre: il turno può finire subito invece di aspettare l'inattività.
+                endTurnAsked = true;
+                console.info('[gpu] llm-job: asking the image worker to end its turn (/unload)');
+                await this.deps.unloadFlux();
+              }
               return RETRY;
             }
             if (waited) {

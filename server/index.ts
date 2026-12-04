@@ -308,6 +308,14 @@ const inviteBaseUrls: InviteBaseUrl[] = inviteUrlsParsed.value;
 // OLLAMA_THINK / OLLAMA_TOP_K / OLLAMA_TOP_P: valori non validi = avvio rifiutato.
 if (config.ollamaSamplingError) exitConfig(config.ollamaSamplingError);
 if (config.ollamaHeavyKeepAliveError) exitConfig(config.ollamaHeavyKeepAliveError);
+// HEAVY_LLM_*: modello pesante su un endpoint locale OpenAI-compatibile.
+if (config.heavyLlmError) exitConfig(config.heavyLlmError);
+if (config.heavyLlm.provider === 'openai') {
+  console.info(
+    `[gpu] heavy model: ${config.heavyLlm.model} on an OpenAI-compatible server (${config.heavyLlm.baseUrl}); ` +
+      `busy probe ${config.heavyLlm.slotsUrl || 'off'}, health ${config.heavyLlm.healthUrl}`
+  );
+}
 // SOLO TEST: alias loopback trattato come rete di casa (ignorato fuori da NODE_ENV=test e dalla build di produzione).
 const testLanAlias = (() => {
   const { alias, ignoredReason } = testLanAliasFromEnv(process.env, import.meta.url.endsWith('.ts'));

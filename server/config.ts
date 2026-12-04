@@ -103,6 +103,88 @@ export function parseModelAliases(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+/** Dove gira il modello pesante: `ollama` (OLLAMA_HEAVY_*) o un endpoint locale OpenAI-compatibile (HEAVY_LLM_*). */
+export type HeavyLlmProvider = 'ollama' | 'openai';
+export interface HeavyLlmConfig {
+  provider: HeavyLlmProvider;
+  /** Solo con `openai`: base URL (es. http://gpu-node.local:11450/v1), modello e chiave (facoltativa). */
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  /** GET che elenca gli slot (`[{is_processing}]`); vuoto = nessuna sonda "occupato". */
+  slotsUrl: string;
+  /** GET che risponde 200 `{"status":"ok"}` quando il server è pronto. */
+  healthUrl: string;
+}
+export const HEAVY_LLM_DEFAULTS: HeavyLlmConfig = {
+  provider: 'ollama',
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+  slotsUrl: '',
+  healthUrl: '',
+};
+
+function parseHttpUrl(raw: string): URL | null {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * HEAVY_LLM_PROVIDER (ollama | openai) e, con `openai`, HEAVY_LLM_BASE_URL, HEAVY_LLM_MODEL (obbligatori),
+ * HEAVY_LLM_API_KEY, HEAVY_LLM_SLOTS_URL (assente = origine + /slots, vuoto = nessuna sonda) e
+ * HEAVY_LLM_HEALTH_URL (assente o vuoto = origine + /health). Valori non validi = avvio rifiutato.
+ */
+export function parseHeavyLlm(
+  env: Record<string, string | undefined>
+): { ok: true; value: HeavyLlmConfig } | { ok: false; error: string } {
+  const provider = (env.HEAVY_LLM_PROVIDER ?? '').trim().toLowerCase();
+  if (!provider || provider === 'ollama') return { ok: true, value: { ...HEAVY_LLM_DEFAULTS } };
+  if (provider !== 'openai') {
+    return { ok: false, error: `Invalid HEAVY_LLM_PROVIDER "${env.HEAVY_LLM_PROVIDER}": use ollama (default) or openai` };
+  }
+  const rawBase = (env.HEAVY_LLM_BASE_URL ?? '').trim().replace(/\/+$/, '');
+  const base = rawBase ? parseHttpUrl(rawBase) : null;
+  if (!base) {
+    return {
+      ok: false,
+      error: `Invalid HEAVY_LLM_BASE_URL "${env.HEAVY_LLM_BASE_URL ?? ''}": with HEAVY_LLM_PROVIDER=openai set an http(s) URL such as http://gpu-node.local:11450/v1`,
+    };
+  }
+  const model = (env.HEAVY_LLM_MODEL ?? '').trim();
+  if (!model) return { ok: false, error: 'HEAVY_LLM_MODEL is required with HEAVY_LLM_PROVIDER=openai' };
+
+  const probeUrl = (name: 'HEAVY_LLM_SLOTS_URL' | 'HEAVY_LLM_HEALTH_URL', fallback: string, emptyDisables: boolean) => {
+    const raw = env[name];
+    if (raw === undefined) return { ok: true as const, value: fallback };
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return { ok: true as const, value: emptyDisables ? '' : fallback };
+    return parseHttpUrl(trimmed)
+      ? { ok: true as const, value: trimmed }
+      : { ok: false as const, error: `Invalid ${name} "${raw}": use an http(s) URL` };
+  };
+  const slots = probeUrl('HEAVY_LLM_SLOTS_URL', `${base.origin}/slots`, true);
+  if (!slots.ok) return slots;
+  const health = probeUrl('HEAVY_LLM_HEALTH_URL', `${base.origin}/health`, false);
+  if (!health.ok) return health;
+  return {
+    ok: true,
+    value: {
+      provider: 'openai',
+      baseUrl: rawBase,
+      model,
+      apiKey: (env.HEAVY_LLM_API_KEY ?? '').trim(),
+      slotsUrl: slots.value,
+      healthUrl: health.value,
+    },
+  };
+}
+const heavyLlmParsed = parseHeavyLlm(process.env);
+
 export const config = {
   port: Number(process.env.PORT ?? 3001),
   // Indirizzi di ascolto separati da virgole (vuoto = tutte le interfacce, come prima). Validato all'avvio.
@@ -155,6 +237,9 @@ export const config = {
   // `think` e top_k/top_p inviati a Ollama (modello veloce e pesante). Validati all'avvio.
   ollamaSampling: ollamaSamplingParsed.ok ? ollamaSamplingParsed.value : { ...OLLAMA_SAMPLING_DEFAULTS },
   ollamaSamplingError: ollamaSamplingParsed.ok ? '' : ollamaSamplingParsed.error,
+  // Modello pesante su Ollama (predefinito) o su un endpoint locale OpenAI-compatibile. Validato all'avvio.
+  heavyLlm: heavyLlmParsed.ok ? heavyLlmParsed.value : { ...HEAVY_LLM_DEFAULTS },
+  heavyLlmError: heavyLlmParsed.ok ? '' : heavyLlmParsed.error,
 
   whisperUrl: (process.env.WHISPER_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, ''),
   whisperModel: process.env.WHISPER_MODEL ?? 'Systran/faster-whisper-small',
