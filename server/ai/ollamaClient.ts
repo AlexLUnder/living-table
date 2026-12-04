@@ -55,8 +55,19 @@ function buildOpenAiEndpoint(baseUrl: string, suffix: string): string {
   return `${clean}${suffix}`;
 }
 
-export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: Language = 'it'): Promise<NodeHealth> {
+/**
+ * Stato dei servizi AI. `showModels: false` (GET /api/health pubblica: giocatori, TV, anonimi) toglie nomi dei
+ * modelli, modelli di altri programmi in VRAM e host SSH: etichette generiche, solo stato e code. Il DM li vede.
+ */
+export async function checkNodesHealth(
+  gpuNodeStatus: GpuNodeStatus,
+  language: Language = 'it',
+  options: { showModels?: boolean } = {}
+): Promise<NodeHealth> {
   const t = (key: Parameters<typeof tr>[1], vars?: Record<string, string | number>) => tr(language, key, vars);
+  const showModels = options.showModels !== false;
+  /** `Cloud Fast (modello)` per il DM, `Cloud Fast` per gli altri. */
+  const withModel = (label: string, model: string) => (showModels ? `${label} (${model})` : label);
   const rt = getAiRuntimeSettings();
   const checkLocalFast = rt.llmProvider === 'local';
   const checkLocalHeavy = rt.llmProvider === 'local';
@@ -108,18 +119,22 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       : hasCloudLlm
         ? {
             online: cloudLlmReady,
-            label: `Cloud Fast (${rt.cloudLlmFastModel || t('health.none')})`,
+            label: withModel('Cloud Fast', rt.cloudLlmFastModel || t('health.none')),
             detail: cloudLlmReady ? t('health.byokReady') : t('health.enterKey'),
           }
         : {
             online: miniOk,
-            label: t('health.localLabel', { model: config.ollamaFastModel }),
+            label: showModels ? t('health.localLabel', { model: config.ollamaFastModel }) : t('health.localGenericLabel'),
             detail: !miniOk
               ? t('health.miniOffline')
               : localPending > 0
-                ? t('health.miniQueue', { pending: localPending, models: miniPs.join(', ') || t('health.none') })
+                ? showModels
+                  ? t('health.miniQueue', { pending: localPending, models: miniPs.join(', ') || t('health.none') })
+                  : t('health.queuePublic', { pending: localPending })
                 : miniOther.length > 0
-                  ? t('health.otherModels', { models: miniOther.join(', ') })
+                  ? showModels
+                    ? t('health.otherModels', { models: miniOther.join(', ') })
+                    : t('health.heavyServerBusy')
                   : t('health.miniOnline'),
           };
 
@@ -129,30 +144,38 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       : hasCloudLlm
         ? {
             online: cloudLlmReady,
-            label: `Cloud Heavy (${rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || t('health.none')})`,
+            label: withModel('Cloud Heavy', rt.cloudLlmHeavyModel || rt.cloudLlmFastModel || t('health.none')),
             detail: cloudLlmReady ? t('health.byokReady') : t('health.keyMissing'),
           }
         : heavyOpenAi
           ? {
               online: gpuNodeOk,
-              label: t('health.gpuNodeServerLabel', { model: config.heavyLlm.model }),
+              label: showModels
+                ? t('health.gpuNodeServerLabel', { model: config.heavyLlm.model })
+                : t('health.gpuNodeGenericLabel'),
               detail: !gpuNodeOk
                 ? t('health.heavyServerUnavailable')
                 : gpuNodePending > 0
-                  ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: config.heavyLlm.model })
+                  ? showModels
+                    ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: config.heavyLlm.model })
+                    : t('health.queuePublic', { pending: gpuNodePending })
                   : (heavyServer as HeavyServerProbe | null)?.state === 'busy'
                     ? t('health.heavyServerBusy')
                     : t('health.gpuNodeOnline'),
             }
           : {
             online: gpuNodeOk,
-            label: t('health.gpuNodeLabel', { model: config.ollamaHeavyModel }),
+            label: showModels ? t('health.gpuNodeLabel', { model: config.ollamaHeavyModel }) : t('health.gpuNodeGenericLabel'),
             detail: !gpuNodeOk
               ? t('health.gpuNodeOffline')
               : gpuNodePending > 0
-                ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: gpuNodePs.join(', ') || t('health.free') })
+                ? showModels
+                  ? t('health.gpuNodeQueue', { pending: gpuNodePending, models: gpuNodePs.join(', ') || t('health.free') })
+                  : t('health.queuePublic', { pending: gpuNodePending })
                 : gpuNodeOther.length > 0
-                  ? t('health.otherModels', { models: gpuNodeOther.join(', ') })
+                  ? showModels
+                    ? t('health.otherModels', { models: gpuNodeOther.join(', ') })
+                    : t('health.heavyServerBusy')
                   : t('health.gpuNodeOnline'),
           };
 
@@ -163,7 +186,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       : rt.sttProvider === 'cloud'
         ? {
             online: sttKeyReady,
-            label: `Cloud STT (${rt.cloudSttModel || 'whisper-1'})`,
+            label: withModel('Cloud STT', rt.cloudSttModel || 'whisper-1'),
             detail: sttKeyReady ? t('health.sttCloudReady') : t('health.sttKeyMissing'),
           }
         : {
@@ -179,7 +202,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       : rt.imageProvider === 'cloud'
         ? {
             online: imgKeyReady,
-            label: `Cloud Img (${rt.cloudImageModel || 'gpt-image-1-mini'})`,
+            label: withModel('Cloud Img', rt.cloudImageModel || 'gpt-image-1-mini'),
             detail: imgKeyReady ? t('health.imgCloudReady') : t('health.imgKeyMissing'),
           }
         : {
@@ -189,7 +212,9 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
               config.visualAdapter === 'mock'
                 ? t('health.fluxMock')
                 : config.visualAdapter === 'ssh'
-                  ? `SSH Worker (${config.fluxSshHost})`
+                  ? showModels
+                    ? `SSH Worker (${config.fluxSshHost})`
+                    : 'SSH Worker'
                   : !fluxHttpOk
                     ? t('health.fluxOffline')
                     : fluxExternalBusy
@@ -204,7 +229,7 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
       : rt.ttsProvider === 'cloud'
         ? {
             online: ttsKeyReady,
-            label: `Cloud TTS (${rt.cloudTtsModel || 'tts-1'})`,
+            label: withModel('Cloud TTS', rt.cloudTtsModel || 'tts-1'),
             detail: ttsKeyReady ? t('health.ttsCloudReady') : t('health.ttsKeyMissing'),
           }
         : {
@@ -236,8 +261,8 @@ export async function checkNodesHealth(gpuNodeStatus: GpuNodeStatus, language: L
     queue: {
       gpuNodePending,
       localPending,
-      gpuNodeExternalModels: gpuNodePs,
-      localExternalModels: miniPs,
+      gpuNodeExternalModels: showModels ? gpuNodePs : [],
+      localExternalModels: showModels ? miniPs : [],
       fluxExternalBusy,
     },
   };

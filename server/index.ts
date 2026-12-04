@@ -1103,7 +1103,10 @@ function passRateLimit(
 
 // --- Health, AI Runtime Settings & Campaigns ---
 app.get('/api/health', asyncRoute(async (req, res) => {
-  const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req));
+  // Pubblica: nomi dei modelli, modelli di altri programmi e host SSH solo per il DM (B3).
+  const health = await checkNodesHealth(gpuArbiter.getStatus(), reqLang(req), {
+    showModels: getSession(req)?.role === 'dm',
+  });
   res.json(health);
 }));
 
