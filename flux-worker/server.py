@@ -65,6 +65,27 @@ Environment variables
   FLUX_MAX_BODY_MB     largest request body in MB (default 64), checked on Content-Length before the body
                        is read: missing Content-Length -> 411, too large -> 413.
 
+Turns with an LLM server on the same GPU (optional, off by default; see turns.py)
+  FLUX_TURN_LLM_HEALTH_URL  health URL of the LLM server (e.g. http://127.0.0.1:11450/health, 200 when ready)
+  FLUX_TURN_LLM_SLOTS_URL   slots URL (e.g. http://127.0.0.1:11450/slots, `[{"is_processing": bool}]`).
+                       Turns are on only when BOTH are set; then the two commands below are required.
+  FLUX_TURN_STOP_CMD   command that stops the LLM server, FLUX_TURN_START_CMD the one that starts it. They
+  FLUX_TURN_START_CMD  run without a shell (split like a command line; on Windows typically
+                       `schtasks /run /tn "<task>"` for two small dedicated scheduled tasks) and only the
+                       program name is logged.
+  FLUX_TURN_WAIT_IDLE_S     longest wait for the LLM slot to be free before stopping it (default 180); still
+                       busy -> the turn is not started and /generate answers 503 with Retry-After.
+  FLUX_TURN_STOP_TIMEOUT_S  after the stop command, longest wait for the health URL to stop answering ok and
+                       for the GPU memory in use to drop below 4096 MiB (default 60); else the start
+                       command runs again and /generate answers 503.
+  FLUX_TURN_START_TIMEOUT_S after a turn, longest wait for the health URL to answer ok again (default 300); if
+                       it never does, an ERROR is logged and the start command runs once more.
+  How a turn goes: the first /generate on a cold worker answers 503 + Retry-After at once and prepares the
+  turn in the background (wait for the slot, stop the LLM server, wait for the VRAM); retried requests
+  then render as usual. FLUX stays warm for FLUX_IDLE_UNLOAD_S so a batch runs in one turn; when it is
+  unloaded (idle, /unload, error, watchdog) the LLM server is started again. On exit the worker starts the
+  LLM server if it stopped it. Requests to the LLM server from other programs fail or queue during a turn.
+
 Shared GPU lock contract
   Any program that uses this GPU should, before starting its job, create FLUX_GPU_LOCK atomically
   (exclusive create, e.g. open(path, "x") / O_CREAT|O_EXCL), write a line identifying itself, and delete
@@ -77,7 +98,8 @@ Shared GPU lock contract
   crash must be removed by hand.
 
 HTTP API
-  GET  /health    {ok, busy} (+ warm, lora, model, default_lora with the token or when no token is set);
+  GET  /health    {ok, busy} (+ warm, lora, model, default_lora and, with turns on, turn = idle | preparing |
+                  flux | restoring, with the token or when no token is set);
                   503 if ai-toolkit or DEFAULT_LORA is missing.
   POST /unload    {ok, unloaded}; 409 while a generation is running.
   POST /generate  {prompt, lora_name?, reference_images_base64? (max 3), seed?, width?, height?, steps?,
@@ -86,11 +108,13 @@ HTTP API
                   steps 1-32, guidance 0-8, prompt up to 12000 characters, one image per request,
                   reference images as base64 only (up to 40 megapixels each; decompression bombs are
                   refused). Invalid request -> 400; unknown LoRA -> 422; GPU busy, Ollama active, LoRA
-                  switched too recently or output not verifiable -> 503; timeout -> 504; other
+                  switched too recently, LLM-server turn being prepared (with Retry-After) or output
+                  not verifiable -> 503; timeout -> 504; other
                   failures -> 500. Error details go
                   to the worker log only, never to the caller.
 """
 
+import atexit
 import base64
 import binascii
 import io
@@ -108,6 +132,7 @@ import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Optional
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from fastapi import FastAPI, HTTPException, Request
@@ -151,6 +176,7 @@ from validation import (
     validate_steps,
     write_json_atomic,
 )
+from turns import TurnManager, command_name, parse_command, parse_turn_url
 
 logger = logging.getLogger("flux-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -184,6 +210,16 @@ FLUX_WORKER_TOKEN = os.environ.get("FLUX_WORKER_TOKEN", "").strip()
 FLUX_BIND = os.environ.get("FLUX_BIND", "").strip() or "127.0.0.1"
 FLUX_PORT = parse_port(os.environ.get("FLUX_PORT"), 11436)
 FLUX_MAX_BODY_BYTES = parse_max_body_bytes(os.environ.get("FLUX_MAX_BODY_MB"))
+# Turns with an LLM server on the same GPU: on only when both URLs are set (checked again in main()).
+TURN_HEALTH_URL = parse_turn_url(os.environ.get("FLUX_TURN_LLM_HEALTH_URL"), "FLUX_TURN_LLM_HEALTH_URL")
+TURN_SLOTS_URL = parse_turn_url(os.environ.get("FLUX_TURN_LLM_SLOTS_URL"), "FLUX_TURN_LLM_SLOTS_URL")
+TURNS_ENABLED = bool(TURN_HEALTH_URL and TURN_SLOTS_URL)
+TURN_STOP_CMD = parse_command(os.environ.get("FLUX_TURN_STOP_CMD"))
+TURN_START_CMD = parse_command(os.environ.get("FLUX_TURN_START_CMD"))
+TURN_WAIT_IDLE_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_WAIT_IDLE_S"), 180)
+TURN_STOP_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_STOP_TIMEOUT_S"), 60)
+TURN_START_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_START_TIMEOUT_S"), 300)
+TURN_COMMAND_TIMEOUT_SECONDS = 60
 
 # Before rendering on a cold GPU: refuse if something else is already using it.
 GPU_BUSY_MEMORY_MIB = 4096
@@ -246,6 +282,48 @@ def gpu_usage():
         ["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
         text=True, timeout=5,
     ))
+
+
+def llm_server_up():
+    """True if the LLM server health URL answers 200 (and status "ok" when it sends one)."""
+    try:
+        with urlopen(TURN_HEALTH_URL, timeout=3) as response:
+            try:
+                body = json.load(response)
+            except ValueError:
+                return True
+            status = body.get("status") if isinstance(body, dict) else None
+            return not isinstance(status, str) or status.lower() == "ok"
+    except (OSError, HTTPError, ValueError):
+        return False
+
+
+def llm_slot_busy():
+    """True if a slot of the LLM server is processing a request; unreadable -> True (never stop it blind)."""
+    try:
+        with urlopen(TURN_SLOTS_URL, timeout=3) as response:
+            slots = json.load(response)
+        return not isinstance(slots, list) or any(
+            isinstance(slot, dict) and slot.get("is_processing") is True for slot in slots)
+    except (OSError, HTTPError, ValueError):
+        logger.warning("[turn] could not read the LLM server slots: treating it as busy")
+        return True
+
+
+def run_turn_command(argv):
+    """Runs an operator command (no shell, no request data); True if it exits with 0. Logs only its name."""
+    name = command_name(argv)
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=TURN_COMMAND_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.error("[turn] could not run %s: %s", name, type(exc).__name__)
+        return False
+    if result.returncode != 0:
+        logger.error("[turn] %s exited with code %d", name, result.returncode)
+        return False
+    logger.info("[turn] ran %s", name)
+    return True
 
 
 # ---------------- child process: keeps the model in VRAM ----------------
@@ -414,7 +492,9 @@ class WarmRenderer:
             self.unload("load failed or Ollama became active")
             raise
 
-    def unload(self, reason):
+    def unload(self, reason, end_turn=True):
+        """Kills the warm child. With turns on, also ends the turn (the LLM server starts again) unless
+        end_turn is False (LoRA switch: FLUX is reloaded at once)."""
         with self.guard:
             child, self.child = self.child, None
             control_dir, self.control_dir = self.control_dir, None
@@ -428,7 +508,9 @@ class WarmRenderer:
                 unloaded = True
             if control_dir:
                 shutil.rmtree(control_dir, ignore_errors=True)
-            return unloaded
+        if end_turn and turns is not None:
+            turns.end_turn(reason)
+        return unloaded
 
     def render(self, directory, job, requested_lora, deadline):
         with self.guard:
@@ -443,7 +525,7 @@ class WarmRenderer:
                         raise HTTPException(status_code=503, detail="image model busy, retry later",
                                             headers={"Retry-After": str(wait)})
                     self.last_lora_switch = time.monotonic()
-                    self.unload("a different LoRA was requested")
+                    self.unload("a different LoRA was requested", end_turn=False)
                 if not self.warm():
                     self._start(lora_to_load)
                 job_id = secrets.token_hex(8)
@@ -492,6 +574,8 @@ class WarmRenderer:
     def watchdog(self):
         while True:
             time.sleep(1)
+            if turns is not None:
+                turns.tick(self.warm() or self.rendering)
             if not self.warm() or self.rendering:
                 continue
             reason = self.unload_reason_now()
@@ -565,10 +649,29 @@ def take_lock(owner):
 renderer = WarmRenderer()
 
 
+def _gpu_memory_mib():
+    return gpu_usage()[0]
+
+
+turns = TurnManager(
+    llm_up=llm_server_up, slot_busy=llm_slot_busy, gpu_memory_mib=_gpu_memory_mib,
+    run_stop=lambda: run_turn_command(TURN_STOP_CMD), run_start=lambda: run_turn_command(TURN_START_CMD),
+    unload_flux=lambda: renderer.unload("the LLM server takes the GPU back", end_turn=False),
+    clock=time.monotonic, sleep=time.sleep, log=logger,
+    wait_idle_s=TURN_WAIT_IDLE_SECONDS, stop_timeout_s=TURN_STOP_TIMEOUT_SECONDS,
+    start_timeout_s=TURN_START_TIMEOUT_SECONDS, idle_s=IDLE_UNLOAD_SECONDS, cold_mib=GPU_BUSY_MEMORY_MIB,
+) if TURNS_ENABLED else None
+
+
 @asynccontextmanager
 async def lifespan(_app):
     threading.Thread(target=renderer.watchdog, daemon=True).start()
-    yield
+    try:
+        yield
+    finally:
+        # Never leave the LLM server stopped when the worker exits.
+        if turns is not None:
+            turns.shutdown()
 
 
 app = FastAPI(title="FLUX.2-klein worker (warm)", docs_url=None, redoc_url=None, openapi_url=None,
@@ -658,8 +761,11 @@ def health(request: Request):
     # With a token configured, the rest only for callers that present it.
     if not token_matches(request.headers.get("authorization"), FLUX_WORKER_TOKEN):
         return status
-    return {**status, "warm": renderer.warm(), "lora": renderer.loaded_lora,
-            "model": FLUX_MODEL, "default_lora": DEFAULT_LORA}
+    details = {**status, "warm": renderer.warm(), "lora": renderer.loaded_lora,
+               "model": FLUX_MODEL, "default_lora": DEFAULT_LORA}
+    if turns is not None:
+        details["turn"] = turns.state
+    return details
 
 
 @app.post("/unload")
@@ -689,8 +795,18 @@ def generate(req: GenerateRequest):
     if not assets_ready():
         raise HTTPException(status_code=503, detail="worker not ready")
 
+    # Turns: while the LLM server is being stopped (or restarted) answer 503 + Retry-After at once;
+    # the turn is prepared in the background and the retried request renders.
+    if turns is not None:
+        retry_after = turns.acquire()
+        if retry_after is not None:
+            raise HTTPException(status_code=503, detail="LLM server turn in progress, retry later",
+                                headers={"Retry-After": str(retry_after)})
+
     owner = make_lock_owner(os.getpid(), secrets.token_hex(8), time.time())
     if not take_lock(owner):
+        if turns is not None:
+            turns.release()
         raise HTTPException(status_code=503, detail="GPU busy")
 
     try:
@@ -737,6 +853,8 @@ def generate(req: GenerateRequest):
         raise HTTPException(status_code=500, detail="generation failed") from None
     finally:
         release_lock(owner)
+        if turns is not None:
+            turns.release()
 
 
 def main():
@@ -755,6 +873,14 @@ def main():
         resolve_lora_path(DEFAULT_LORA, LORA_DIR)  # invalid name: stop at startup, not on the first request
     if not toolkit_ready():
         logger.error("FLUX_TOOLKIT_DIR is not set or is not an ai-toolkit checkout: /health and /generate answer 503")
+    if bool(TURN_HEALTH_URL) != bool(TURN_SLOTS_URL):
+        logger.warning("turns are off: set both FLUX_TURN_LLM_HEALTH_URL and FLUX_TURN_LLM_SLOTS_URL to enable them")
+    if TURNS_ENABLED:
+        if not TURN_STOP_CMD or not TURN_START_CMD:
+            raise SystemExit("turns are on: set FLUX_TURN_STOP_CMD and FLUX_TURN_START_CMD")
+        logger.info("turns with the LLM server on: health %s, stop with %s, start with %s",
+                    TURN_HEALTH_URL, command_name(TURN_STOP_CMD), command_name(TURN_START_CMD))
+        atexit.register(turns.shutdown)  # also when uvicorn stops without running the lifespan end
     logger.info("model %s (%s), LoRA dir %s, default LoRA %s, GPU lock %s, Ollama check %s",
                 FLUX_MODEL, FLUX_ARCH, LORA_DIR, DEFAULT_LORA or "none", FLUX_GPU_LOCK, OLLAMA_URL or "off")
     if not FLUX_WORKER_TOKEN and not is_loopback_bind(FLUX_BIND):
