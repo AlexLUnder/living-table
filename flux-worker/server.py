@@ -80,11 +80,21 @@ Turns with an LLM server on the same GPU (optional, off by default; see turns.py
                        command runs again and /generate answers 503.
   FLUX_TURN_START_TIMEOUT_S after a turn, longest wait for the health URL to answer ok again (default 300); if
                        it never does, an ERROR is logged and the start command runs once more.
+  FLUX_TURN_MARKER_FILE     optional marker file (absolute path in an existing folder; empty = off). The worker
+                       writes it atomically after the stop command succeeds and deletes it once the LLM
+                       server is healthy again. If a worker dies without its exit handler (killed, power
+                       loss), the next worker finds it at startup: if the process that wrote it is gone, it
+                       waits for the shared GPU lock to be free, runs the start command, waits up to
+                       FLUX_TURN_START_TIMEOUT_S for the health URL and deletes it. A marker whose writer is
+                       still running is left alone.
   How a turn goes: the first /generate on a cold worker answers 503 + Retry-After at once and prepares the
   turn in the background (wait for the slot, stop the LLM server, wait for the VRAM); retried requests
   then render as usual. FLUX stays warm for FLUX_IDLE_UNLOAD_S so a batch runs in one turn; when it is
   unloaded (idle, /unload, error, watchdog) the LLM server is started again. On exit the worker starts the
   LLM server if it stopped it. Requests to the LLM server from other programs fail or queue during a turn.
+  Other programs that stop the LLM server for their own GPU jobs must use the same stop/start commands
+  and hold the shared GPU lock (below) for the whole job, so the worker never restarts the LLM server in
+  the middle of their job.
 
 Shared GPU lock contract
   Any program that uses this GPU should, before starting its job, create FLUX_GPU_LOCK atomically
@@ -176,7 +186,7 @@ from validation import (
     validate_steps,
     write_json_atomic,
 )
-from turns import TurnManager, command_name, parse_command, parse_turn_url
+from turns import TurnManager, TurnMarker, command_name, parse_command, parse_turn_url
 
 logger = logging.getLogger("flux-worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -220,6 +230,8 @@ TURN_WAIT_IDLE_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_WAIT_ID
 TURN_STOP_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_STOP_TIMEOUT_S"), 60)
 TURN_START_TIMEOUT_SECONDS = parse_positive_number(os.environ.get("FLUX_TURN_START_TIMEOUT_S"), 300)
 TURN_COMMAND_TIMEOUT_SECONDS = 60
+_turn_marker_env = os.environ.get("FLUX_TURN_MARKER_FILE", "").strip()
+TURN_MARKER_FILE = os.path.abspath(_turn_marker_env) if _turn_marker_env else ""
 
 # Before rendering on a cold GPU: refuse if something else is already using it.
 GPU_BUSY_MEMORY_MIB = 4096
@@ -653,6 +665,12 @@ def _gpu_memory_mib():
     return gpu_usage()[0]
 
 
+def _gpu_lock_free():
+    """True if nobody holds the shared GPU lock (an abandoned lock of this worker is removed first)."""
+    with _lock_take_guard:
+        return read_lock() is None or (remove_stale_lock() and read_lock() is None)
+
+
 turns = TurnManager(
     llm_up=llm_server_up, slot_busy=llm_slot_busy, gpu_memory_mib=_gpu_memory_mib,
     run_stop=lambda: run_turn_command(TURN_STOP_CMD), run_start=lambda: run_turn_command(TURN_START_CMD),
@@ -660,12 +678,16 @@ turns = TurnManager(
     clock=time.monotonic, sleep=time.sleep, log=logger,
     wait_idle_s=TURN_WAIT_IDLE_SECONDS, stop_timeout_s=TURN_STOP_TIMEOUT_SECONDS,
     start_timeout_s=TURN_START_TIMEOUT_SECONDS, idle_s=IDLE_UNLOAD_SECONDS, cold_mib=GPU_BUSY_MEMORY_MIB,
+    marker=TurnMarker(TURN_MARKER_FILE, os.getpid(), pid_alive, time.time, log=logger) if TURN_MARKER_FILE else None,
 ) if TURNS_ENABLED else None
 
 
 @asynccontextmanager
 async def lifespan(_app):
     threading.Thread(target=renderer.watchdog, daemon=True).start()
+    if turns is not None:
+        # A marker left by a worker that died during a turn: the LLM server may still be stopped.
+        turns.recover_abandoned_turn(os.getpid(), pid_alive, _gpu_lock_free)
     try:
         yield
     finally:
@@ -881,6 +903,10 @@ def main():
         logger.info("turns with the LLM server on: health %s, stop with %s, start with %s",
                     TURN_HEALTH_URL, command_name(TURN_STOP_CMD), command_name(TURN_START_CMD))
         atexit.register(turns.shutdown)  # also when uvicorn stops without running the lifespan end
+        if TURN_MARKER_FILE:
+            if not os.path.isdir(os.path.dirname(TURN_MARKER_FILE)):
+                raise SystemExit("FLUX_TURN_MARKER_FILE: the folder %s does not exist" % os.path.dirname(TURN_MARKER_FILE))
+            logger.info("turn marker file %s", TURN_MARKER_FILE)
     logger.info("model %s (%s), LoRA dir %s, default LoRA %s, GPU lock %s, Ollama check %s",
                 FLUX_MODEL, FLUX_ARCH, LORA_DIR, DEFAULT_LORA or "none", FLUX_GPU_LOCK, OLLAMA_URL or "off")
     if not FLUX_WORKER_TOKEN and not is_loopback_bind(FLUX_BIND):
