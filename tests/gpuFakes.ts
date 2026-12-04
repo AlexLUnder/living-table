@@ -33,6 +33,12 @@ export interface FakeImageWorker extends FakeHttpServer {
   auth: string[];
   /** Campo `prompt` di ogni POST /generate ricevuto. */
   prompts: string[];
+  /** Quante delle prossime POST /generate rispondono 503 + Retry-After (turno del server LLM in preparazione). */
+  turn503: number;
+  /** Valore di Retry-After per quelle risposte. */
+  retryAfter: string;
+  /** PNG restituito da /generate (base64). */
+  pngBase64: string;
 }
 
 /**
@@ -50,6 +56,9 @@ export async function startFakeImageWorker(
     calls: [] as string[],
     auth: [] as string[],
     prompts: [] as string[],
+    turn503: 0,
+    retryAfter: '1',
+    pngBase64: TINY_PNG_BASE64,
   };
   const srv = await startFakeHttp(async (req, res) => {
     const call = `${req.method} ${req.url}`;
@@ -74,7 +83,14 @@ export async function startFakeImageWorker(
       return sendJson(res, 200, { status: 'ok', busy: state.mode === 'busy' });
     }
     if (req.method === 'POST' && req.url === '/unload') return sendJson(res, 200, { unloaded: true });
-    if (req.method === 'POST' && req.url === '/generate') return sendJson(res, 200, { image_base64: TINY_PNG_BASE64 });
+    if (req.method === 'POST' && req.url === '/generate') {
+      if (state.turn503 > 0) {
+        state.turn503 -= 1;
+        res.setHeader('Retry-After', state.retryAfter);
+        return sendJson(res, 503, { detail: 'LLM server turn in progress, retry later' });
+      }
+      return sendJson(res, 200, { image_base64: state.pngBase64 });
+    }
     return sendJson(res, 404, { error: 'not found' });
   }, host);
   return Object.assign(state, srv);
@@ -169,6 +185,80 @@ export async function startFakeOllama(name: string, log?: CallLog, host = '127.0
         touch(model, body.keep_alive);
       }
       return sendJson(res, 200, { done: true });
+    }
+    return sendJson(res, 404, { error: 'not found' });
+  }, host);
+  return Object.assign(state, srv);
+}
+
+export interface FakeLlmServer extends FakeHttpServer {
+  calls: string[];
+  /** Corpi JSON di ogni POST /v1/chat/completions. */
+  bodies: Array<Record<string, unknown>>;
+  /** Intestazione Authorization di ogni richiesta (undefined = assente). */
+  authorizations: Array<string | undefined>;
+  /** Contenuto (`message.content`) restituito da /v1/chat/completions. */
+  content: string;
+  /** `reasoning_content` restituito accanto al contenuto (deve essere ignorato). */
+  reasoning: string;
+  /** Risposta di GET /health: 'ok' = 200 {"status":"ok"}, 'loading' = 503. */
+  health: 'ok' | 'loading';
+  /** `is_processing` dell'unico slot in GET /slots. */
+  slotBusy: boolean;
+  /** Campi che il server rifiuta con 400 (come un server che non li conosce). */
+  rejectFields: string[];
+}
+
+/**
+ * Server LLM finto OpenAI-compatibile con un solo slot, come llama-server: POST /v1/chat/completions,
+ * GET /health (200 / 503 mentre carica) e GET /slots (`[{"id":0,"is_processing":bool}]`).
+ */
+export async function startFakeLlmServer(host = '127.0.0.1'): Promise<FakeLlmServer> {
+  const state = {
+    calls: [] as string[],
+    bodies: [] as Array<Record<string, unknown>>,
+    authorizations: [] as Array<string | undefined>,
+    content: '{"answer":"heavy"}',
+    reasoning: '',
+    health: 'ok' as FakeLlmServer['health'],
+    slotBusy: false,
+    rejectFields: [] as string[],
+  };
+  const srv = await startFakeHttp(async (req, res) => {
+    state.calls.push(`${req.method} ${req.url}`);
+    state.authorizations.push(req.headers.authorization);
+    const raw = await readBody(req);
+    if (req.method === 'GET' && req.url === '/health') {
+      return state.health === 'ok'
+        ? sendJson(res, 200, { status: 'ok' })
+        : sendJson(res, 503, { error: { code: 503, message: 'Loading model', type: 'unavailable_error' } });
+    }
+    if (req.method === 'GET' && req.url === '/slots') {
+      return sendJson(res, 200, [{ id: 0, is_processing: state.slotBusy }]);
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      state.bodies.push(body);
+      const rejected = state.rejectFields.find((f) => f in body);
+      if (rejected) {
+        return sendJson(res, 400, { error: { code: 400, message: `Unsupported param: ${rejected}`, type: 'invalid_request_error' } });
+      }
+      return sendJson(res, 200, {
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: state.content,
+              ...(state.reasoning ? { reasoning_content: state.reasoning } : {}),
+            },
+          },
+        ],
+      });
     }
     return sendJson(res, 404, { error: 'not found' });
   }, host);
