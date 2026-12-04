@@ -707,20 +707,49 @@ export function parseRetryAfterMs(raw: string | null, now = Date.now()): number 
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
+/** Attesa più lunga onorata per un solo Retry-After del worker immagini (difesa da valori assurdi). */
+const MAX_TURN_RETRY_AFTER_MS = 15 * 60_000;
+/** Durante un'attesa lunga di un batch, ogni quanto si aggiorna lo stato "in attesa" (senza richieste al worker). */
+const TURN_WAIT_NOTIFY_MS = 30_000;
+
 /**
- * Il worker immagini ha risposto 503 con Retry-After mentre prepara un turno (ferma il server LLM).
+ * Motivo dell'attesa dichiarato dal worker immagini nell'intestazione X-Turn-Wait:
+ * 'cooldown' = il server LLM ha la GPU per il tempo minimo garantito dopo un turno (FLUX_TURN_MIN_LLM_S),
+ * 'preparing' / 'restoring' = turno in preparazione o server LLM in riavvio; null se assente o sconosciuto.
+ */
+export type ImageTurnWaitReason = 'cooldown' | 'preparing' | 'restoring';
+
+export function parseTurnWaitReason(raw: string | null): ImageTurnWaitReason | null {
+  const value = (raw ?? '').trim().toLowerCase();
+  return value === 'cooldown' || value === 'preparing' || value === 'restoring' ? value : null;
+}
+
+/**
+ * Il worker immagini ha risposto 503 con Retry-After mentre prepara un turno (ferma il server LLM) o
+ * mentre il server LLM ha il suo tempo minimo dopo un turno (X-Turn-Wait: cooldown, anche minuti).
  * Dal vivo si aspetta al massimo FLUX_TURN_LIVE_WAIT_S (240 s) dalla prima risposta, poi segnaposto
- * ('give-up'); un batch riprova con le regole di attesa di sempre (annullamento e GPU_BATCH_MAX_WAIT_MIN,
- * che lanciano GpuWaitCancelledError / GpuWaitTimeoutError). Ritorna 'retry' dopo aver aspettato.
+ * ('give-up'); se il Retry-After supera già il tempo che resta, segnaposto subito. Un batch aspetta
+ * tutto il Retry-After (al massimo 15 minuti per volta, senza richieste al worker nel frattempo, con lo
+ * stato "in attesa" aggiornato ogni 30 s) con le regole di attesa di sempre (annullamento e
+ * GPU_BATCH_MAX_WAIT_MIN, che lanciano GpuWaitCancelledError / GpuWaitTimeoutError). Ritorna 'retry'
+ * dopo aver aspettato.
  */
 export async function waitForImageTurn(
   retryAfterMs: number,
-  turn: { firstSeenAt: number; logged?: boolean }
+  turn: { firstSeenAt: number; logged?: boolean; loggedCooldown?: boolean },
+  waitReason: ImageTurnWaitReason | null = null
 ): Promise<'retry' | 'give-up'> {
   const job = getGpuJobContext();
   const elapsed = Date.now() - turn.firstSeenAt;
-  const delay = Math.min(Math.max(retryAfterMs, 250), 30_000);
+  const delay = Math.min(Math.max(retryAfterMs, 250), MAX_TURN_RETRY_AFTER_MS);
+  const cooldown = waitReason === 'cooldown';
   const logWait = () => {
+    if (cooldown) {
+      if (turn.loggedCooldown) return;
+      turn.loggedCooldown = true;
+      console.info(`[gpu] image-job wait reason=llm-turn-cooldown retry_after=${Math.round(delay / 1000)}s`);
+      return;
+    }
     if (turn.logged) return;
     turn.logged = true;
     console.info(`[gpu] image-job wait: image worker is preparing a turn retry_after=${Math.round(delay / 1000)}s`);
@@ -741,15 +770,21 @@ export async function waitForImageTurn(
       }
     };
     logWait();
-    notify(true);
-    await sleepCancellable(maxWait > 0 ? Math.min(delay, Math.max(1, maxWait - elapsed)) : delay, ctx?.signal);
+    let left = maxWait > 0 ? Math.min(delay, Math.max(1, maxWait - elapsed)) : delay;
+    while (left > 0) {
+      notify(true);
+      const step = Math.min(left, TURN_WAIT_NOTIFY_MS);
+      await sleepCancellable(step, ctx?.signal);
+      left -= step;
+    }
     notify(false);
     return 'retry';
   }
   const limit = readFluxTurnLiveWaitMs();
-  if (elapsed >= limit) {
+  if (elapsed >= limit || (cooldown && elapsed + delay > limit)) {
+    if (cooldown) logWait();
     console.info(
-      `[gpu] image-job placeholder: GPU node busy with another program reason=llm-turn-not-ready waited=${Math.round(elapsed / 1000)}s`
+      `[gpu] image-job placeholder: GPU node busy with another program reason=${cooldown ? 'llm-turn-cooldown' : 'llm-turn-not-ready'} waited=${Math.round(elapsed / 1000)}s`
     );
     job?.markExternalBusy();
     return 'give-up';

@@ -37,6 +37,8 @@ export interface FakeImageWorker extends FakeHttpServer {
   turn503: number;
   /** Valore di Retry-After per quelle risposte. */
   retryAfter: string;
+  /** Intestazione X-Turn-Wait per quelle risposte ('' = assente). */
+  turnWait: string;
   /** PNG restituito da /generate (base64). */
   pngBase64: string;
 }
@@ -58,6 +60,7 @@ export async function startFakeImageWorker(
     prompts: [] as string[],
     turn503: 0,
     retryAfter: '1',
+    turnWait: '',
     pngBase64: TINY_PNG_BASE64,
   };
   const srv = await startFakeHttp(async (req, res) => {
@@ -87,6 +90,7 @@ export async function startFakeImageWorker(
       if (state.turn503 > 0) {
         state.turn503 -= 1;
         res.setHeader('Retry-After', state.retryAfter);
+        if (state.turnWait) res.setHeader('X-Turn-Wait', state.turnWait);
         return sendJson(res, 503, { detail: 'LLM server turn in progress, retry later' });
       }
       return sendJson(res, 200, { image_base64: state.pngBase64 });
